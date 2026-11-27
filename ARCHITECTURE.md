@@ -567,8 +567,14 @@ connection; PostgreSQL runs every write in a `SERIALIZABLE` transaction
 retried on serialization failures and deadlocks, so invariants hold with
 many nodes writing at once. Hot counters (usage, store statistics) are
 sharded rows summed on read, so concurrent writers rarely conflict.
-Object keys use byte order (`COLLATE "C"`) like S3 listings. A cluster
-needs PostgreSQL; a single node can use either.
+Multi-statement reads that need one snapshot use `REPEATABLE READ READ
+ONLY`. Leases are decided with the database clock, so clock skew between
+nodes can never give one lease to two holders. Object keys use byte order
+(`COLLATE "C"`) like S3 listings; listing parameters containing NUL are
+refused on both backends. Full-text search folds Latin diacritics with
+`unaccent` when the extension is available. A cluster needs PostgreSQL and
+the same master key on every node; a single node can use either backend
+(`jafari-storage backup` covers SQLite; use `pg_dump` for PostgreSQL).
 
 ### Placement registry and the tiered blob store
 

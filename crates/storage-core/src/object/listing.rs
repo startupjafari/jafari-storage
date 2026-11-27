@@ -322,6 +322,18 @@ impl StorageCore {
     }
 }
 
+/// Keys never contain NUL (they are refused on write), so listing
+/// parameters with one cannot match anything; refuse them consistently on
+/// every metadata backend.
+pub(crate) fn no_nul<'a>(values: impl IntoIterator<Item = Option<&'a String>>) -> Result<()> {
+    if values.into_iter().flatten().any(|v| v.contains('\0')) {
+        return Err(crate::errors::StorageError::invalid_argument(
+            "listing parameters must not contain NUL characters",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,16 +371,4 @@ mod tests {
         assert_eq!(start.key, "b/");
         assert!(start.inclusive);
     }
-}
-
-/// Keys never contain NUL (they are refused on write), so listing
-/// parameters with one cannot match anything; refuse them consistently on
-/// every metadata backend.
-pub(crate) fn no_nul<'a>(values: impl IntoIterator<Item = Option<&'a String>>) -> Result<()> {
-    if values.into_iter().flatten().any(|v| v.contains('\0')) {
-        return Err(crate::errors::StorageError::invalid_argument(
-            "listing parameters must not contain NUL characters",
-        ));
-    }
-    Ok(())
 }
