@@ -80,6 +80,23 @@ impact you observed. We aim to acknowledge reports within 3 working days.
   `encryption.kek.rotate`).
 * **Deduplication** is scoped to one tenant and never reveals whether
   another tenant stores the same content.
+* **Cluster:** nodes authenticate every internal request with HMAC-SHA256
+  under the shared `cluster.secret` (method, path, time and node id; a
+  5-minute window). Copies travel and rest in stored form (encrypted blobs
+  stay encrypted) and are verified end to end before a node keeps them.
+  The internal listener can use native TLS (`[cluster.tls]`).
+* **Portable Objects:** backend secrets are sealed with the master key and
+  never returned by the API; backends only ever receive stored bytes, so
+  with encryption at rest a third-party bucket holds ciphertext. Residency
+  rules keep a bucket's copies inside the allowed jurisdictions (checked
+  for every blob, including blobs shared through deduplication).
+* **Search** only returns keys from buckets the caller may list
+  (`s3:ListBucket`, bucket scope and bucket policy apply), and needs an
+  authenticated caller.
+* **Web console:** static files under `/console/` on the admin listener
+  with a strict Content-Security-Policy (`default-src 'self'`,
+  `frame-ancestors 'none'`); the admin token is kept in session storage
+  only and sent as a bearer token.
 
 **Not yet implemented — plan deployments accordingly**
 
@@ -102,6 +119,18 @@ impact you observed. We aim to acknowledge reports within 3 working days.
   Vault, give the server a token limited to `encrypt`, `decrypt` and (for
   rotation) `rotate` on its Transit key, and back up the Transit key — data
   is unreadable without it.
+* In a cluster every node needs the same master key (it seals access-key
+  and backend secrets in the shared metadata); nodes refuse to start in
+  cluster mode rather than generate one of their own.
+* Keep the cluster listener (`cluster.listen`) on a private network, or
+  enable `[cluster.tls]`: HMAC authenticates nodes but does not encrypt the
+  plaintext range reads that nodes serve each other. Use a long random
+  `cluster.secret` (`openssl rand -base64 48`) from a secret store.
+* With `search.embedder = "http"`, object text is sent to the embedding
+  server: point it at a server you run (Ollama, TEI, llama.cpp), never at a
+  third-party service for confidential data. Exclude confidential buckets
+  by not enabling search, or use `embedder = "hashing"` (in process).
+* Grant backend credentials only on the backend bucket they need.
 * Rotate KEKs periodically (`jafari-storage encryption rotate`), and check
   `jafari-storage encryption status` until no blob uses an old key.
 * Never commit `.env`. The repository ignores it.

@@ -494,6 +494,12 @@ impl StorageCore {
         bucket: &str,
         query: ListUploadsQuery,
     ) -> Result<(Bucket, UploadsPage)> {
+        crate::object::no_nul([
+            Some(&query.prefix),
+            query.delimiter.as_ref(),
+            query.key_marker.as_ref(),
+            query.upload_id_marker.as_ref(),
+        ])?;
         let bucket = self.bucket_for(ctx, bucket).await?;
         let max = query.max_uploads.clamp(1, 1000) as usize;
         let delimiter = query.delimiter.as_deref().filter(|d| !d.is_empty());

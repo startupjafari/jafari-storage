@@ -8,9 +8,9 @@ Section numbers (§) refer to the product specification. Status:
 | Area | Status | Notes |
 |---|---|---|
 | Workspace, toolchain pin, lints, crate boundaries (§8) | ✅ | 8 crates, acyclic; ports in core |
-| Storage Core entities & invariants (§9) | 🟡 | Tenant, user, access key, bucket, object, version, blob, segment, upload, part, outbox. Stage 2–3 added lifecycle rule, audit event, health report, intent policy, background job, relation, variant. Not yet: storage node, replica |
+| Storage Core entities & invariants (§9) | ✅ | Tenant, user, access key, bucket, object, version, blob, segment, upload, part, outbox; lifecycle rule, audit event, health report, intent policy, background job, relation, variant (Stages 2–3); storage node, copy location, backend, migration, search document (Stage 5) |
 | Storage Engine: streaming, atomic writes, crash recovery, orphan cleanup, disk-full guard (§10) | ✅ | Journalled two-phase write, fsync policy, verify-on-read |
-| Metadata: SQLite WAL, controlled write queue, migrations, backup (§5.2, §25) | ✅ | PostgreSQL ⬜ |
+| Metadata: SQLite WAL, controlled write queue, migrations, backup (§5.2, §25) | ✅ | PostgreSQL (Stage 5) |
 | S3 API core set (§11) | 🟡 | See [compatibility table](docs/api/s3-compatibility.md). Missing: UploadPartCopy, virtual-hosted style, lifecycle transitions |
 | SigV4 incl. presigned and streaming (§11, §28) | ✅ | |
 | Secrets sealed at rest, roles, bucket scopes, separate admin plane (§28) | ✅ | Audit log ✅; OIDC, RBAC tables ⬜ |
@@ -55,13 +55,14 @@ Section numbers (§) refer to the product specification. Status:
 - ✅ SDKs (§8): Rust, JavaScript (with prefetch scheduler), Python, Go, Swift, Kotlin — CDC parity, SigV4 and end-to-end tests. Publishing to registries ⬜.
 - Follow-ups: AWS KMS / GCP KMS providers ⬜; tuning the CDC profile with production benchmarks ⬜.
 
-## Stage 5 — Scale-out
+## Stage 5 — Scale-out — ✅ complete
 
-- PostgreSQL metadata store with the same `MetadataStore` contract (§5.2).
-- **Portable Objects** (§19): backend registry (remote node, S3, R2, MinIO), placement registry, resumable migration with rollback and residency rules.
-- **Cluster** (§30): storage nodes, replication workers, placement, rebalancing, self-healing (§21.4).
-- Smart Cache L1/L2 (§22), Semantic Search with FTS5/PG FTS then local embeddings (§20).
-- Console (§5.6): React, TypeScript, Vite, TanStack.
+- ✅ PostgreSQL metadata store with the same `MetadataStore` contract (§5.2): paired migrations, serializable writes with retries, sharded counters; the invariant tests and the whole S3 suite run on both backends.
+- ✅ **Portable Objects** (§19): backend registry (another Jafari node, S3, R2, MinIO), placement registry (every copy of every blob), resumable migrations (copy, move, recall) with pause, rollback and residency rules.
+- ✅ **Cluster** (§30): storage nodes with heartbeats, signed internal API, rendezvous placement across zones, replication workers and write quorum, rebalancing and draining, self-healing of damaged or lost copies (§21.4), orphan sweeps, leases.
+- ✅ Smart Cache L1/L2 (§22); Search (§20) with FTS5 / PostgreSQL full-text, local embeddings (built-in hashing embedder or a local model server) and hybrid ranking.
+- ✅ Console (§5.6): React, TypeScript, Vite, TanStack Router and Query, served by the admin listener.
+- Follow-ups: approximate nearest-neighbour index for very large vector sets ⬜; erasure coding ⬜; Helm/Kubernetes ⬜; AWS KMS / GCP KMS ⬜.
 
 ## Principles that gate every stage
 

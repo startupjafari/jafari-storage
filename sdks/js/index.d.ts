@@ -53,6 +53,7 @@ export class JafariClient {
   manifest(bucket: string, key: string, versionId?: string): Promise<any>;
   deliveryUrl(bucket: string, key: string, options?: DeliveryOptions): string;
   prefetchBudget(): Promise<PrefetchBudget>;
+  search(q: string, options?: SearchOptions): Promise<SearchResult[]>;
   uploadDelta(bucket: string, key: string, data: Uint8Array, options?: WriteOptions): Promise<{
     etag: string; versionId?: string; size: number; chunks: number; uploadedChunks: number; uploadedBytes: number;
   }>;
@@ -82,4 +83,25 @@ export class PrefetchScheduler {
   /** Resolves once nothing is loading. */
   drain(): Promise<void>;
   stop(): void;
+}
+
+export interface SearchOptions {
+  bucket?: string;
+  prefix?: string;
+  mode?: 'text' | 'semantic' | 'hybrid';
+  type?: string;
+  limit?: number;
+}
+
+export interface SearchResult {
+  bucket: string;
+  key: string;
+  versionId: string;
+  contentType?: string;
+  intent?: string;
+  size: number;
+  lastModified: string;
+  score: number;
+  /** Matched terms are wrapped in `[` `]`. */
+  snippet?: string;
 }

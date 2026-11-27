@@ -39,6 +39,7 @@ reload_interval_secs = 300
 enabled = true
 listen = "127.0.0.1:9001"
 # token = ""            # set JAFARI_ADMIN__TOKEN (>= 16 chars); unset disables /admin/v1
+# console_dir = "/usr/share/jafari-storage/console"   # built web console, served at /console/
 
 [admin.tls]
 # Same keys as [server.tls]; useful when the admin port is not on loopback.
@@ -70,7 +71,15 @@ min_ratio = 0.9           # keep a block compressed only if it shrinks to <= 90 
 block_size_kib = 256      # range reads decode whole blocks
 
 [metadata]
+# "sqlite" (standalone, file under the data directory) or "postgres" (one
+# database shared by several nodes; `jafari-storage backup` is SQLite-only —
+# back PostgreSQL up with pg_dump or your usual tooling).
 backend = "sqlite"
+# PostgreSQL connection URL (backend = "postgres"). A secret: prefer
+# JAFARI_METADATA__POSTGRES_URL. It is redacted in `jafari-storage config`.
+# postgres_url = "postgres://jafari:password@db.internal:5432/jafari"
+# Connection pool size per node (backend = "postgres").
+postgres_max_connections = 16
 # sqlite_path = "./data/metadata/jafari.db"   # default: <data_dir>/metadata/jafari.db
 max_readers = 8
 # Group commit: concurrent uploads journal their blobs in shared transactions
@@ -201,3 +210,59 @@ format = "pretty"
 [bootstrap]
 # Owner key created on start if it does not exist (set via environment):
 #   JAFARI_BOOTSTRAP__ROOT_ACCESS_KEY / JAFARI_BOOTSTRAP__ROOT_SECRET_KEY
+
+[cluster]
+# Several nodes sharing a PostgreSQL metadata store (metadata.backend =
+# "postgres"). The node id, zone and jurisdiction are used standalone too.
+enabled = false
+node_id = "node-1"            # set before the first start; never change it
+zone = "default"              # failure domain: copies spread across zones
+jurisdiction = "local"        # residency label of this node's location
+weight = 100                  # share of new copies (e.g. by capacity)
+listen = "0.0.0.0:9100"       # internal API (keep it on a private network)
+advertise_url = ""            # e.g. "http://10.0.0.5:9100" (required in a cluster)
+# secret = ""                 # 32+ chars, same on every node; JAFARI_CLUSTER__SECRET
+#                             # every node also needs the same security.master_key
+# ca_file = "/etc/jafari-storage/cluster-ca.pem"
+replicas = 2                  # copies of every blob across nodes
+write_quorum = 1              # copies made before a write is acknowledged
+heartbeat_secs = 5
+node_timeout_secs = 30        # silent for this long = down
+replication_interval_secs = 60
+replication_batch = 1000
+replication_bytes_per_pass = 1073741824
+verify_interval_secs = 300    # in a cluster, replaces the scrubber
+verify_batch = 200
+verify_max_age_hours = 168
+orphan_sweep_hours = 6
+orphan_grace_secs = 3600
+
+[cluster.tls]
+enabled = false
+cert_file = "/etc/jafari-storage/tls/cluster.pem"
+key_file = "/etc/jafari-storage/tls/cluster-key.pem"
+min_version = "1.3"
+reload_interval_secs = 300
+
+[cache]
+l1_bytes = 67108864           # memory for small hot blobs (0 = off)
+l1_max_item_bytes = 262144
+l2_bytes = 10737418240        # disk for copies of remote blobs
+# l2_dir = "./data/cache"
+l2_max_item_bytes = 67108864  # larger remote blobs are streamed instead
+
+[search]
+enabled = true
+embedder = "hashing"          # hashing | http | none
+dims = 384                    # hashing embedder
+http_url = "http://127.0.0.1:11434/v1/embeddings"   # OpenAI-compatible, local
+http_model = "nomic-embed-text"
+# http_api_key = ""           # JAFARI_SEARCH__HTTP_API_KEY
+http_timeout_secs = 30
+max_content_bytes = 1048576   # text content read from objects up to this size
+reindex_on_start = true
+
+[portable]
+migration_interval_secs = 10
+migration_budget_secs = 30
+backend_sweep_hours = 24      # 0 = never remove unaccounted backend objects

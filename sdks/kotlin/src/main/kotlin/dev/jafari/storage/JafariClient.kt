@@ -105,6 +105,17 @@ class JafariClient(
         PrefetchBudget(it.getString("mode"), it.getLong("bytesPerMinute"), it.getInt("concurrency"), it.getInt("ttlSeconds"))
     }
 
+    /** Full-text, semantic or hybrid search over the buckets the caller may list. */
+    fun search(q: String, bucket: String? = null, prefix: String? = null, mode: String? = null, limit: Int? = null): List<JSONObject> {
+        val query = mutableListOf("q" to q)
+        bucket?.let { query += "bucket" to it }
+        prefix?.let { query += "prefix" to it }
+        mode?.let { query += "mode" to it }
+        limit?.let { query += "limit" to it.toString() }
+        val results = call("GET", "/jtp/v1/search", query).getJSONArray("results")
+        return (0 until results.length()).map { results.getJSONObject(it) }
+    }
+
     // ---- delta transfer ---------------------------------------------------
     private fun <T> parallel(items: List<T>, fn: (T) -> Unit) {
         if (items.isEmpty()) return

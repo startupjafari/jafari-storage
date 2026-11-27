@@ -29,6 +29,8 @@ pub enum BucketConfigKind {
     /// protocol layer, which owns the policy language).
     Policy,
     Lifecycle,
+    /// Residency rules (where copies of the bucket's data may live).
+    Residency,
 }
 
 impl BucketConfigKind {
@@ -37,6 +39,7 @@ impl BucketConfigKind {
             Self::Cors => "cors",
             Self::Policy => "policy",
             Self::Lifecycle => "lifecycle",
+            Self::Residency => "residency",
         }
     }
 }
@@ -407,7 +410,9 @@ pub struct BlobHealthSummary {
 }
 
 #[async_trait]
-pub trait MetadataStore: Send + Sync + 'static {
+pub trait MetadataStore:
+    crate::ports::PlacementStore + crate::ports::SearchStore + Send + Sync + 'static
+{
     fn backend_name(&self) -> &'static str;
 
     async fn ping(&self) -> Result<()>;

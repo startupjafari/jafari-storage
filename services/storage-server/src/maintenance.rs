@@ -36,7 +36,8 @@ pub async fn gc_pass(runtime: &Runtime) -> anyhow::Result<GcReport> {
     let mut report = GcReport::default();
     let maintenance = &runtime.config.maintenance;
     let meta = &runtime.metadata;
-    let blobs = &runtime.blobs;
+    // Through placement: copies on other nodes and backends go too.
+    let blobs = &runtime.placement;
 
     // 1. Unreferenced blobs past the grace period. Claiming flips them to
     //    `deleting` atomically, so a concurrent copy can never resurrect a
@@ -258,6 +259,9 @@ pub fn spawn(
         Arc::new(storage_core::intent::IntentScheduler {
             core: runtime.core.clone(),
         }),
+        Arc::new(storage_core::search::SearchIndexer {
+            core: runtime.core.clone(),
+        }),
     ];
     let retention = maintenance.outbox_retention_hours;
     let mut last_prune = std::time::Instant::now();
@@ -399,7 +403,9 @@ pub fn spawn(
 
     // The scrubber wakes every few minutes and verifies whatever is due;
     // pacing and load-yielding happen inside the pass.
-    if maintenance.scrub_interval_hours > 0 {
+    // In a cluster every node verifies its own copies instead (and heals
+    // them from other copies).
+    if maintenance.scrub_interval_hours > 0 && !runtime.config.cluster.enabled {
         let rt = runtime.clone();
         let stop = shutdown.clone();
         tracker.spawn(every(
@@ -409,6 +415,8 @@ pub fn spawn(
             async move || scrub_pass(&rt, &stop).await.map(|_| ()),
         ));
     }
+
+    spawn_placement(runtime.clone(), tracker, shutdown.clone());
 
     // Store statistics come from incremental counters; the remaining
     // aggregates (pending, garbage, uploads, outbox) are index-bounded.
@@ -455,4 +463,179 @@ pub fn spawn(
             Ok(())
         },
     ));
+}
+
+/// Stage 5 loops: heartbeat, replication and rebalancing, verification and
+/// self-healing of local copies, orphan sweeps, migrations, search index.
+fn spawn_placement(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: CancellationToken) {
+    use storage_cluster::{migrate, residency::ResidencyIndex, workers};
+    let cluster = runtime.config.cluster.clone();
+    let node = cluster.node_id.clone();
+
+    let rt = runtime.clone();
+    let started = Utc::now();
+    tracker.spawn(every(
+        Duration::from_secs(cluster.heartbeat_secs.max(1)),
+        shutdown.clone(),
+        "heartbeat",
+        async move || Ok(workers::heartbeat(&rt.placement, crate::VERSION, started).await?),
+    ));
+
+    if cluster.enabled {
+        let rt = runtime.clone();
+        let stop = shutdown.clone();
+        let mut cursor: Option<storage_core::types::BlobId> = None;
+        tracker.spawn(every(
+            Duration::from_secs(cluster.replication_interval_secs.max(1)),
+            shutdown.clone(),
+            "replication",
+            async move || {
+                let Some(_slot) = rt
+                    .governor
+                    .adaptive()
+                    .background(Priority::Maintenance, &stop)
+                    .await
+                else {
+                    return Ok(());
+                };
+                let residency = ResidencyIndex::load(rt.core.metadata()).await?;
+                let c = &rt.config.cluster;
+                let mut budget = c.replication_bytes_per_pass;
+                // One full sweep per pass at most, resuming where the last
+                // pass stopped when the byte budget ran out.
+                loop {
+                    let report = workers::replication_pass(
+                        &rt.placement,
+                        &residency,
+                        cursor.as_ref(),
+                        c.replication_batch.max(1),
+                        budget,
+                    )
+                    .await?;
+                    budget = budget.saturating_sub(report.copied_bytes);
+                    cursor = report.next.clone();
+                    if report.copied + report.trimmed > 0 || report.under_replicated > 0 {
+                        tracing::info!(?report, "replication pass");
+                    }
+                    metrics::gauge!("jafari_under_replicated_blobs")
+                        .set(report.under_replicated as f64);
+                    if cursor.is_none() || budget == 0 || stop.is_cancelled() {
+                        break;
+                    }
+                }
+                Ok(())
+            },
+        ));
+
+        let rt = runtime.clone();
+        let stop = shutdown.clone();
+        tracker.spawn(every(
+            Duration::from_secs(cluster.verify_interval_secs.max(10)),
+            shutdown.clone(),
+            "verify",
+            async move || {
+                let Some(_slot) = rt
+                    .governor
+                    .adaptive()
+                    .background(Priority::Maintenance, &stop)
+                    .await
+                else {
+                    return Ok(());
+                };
+                let c = &rt.config.cluster;
+                let report = workers::verify_pass(
+                    &rt.placement,
+                    Duration::from_secs(c.verify_max_age_hours * 3600),
+                    c.verify_batch.max(1),
+                )
+                .await?;
+                if report.healed + report.damaged > 0 {
+                    tracing::warn!(?report, "verified local copies");
+                }
+                Ok(())
+            },
+        ));
+    }
+
+    if cluster.orphan_sweep_hours > 0 {
+        let rt = runtime.clone();
+        let grace = Duration::from_secs(cluster.orphan_grace_secs);
+        tracker.spawn(every(
+            Duration::from_secs(cluster.orphan_sweep_hours * 3600),
+            shutdown.clone(),
+            "orphans",
+            async move || {
+                let report = workers::local_orphan_pass(&rt.placement, grace).await?;
+                if report.removed + report.adopted > 0 {
+                    tracing::info!(?report, "local orphan sweep");
+                }
+                Ok(())
+            },
+        ));
+    }
+
+    let portable = runtime.config.portable.clone();
+    if portable.backend_sweep_hours > 0 {
+        let rt = runtime.clone();
+        let holder = node.clone();
+        let period = Duration::from_secs(portable.backend_sweep_hours * 3600);
+        let mut previous = std::collections::HashMap::new();
+        tracker.spawn(every(
+            period,
+            shutdown.clone(),
+            "backend-orphans",
+            async move || {
+                if !rt
+                    .metadata
+                    .try_lease("backend-sweep", &holder, period * 2)
+                    .await?
+                {
+                    return Ok(());
+                }
+                let report = workers::backend_orphan_pass(&rt.placement, &mut previous).await?;
+                if report.removed > 0 {
+                    tracing::info!(?report, "backend orphan sweep");
+                }
+                Ok(())
+            },
+        ));
+    }
+
+    let rt = runtime.clone();
+    let holder = node;
+    let period = Duration::from_secs(portable.migration_interval_secs.max(1));
+    let budget = Duration::from_secs(portable.migration_budget_secs.max(1));
+    tracker.spawn(every(
+        period,
+        shutdown.clone(),
+        "migrations",
+        async move || {
+            if !rt
+                .metadata
+                .try_lease("migrations", &holder, budget + period * 3)
+                .await?
+            {
+                return Ok(());
+            }
+            let report = migrate::migration_pass(&rt.placement, budget).await?;
+            if !report.finished.is_empty() {
+                tracing::info!(finished = ?report.finished, "migrations finished");
+            }
+            Ok(())
+        },
+    ));
+
+    if runtime.config.search.enabled && runtime.config.search.reindex_on_start {
+        let rt = runtime;
+        tracker.spawn(async move {
+            tokio::select! {
+                result = rt.core.reindex() => match result {
+                    Ok(report) if report.indexed > 0 => tracing::info!(?report, "search index updated"),
+                    Ok(_) => {}
+                    Err(err) => tracing::warn!(error = %err, "search reindex failed"),
+                },
+                () = shutdown.cancelled() => {}
+            }
+        });
+    }
 }

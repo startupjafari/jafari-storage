@@ -75,7 +75,6 @@ trait BucketLookup {
 
 impl BucketLookup for storage_server::Runtime {
     async fn metadata_bucket(&self, name: &str) -> storage_core::types::Bucket {
-        use storage_core::ports::MetadataStore;
         self.metadata.get_bucket(name).await.unwrap().unwrap()
     }
 }

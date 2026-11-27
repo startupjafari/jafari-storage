@@ -4,6 +4,7 @@
 //! maintenance into a running node (standalone mode).
 
 pub mod config;
+pub mod embedder;
 pub mod jobs;
 pub mod maintenance;
 pub mod runtime;
@@ -16,7 +17,6 @@ use std::time::Duration;
 use anyhow::Context;
 use storage_api::{AdminState, NodeInfo, ServeOptions};
 use storage_auth::throttle::{AuthFailureThrottle, FailureThrottleConfig, KeyRateLimiter};
-use storage_core::ports::MetadataStore;
 use storage_s3::{RequestLimits, S3Config, S3State};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -31,6 +31,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct ServerHandle {
     pub data_addr: SocketAddr,
     pub admin_addr: Option<SocketAddr>,
+    /// Internal (cluster) API listener.
+    pub cluster_addr: Option<SocketAddr>,
     pub runtime: Arc<Runtime>,
     shutdown: CancellationToken,
     tracker: TaskTracker,
@@ -68,6 +70,10 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
         "start-up recovery complete"
     );
     runtime.bootstrap_root_key().await?;
+    // Register before serving, so placement sees this node from the start.
+    storage_cluster::workers::heartbeat(&runtime.placement, VERSION, chrono::Utc::now())
+        .await
+        .context("cannot register the node")?;
     if runtime.metadata.list_access_keys().await?.is_empty() {
         tracing::warn!(
             "no access keys exist yet; create one with `jafari-storage keys create --role owner`"
@@ -76,7 +82,11 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
 
     let node = Arc::new(NodeInfo {
         version: VERSION,
-        mode: "standalone",
+        mode: if config.cluster.enabled {
+            "cluster"
+        } else {
+            "standalone"
+        },
         region: config.server.region.clone(),
         started_at: chrono::Utc::now(),
     });
@@ -164,6 +174,8 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
             default_user: runtime.user.clone(),
             keys: runtime.keys.clone(),
             encrypt: config.encryption.enabled,
+            placement: Some(runtime.placement.clone()),
+            console_dir: config.admin.console_dir.clone(),
         });
         tracker.spawn(storage_api::serve(
             listener,
@@ -173,6 +185,39 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
                 ..serve_options("admin")
             },
             admin_tls,
+            shutdown.clone(),
+        ));
+        Some(addr)
+    } else {
+        None
+    };
+
+    // Internal API for the other nodes of the cluster.
+    let cluster_addr = if config.cluster.enabled {
+        let cluster_tls = tls_for(config.cluster.tls.settings()?, "cluster")?;
+        let listener = TcpListener::bind(&config.cluster.listen)
+            .await
+            .with_context(|| {
+                format!("cannot bind cluster listener on {}", config.cluster.listen)
+            })?;
+        let addr = listener.local_addr()?;
+        let secret = config
+            .cluster
+            .secret
+            .as_ref()
+            .map(|s| s.expose().as_bytes().to_vec())
+            .unwrap_or_default();
+        tracker.spawn(storage_api::serve(
+            listener,
+            storage_cluster::server::router(storage_cluster::server::InternalState {
+                store: runtime.placement.clone(),
+                secret: Arc::new(secret),
+            }),
+            ServeOptions {
+                max_connections: 1024,
+                ..serve_options("cluster")
+            },
+            cluster_tls,
             shutdown.clone(),
         ));
         Some(addr)
@@ -203,6 +248,7 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
     Ok(ServerHandle {
         data_addr,
         admin_addr,
+        cluster_addr,
         runtime,
         shutdown,
         tracker,

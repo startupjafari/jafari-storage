@@ -1,7 +1,7 @@
 # jafari-sdk (Rust)
 
 ```rust
-use jafari_sdk::{Client, Config, DeliveryOptions, WriteOptions};
+use jafari_sdk::{Client, Config, DeliveryOptions, SearchOptions, WriteOptions};
 
 let client = Client::new(Config::new("https://storage.example.com", access_key, secret_key))?;
 let report = client
@@ -18,6 +18,9 @@ let url = client.delivery_url("media", "cover.jpg", &DeliveryOptions {
 })?;
 let upload = client.resumable("media", "clip.mov", &WriteOptions::default()).await?;
 upload.upload(&video).await?;          // resume later with client.resume(id, part_size)
+let hits = client
+    .search("quarterly budget", &SearchOptions { mode: Some("hybrid".into()), ..Default::default() })
+    .await?;
 ```
 
 `cdc` exposes the chunker (`cdc::chunks(data, Profile::DEFAULT)`). Tests:

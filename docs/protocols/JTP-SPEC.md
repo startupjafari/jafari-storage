@@ -2,9 +2,9 @@
 
 **Status:** draft, protocol version `1.0`. Implemented: capabilities,
 health, intents, media manifests, adaptive delivery, the object graph,
-delta transfer, resumable uploads and prefetch budgets (§3–§11). The
-resources in §12 are normative intent for upcoming releases and may change
-before this document is marked *stable*.
+delta transfer, resumable uploads, prefetch budgets and search (§3–§12).
+The resources in §13 are normative intent for upcoming releases and may
+change before this document is marked *stable*.
 
 ## 1. Purpose and scope
 
@@ -67,12 +67,13 @@ are added together with the first mutating JTP resource.
     "intentMetadata": true,
     "objectGraph": true,
     "mediaManifest": true,
-    "semanticSearch": false,
+    "semanticSearch": true,
     "objectHealth": false,
     "http3": false
   },
   "chunking": { "algorithm": "jtp-fastcdc-v1", "hash": "blake3", "minSize": 262144, "avgSize": 1048576, "maxSize": 4194304 },
   "prefetch": true,
+  "search": { "modes": ["text", "semantic", "hybrid"], "embedder": "hashing-384" },
   "cache": { "etag": true, "immutableVariants": true, "immutableChunks": true },
   "limits": { "maxObjectSize": 5497558138880, "maxPartSize": 5368709120, "minPartSize": 5242880, "maxParts": 10000 }
 }
@@ -338,17 +339,53 @@ Cache negotiation: manifests carry an `ETag` and answer `If-None-Match`
 with `304`; delivery URLs addressed by `versionId` (or `variant` plus
 `versionId`) are `immutable`; chunks are immutable by construction.
 
-## 12. Planned resources
+## 12. Search — implemented (`semanticSearch: true`)
+
+`GET /jtp/v1/search?q=&bucket=&prefix=&type=&intent=&mode=&limit=`
+(authenticated callers only).
+
+| Parameter | Meaning |
+|---|---|
+| `q` | words (≤ 512 bytes; at most 16 terms are used) |
+| `bucket` | one bucket (`s3:ListBucket` on it, else `403`) — default: every bucket of the caller's tenant it may list |
+| `prefix`, `type`, `intent` | key prefix, content-type prefix (`image/`), exact intent |
+| `mode` | `text` (full-text), `semantic` (embeddings), `hybrid` (both, fused) — default `hybrid` when the node has an embedder, else `text` |
+| `limit` | 1–100 (default 20) |
+
+```json
+{ "query": "budget", "mode": "hybrid", "results": [
+  { "bucket": "work", "key": "notes/q3.md", "versionId": "…", "contentType": "text/markdown",
+    "intent": null, "size": 812, "lastModified": "2026-11-27T10:00:00Z",
+    "score": 0.032, "snippet": "Marketing [budget] for the third quarter" } ] }
+```
+
+* The index holds the **latest version of every key**: the key as words,
+  user metadata, tags, and the text of text-like objects (plain text,
+  Markdown, CSV, JSON, XML, HTML without markup, YAML, source code) up to
+  `search.max_content_bytes`. It follows writes, overwrites and deletes
+  through the outbox (eventually consistent, typically within a second).
+* `text`: every term must match as a word prefix; ranked by BM25 (SQLite
+  FTS5) or `ts_rank_cd` (PostgreSQL), key words weigh more than content.
+  Matches in `snippet` are wrapped in `[` `]` (render as text, never HTML).
+* `semantic`: cosine similarity of embeddings — the built-in `hashing`
+  embedder (words and character trigrams; tolerant of typos and word
+  forms, no model download) or a local model server (`search.embedder =
+  "http"`).
+* `hybrid`: reciprocal rank fusion (k = 60) of both lists.
+* Results only come from buckets the caller may list, so search never
+  reveals keys that a listing would not.
+
+## 13. Planned resources
 
 | Resource | Purpose |
 |---|---|
-| `health` | Object health passports (last verification, replica state) |
-| `objects`, `buckets`, `search`, `events`, `batch` | Stable-id object access, search, event subscription, batching |
+| `health` | Object health passports (last verification, copies and their locations) |
+| `objects`, `buckets`, `events`, `batch` | Stable-id object access, event subscription, batching |
 
 Each resource gets its own section, with request/response schemas, an OpenAPI
 document and conformance tests, before its capability flag is turned on.
 
-## 13. Security requirements
+## 14. Security requirements
 
 * Authenticate every request except capabilities/health.
 * Re-check authorization on every response, including cached ones.

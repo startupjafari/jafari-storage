@@ -131,6 +131,23 @@ class Client:
     def prefetch_budget(self) -> Dict[str, Any]:
         return self.call("GET", "/jtp/v1/prefetch")
 
+    def search(
+        self,
+        q: str,
+        bucket: Optional[str] = None,
+        prefix: Optional[str] = None,
+        mode: Optional[str] = None,
+        content_type: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        """Full-text, semantic or hybrid search over the buckets the caller may list."""
+        query = [("q", q)]
+        for name, value in (("bucket", bucket), ("prefix", prefix), ("mode", mode),
+                            ("type", content_type), ("limit", limit)):
+            if value:
+                query.append((name, str(value)))
+        return self.call("GET", "/jtp/v1/search", query=query)["results"]
+
     # ---- delta transfer ---------------------------------------------------
     def upload_delta(self, bucket: str, key: str, data: bytes, **options) -> Dict[str, Any]:
         """Upload `data`, sending only chunks the server does not hold.

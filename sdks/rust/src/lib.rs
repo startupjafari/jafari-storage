@@ -147,6 +147,29 @@ pub struct DeliveryOptions {
     pub expires: Duration,
 }
 
+/// Search parameters.
+#[derive(Debug, Clone, Default)]
+pub struct SearchOptions {
+    pub bucket: Option<String>,
+    pub prefix: Option<String>,
+    pub mode: Option<String>,
+    pub content_type: Option<String>,
+    pub limit: Option<u32>,
+}
+
+/// One search result.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResult {
+    pub bucket: String,
+    pub key: String,
+    pub version_id: String,
+    pub content_type: Option<String>,
+    pub size: u64,
+    pub score: f64,
+    pub snippet: Option<String>,
+}
+
 /// The server's prefetch budget for the current load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -383,6 +406,38 @@ impl Client {
             Some(expires),
         )?;
         Ok(signed.uri().to_string())
+    }
+
+    /// Full-text, semantic or hybrid search over the buckets the caller
+    /// may list (`mode`: `text`, `semantic`, `hybrid`; default: the
+    /// server's best).
+    pub async fn search(&self, query: &str, options: &SearchOptions) -> Result<Vec<SearchResult>> {
+        let mut params = vec![("q", query.to_owned())];
+        if let Some(b) = &options.bucket {
+            params.push(("bucket", b.clone()));
+        }
+        if let Some(p) = &options.prefix {
+            params.push(("prefix", p.clone()));
+        }
+        if let Some(m) = &options.mode {
+            params.push(("mode", m.clone()));
+        }
+        if let Some(t) = &options.content_type {
+            params.push(("type", t.clone()));
+        }
+        if let Some(l) = options.limit {
+            params.push(("limit", l.to_string()));
+        }
+        params.sort();
+        let qs: Vec<String> = params
+            .iter()
+            .map(|(k, v)| format!("{k}={}", utf8_percent_encode(v, QUERY)))
+            .collect();
+        let value = self
+            .call("GET", &format!("/jtp/v1/search?{}", qs.join("&")), None)
+            .await?;
+        serde_json::from_value(value["results"].clone())
+            .map_err(|e| Error::Transport(e.to_string()))
     }
 
     pub async fn prefetch_budget(&self) -> Result<PrefetchBudget> {

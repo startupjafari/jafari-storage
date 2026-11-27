@@ -14,6 +14,8 @@ url = client.delivery_url("media", "cover.jpg", width=640, dpr=2, formats=["avif
 
 upload = client.resumable("media", "clip.mov", content_type="video/quicktime")
 upload.upload(video)          # later: client.resume(upload.id, upload.part_size).upload(video)
+
+hits = client.search("quarterly budget", mode="hybrid", bucket="docs")
 ```
 
 Tests: `python -m unittest discover -s tests` (end-to-end with `JAFARI_ENDPOINT`, see

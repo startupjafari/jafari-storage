@@ -34,9 +34,19 @@ jobs:
         env:
           VAULT_DEV_ROOT_TOKEN_ID: dev-root-token
         ports: ["18200:8200"]
+      # Metadata invariants, the S3 suite and cluster tests on PostgreSQL too.
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: jafari
+        ports: ["15432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s
+          --health-timeout 5s --health-retries 30
     env:
       JAFARI_TEST_VAULT_ADDR: http://127.0.0.1:18200
       JAFARI_TEST_VAULT_TOKEN: dev-root-token
+      JAFARI_TEST_POSTGRES_URL: postgres://postgres:jafari@127.0.0.1:15432/postgres
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned toolchain (rust-toolchain.toml)
@@ -90,6 +100,21 @@ jobs:
       - name: Swift
         working-directory: sdks/swift
         run: swift test
+
+  console:
+    name: web console (tests + build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: console
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22", cache: npm, cache-dependency-path: console/package-lock.json }
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
 
   test-arm64:
     name: tests arm64

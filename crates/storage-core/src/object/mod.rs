@@ -2,6 +2,7 @@
 
 mod conditions;
 mod listing;
+pub(crate) use listing::no_nul;
 
 use std::sync::{Arc, OnceLock};
 

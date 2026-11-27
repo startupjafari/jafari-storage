@@ -203,6 +203,43 @@ func (c *Client) Prefetch(ctx context.Context) (PrefetchBudget, error) {
 	return out, c.call(ctx, "GET", "/jtp/v1/prefetch", nil, nil, &out)
 }
 
+// SearchOptions narrows a search; Mode is text, semantic or hybrid.
+type SearchOptions struct {
+	Bucket, Prefix, Mode, Type string
+	Limit                      int
+}
+
+// SearchResult is one hit; matched terms in Snippet are wrapped in [ ].
+type SearchResult struct {
+	Bucket       string  `json:"bucket"`
+	Key          string  `json:"key"`
+	VersionID    string  `json:"versionId"`
+	ContentType  string  `json:"contentType"`
+	Size         int64   `json:"size"`
+	LastModified string  `json:"lastModified"`
+	Score        float64 `json:"score"`
+	Snippet      string  `json:"snippet"`
+}
+
+// Search runs a full-text, semantic or hybrid search over the buckets the
+// caller may list.
+func (c *Client) Search(ctx context.Context, q string, o SearchOptions) ([]SearchResult, error) {
+	query := []Param{{"q", q}}
+	for _, p := range []Param{{"bucket", o.Bucket}, {"prefix", o.Prefix}, {"mode", o.Mode}, {"type", o.Type}} {
+		if p.Value != "" {
+			query = append(query, p)
+		}
+	}
+	if o.Limit > 0 {
+		query = append(query, Param{"limit", fmt.Sprint(o.Limit)})
+	}
+	var out struct {
+		Results []SearchResult `json:"results"`
+	}
+	err := c.call(ctx, "GET", "/jtp/v1/search", query, nil, &out)
+	return out.Results, err
+}
+
 // ChunkRef identifies a chunk by BLAKE3 and size.
 type ChunkRef struct {
 	Hash string `json:"hash"`

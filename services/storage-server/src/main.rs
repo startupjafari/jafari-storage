@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 use storage_auth::credentials::{IssuedKey, NewKeyRequest};
 use storage_core::audit::{Actor, AuditEvent, AuditOutcome, AuditQuery, actions};
 use storage_core::integrity::ScrubOptions;
-use storage_core::ports::{BlobHealth, MetadataStore};
+use storage_core::ports::BlobHealth;
 use storage_core::ports::{Quota, QuotaScope};
 use storage_core::types::{BlobReference, TenantId};
 use storage_core::types::{KeyStatus, Role};
@@ -659,7 +659,7 @@ async fn execute(command: Command, config: Config) -> anyhow::Result<ExitCode> {
         }
         Command::Backup { path } => {
             let rt = Runtime::open(config, false).await?;
-            rt.metadata
+            rt.metadata_backend
                 .backup_to(&path)
                 .await
                 .with_context(|| format!("backup to {} failed", path.display()))?;
