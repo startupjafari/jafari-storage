@@ -2,15 +2,29 @@
 
 The web admin console of Jafari Storage (Stage 5, §5.6): a single-page app
 over the admin API (`/admin/v1/*`) of one node. React, TypeScript (strict),
-Vite, TanStack Router and TanStack Query; no UI kit, a small hand-written
-stylesheet with light and dark themes.
+Vite, TanStack Router and TanStack Query, styled with Tailwind CSS v4.
+
+## Design
+
+The console follows the StudentHub design system (`studenthub/docs/DESIGN_SYSTEM.md`):
+the same oklch "education blue" palette in light and dark, Inter Variable
+(bundled from `@fontsource-variable/inter`, no external fonts), one radius root
+(`--radius: 0.625rem`), motion tokens and the same component language: a
+sidebar with lucide icons, page headers (title, one-line purpose, actions on
+the right), section panels with an explanation, metric tiles, tables, status
+badges, skeleton loaders, empty states with a next step, toasts (sonner) and
+confirm dialogs (Radix). Tokens live in `src/styles.css`; the components are
+small shadcn-style copies in `src/components/ui/` (no dependency on
+StudentHub). The theme follows the system unless light or dark is picked in
+the sidebar (kept in `localStorage`). Below 1024 px the sidebar becomes a
+sheet behind the menu button; layouts are checked down to 375 px.
 
 ## Screens
 
 | Screen | What it does |
 | --- | --- |
 | Sign in | Admin token (`JAFARI_ADMIN__TOKEN`), checked against `/admin/v1/info`, kept in `sessionStorage` only. A 401 anywhere returns here. |
-| Overview | Node info, store counters, usage totals, governor mode and signals, integrity summary (with "reconcile now"), cache hit rates, cluster summary. Refreshes every 10 s. |
+| Overview | Dashboard: metric tiles (objects, storage used vs on disk after compression, buckets, data health), "needs attention" list with links (damaged blobs, down nodes, failed jobs and migrations, full quotas, disk, governor pressure), governor mode and signals, node facts and disk, integrity (with "reconcile now"), cache hit rates, cluster summary. Refreshes every 10 s. |
 | Buckets | Buckets with usage and quotas; tenant quotas. Bucket page: object browser (folders with `/`, paging, object detail with attributes, tags, segments with format/encryption/health/locations, renditions), quota, residency rule (with the violations count and hint), lifecycle preview (dry run) and apply. |
 | Access keys | List, create (role, bucket scope, description; the secret is shown once), enable/disable, delete. |
 | Intents & jobs | Intent registry, policy versions (JSON), new versions with server-side validation feedback; jobs with state filter, paging and retry. |
@@ -61,7 +75,9 @@ so the console uses relative URLs and needs no CORS. Unknown paths under
 `/console/` fall back to `index.html` (client-side routes such as
 `/console/buckets/photos`); files under `/console/assets/` are content-hashed
 and cached as immutable. The bundle has no inline scripts and loads nothing
-from other origins, so it works under a strict `default-src 'self'` CSP.
+from other origins (the Inter font files are bundled assets), so it works
+under the node's CSP (`default-src 'self'; img-src 'self' data:; style-src
+'self' 'unsafe-inline'`); inline styles are only set by React and Radix.
 
 The static files themselves need no authentication; every API call carries
 the admin token as `Authorization: Bearer …`.
@@ -73,7 +89,10 @@ src/
   api/        client.ts (fetch, auth header, error envelope), auth.ts (token),
               endpoints.ts (one typed function per endpoint, query keys), types.ts
   app/        App (providers), router (TanStack Router, code-based), Shell, SignIn
-  components/ ui primitives, dialogs, toasts, quota editor
-  lib/        formatting (sizes, times), snippet highlighting, theme
+  components/ ui/ (button, card, badge, inputs, table, dialog, sheet, tooltip,
+              page header, section panel, metric tile, progress, alert, empty
+              state), states (loading / error / not configured), data display,
+              modal and confirm dialogs, toasts, quota editor
+  lib/        formatting (sizes, times), snippet highlighting, theme, cn()
   pages/      one file per screen
 ```
