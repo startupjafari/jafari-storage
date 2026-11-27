@@ -8,7 +8,6 @@ use aws_sdk_s3::types::{
 };
 use common::*;
 use serde_json::{Value, json};
-use storage_core::ports::MetadataStore;
 
 async fn put(node: &TestNode, bucket: &str, key: &str, len: usize) -> Result<(), String> {
     node.client

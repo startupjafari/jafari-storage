@@ -71,7 +71,15 @@ min_ratio = 0.9           # keep a block compressed only if it shrinks to <= 90 
 block_size_kib = 256      # range reads decode whole blocks
 
 [metadata]
+# "sqlite" (standalone, file under the data directory) or "postgres" (one
+# database shared by several nodes; `jafari-storage backup` is SQLite-only —
+# back PostgreSQL up with pg_dump or your usual tooling).
 backend = "sqlite"
+# PostgreSQL connection URL (backend = "postgres"). A secret: prefer
+# JAFARI_METADATA__POSTGRES_URL. It is redacted in `jafari-storage config`.
+# postgres_url = "postgres://jafari:password@db.internal:5432/jafari"
+# Connection pool size per node (backend = "postgres").
+postgres_max_connections = 16
 # sqlite_path = "./data/metadata/jafari.db"   # default: <data_dir>/metadata/jafari.db
 max_readers = 8
 # Group commit: concurrent uploads journal their blobs in shared transactions

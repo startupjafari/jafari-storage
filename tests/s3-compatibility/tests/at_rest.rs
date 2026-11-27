@@ -8,7 +8,6 @@ use std::path::Path;
 use aws_sdk_s3::primitives::ByteStream;
 use common::*;
 use serde_json::Value;
-use storage_core::ports::MetadataStore;
 
 fn blob_files(data_dir: &Path) -> Vec<std::path::PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {

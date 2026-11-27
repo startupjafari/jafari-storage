@@ -8,7 +8,7 @@ use std::path::Path;
 use aws_sdk_s3::primitives::ByteStream;
 use common::*;
 use storage_core::integrity::{ScrubOptions, ScrubReport};
-use storage_core::ports::{MetadataStore, NewBlob};
+use storage_core::ports::NewBlob;
 use storage_core::types::BlobId;
 use storage_server::maintenance;
 use tokio_util::sync::CancellationToken;
@@ -503,7 +503,7 @@ async fn control_plane_and_capabilities() {
     assert_eq!(info.status(), 200);
     let info: serde_json::Value = serde_json::from_str(&info.text().await.unwrap()).unwrap();
     assert_eq!(info["product"], "Jafari Storage");
-    assert_eq!(info["backends"]["metadata"], "sqlite");
+    assert_eq!(info["backends"]["metadata"], metadata_backend());
 
     // Issue a key through the admin API and use it with the SDK.
     let created = http

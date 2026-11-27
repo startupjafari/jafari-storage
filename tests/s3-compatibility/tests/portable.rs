@@ -9,7 +9,6 @@ use std::time::Duration;
 use aws_sdk_s3::primitives::ByteStream;
 use common::*;
 use serde_json::{Value, json};
-use storage_core::ports::PlacementStore;
 
 async fn admin(node: &TestNode, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
     let client = reqwest::Client::new();

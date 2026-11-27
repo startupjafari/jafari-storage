@@ -12,7 +12,6 @@ use std::time::Duration;
 use aws_sdk_s3::primitives::ByteStream;
 use common::*;
 use serde_json::{Value, json};
-use storage_core::ports::MetadataStore;
 
 fn tools_available() -> bool {
     ["vips", "vipsheader", "ffmpeg", "ffprobe", "prlimit"]
