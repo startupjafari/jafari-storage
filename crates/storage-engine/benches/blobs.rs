@@ -14,9 +14,11 @@ const CHUNK: usize = 256 * 1024;
 
 fn body(size: usize) -> ByteStream {
     let chunk = Bytes::from(vec![0xa5u8; CHUNK]);
-    let chunks = size.div_ceil(CHUNK);
+    let lengths: Vec<usize> = (0..size.div_ceil(CHUNK))
+        .map(|i| CHUNK.min(size - i * CHUNK))
+        .collect();
     Box::pin(futures::stream::iter(
-        (0..chunks).map(move |_| Ok(chunk.clone())),
+        lengths.into_iter().map(move |len| Ok(chunk.slice(..len))),
     ))
 }
 

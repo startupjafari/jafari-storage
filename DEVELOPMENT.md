@@ -106,10 +106,10 @@ briefly on each push.
 Micro-benchmarks use [criterion](https://github.com/bheisler/criterion.rs):
 
 ```bash
-cargo bench -p storage-checksum     # BLAKE3, MD5, SHA-256, CRC throughput
-cargo bench -p storage-auth         # SigV4 verify, aws-chunked decode, policy evaluation
-cargo bench -p storage-engine       # blob write (strict/relaxed) and verified read
-cargo bench -p storage-metadata     # put path, group commit vs one fsync per upload
+cargo bench -p storage-checksum --bench checksums   # BLAKE3, MD5, SHA-256, CRC throughput
+cargo bench -p storage-auth --bench auth            # SigV4 verify, aws-chunked decode, policy evaluation
+cargo bench -p storage-engine --bench blobs         # blob write (strict/relaxed) and verified read
+cargo bench -p storage-metadata --bench metadata    # put path, group commit vs one fsync per upload
 ```
 
 Load tests use [k6](https://k6.io) against a fresh release build (k6 runs
