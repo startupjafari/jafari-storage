@@ -28,6 +28,7 @@ pub mod multipart;
 pub mod object;
 pub mod ports;
 pub mod reconcile;
+pub mod search;
 pub mod transfer;
 pub mod types;
 

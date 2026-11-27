@@ -55,6 +55,7 @@ pub fn data_router(s3: Arc<S3State>, node: Arc<NodeInfo>) -> Router {
 /// they are implemented and tested — clients fall back to S3 otherwise.
 async fn capabilities(State(state): State<DataState>) -> Json<serde_json::Value> {
     let limits = state.s3.core.limits();
+    let search = state.s3.core.search_settings();
     Json(json!({
         "protocol": "jtp",
         "protocolVersion": "1.0",
@@ -73,7 +74,7 @@ async fn capabilities(State(state): State<DataState>) -> Json<serde_json::Value>
             "intentMetadata": true,
             "objectGraph": true,
             "mediaManifest": true,
-            "semanticSearch": false,
+            "semanticSearch": search.is_some(),
             "objectHealth": false,
             "http3": false
         },
@@ -85,6 +86,10 @@ async fn capabilities(State(state): State<DataState>) -> Json<serde_json::Value>
             "maxSize": 4_194_304,
         },
         "prefetch": true,
+        "search": search.map(|s| json!({
+            "modes": if s.embedder.is_some() { json!(["text", "semantic", "hybrid"]) } else { json!(["text"]) },
+            "embedder": s.embedder.as_ref().map(|e| e.model()),
+        })),
         "cache": { "etag": true, "immutableVariants": true, "immutableChunks": true },
         "limits": {
             "maxObjectSize": limits.max_object_size,

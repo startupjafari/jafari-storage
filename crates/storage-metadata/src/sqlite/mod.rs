@@ -1,7 +1,9 @@
 //! SQLite implementation of the metadata store.
 
 mod journal;
+mod placement;
 mod rows;
+mod search;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

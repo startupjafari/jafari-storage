@@ -14,9 +14,15 @@ use chrono::Utc;
 use storage_auth::credentials::NewKeyRequest;
 use storage_auth::secrets::{self, MASTER_KEY_LEN};
 use storage_auth::{CredentialStore, SecretSealer};
+use storage_cache::{L1Cache, L1Config, L2Cache, L2Config};
+use storage_cluster::{
+    BackendRegistry, ClusterView, NodeIdentity, PeerClient, TieredBlobStore, TieredConfig,
+};
 use storage_core::audit::{Actor, AuditEvent, AuditLog, actions};
 use storage_core::governor::{GovernorLimits, TransferGovernor};
 use storage_core::ports::{BlobStore, KeyProvider, MetadataStore};
+use storage_core::ports::{Location, LocationState};
+use storage_core::search::{Embedder, HashingEmbedder, SearchConfig, SearchSettings};
 use storage_core::types::{Role, TenantId, UserId};
 use storage_core::{CoreLimits, StorageCore};
 use storage_engine::{Durability, FsBlobStore, FsBlobStoreConfig};
@@ -94,7 +100,11 @@ pub struct Runtime {
     pub core: Arc<StorageCore>,
     pub metadata: Arc<dyn MetadataStore>,
     pub metadata_backend: MetadataBackend,
+    /// The local file-system store.
     pub blobs: Arc<FsBlobStore>,
+    /// Every place blobs live (local, other nodes, backends, Smart Cache);
+    /// the core reads and writes through it.
+    pub placement: Arc<TieredBlobStore>,
     pub credentials: Arc<CredentialStore>,
     pub governor: Arc<TransferGovernor>,
     pub audit: Arc<AuditLog>,
@@ -274,6 +284,61 @@ impl Runtime {
             .context("cannot open blob store")?,
         );
 
+        let sealer = Arc::new(SecretSealer::new(&master_key));
+        let cluster = &config.cluster;
+        let view = ClusterView::new(Duration::from_secs(cluster.node_timeout_secs));
+        let peers = if cluster.enabled {
+            let secret = cluster
+                .secret
+                .as_ref()
+                .map(|s| s.expose())
+                .unwrap_or_default();
+            Some(PeerClient::new(
+                &cluster.node_id,
+                secret.as_bytes(),
+                crate::embedder::client_tls(cluster.ca_file.as_deref())?,
+                Duration::from_secs(120),
+            )?)
+        } else {
+            None
+        };
+        let l2 = L2Cache::open(L2Config {
+            dir: config.cache_dir(),
+            capacity_bytes: config.cache.l2_bytes,
+        })
+        .await
+        .context("cannot open the L2 cache")?;
+        let placement = Arc::new(TieredBlobStore::new(
+            blobs.clone(),
+            metadata.clone(),
+            TieredConfig {
+                node: NodeIdentity {
+                    id: cluster.node_id.clone(),
+                    url: cluster.advertise_url.clone(),
+                    zone: cluster.zone.clone(),
+                    jurisdiction: cluster.jurisdiction.clone(),
+                    weight: cluster.weight,
+                },
+                cluster: cluster.enabled,
+                replicas: if cluster.enabled { cluster.replicas } else { 1 },
+                write_quorum: if cluster.enabled {
+                    cluster.write_quorum
+                } else {
+                    1
+                },
+                l2_max_item_bytes: config.cache.l2_max_item_bytes,
+            },
+            view,
+            peers,
+            Arc::new(BackendRegistry::new(metadata.clone(), sealer.clone())),
+            Arc::new(L1Cache::new(L1Config {
+                capacity_bytes: config.cache.l1_bytes,
+                max_item_bytes: config.cache.l1_max_item_bytes,
+                doorkeeper: 65_536,
+            })),
+            l2,
+        ));
+
         let tenant = TenantId::from_raw(DEFAULT_TENANT);
         let user = UserId::from_raw(DEFAULT_USER);
         metadata.ensure_tenant(&tenant, "default").await?;
@@ -281,7 +346,7 @@ impl Runtime {
 
         let core = Arc::new(StorageCore::new(
             metadata.clone(),
-            blobs.clone() as Arc<dyn BlobStore>,
+            placement.clone() as Arc<dyn BlobStore>,
             CoreLimits {
                 max_object_size: config.storage.max_object_size,
                 max_part_size: config.storage.max_part_size,
@@ -306,6 +371,15 @@ impl Runtime {
             },
             config.governor.adaptive.to_core(),
         ));
+        if config.search.enabled {
+            core.set_search(SearchSettings {
+                config: SearchConfig {
+                    max_content_bytes: config.search.max_content_bytes,
+                    ..SearchConfig::default()
+                },
+                embedder: embedder(&config)?,
+            });
+        }
         let audit = Arc::new(AuditLog::new(metadata.clone()));
         Ok(Self {
             config,
@@ -313,6 +387,7 @@ impl Runtime {
             metadata,
             metadata_backend,
             blobs,
+            placement,
             credentials,
             governor,
             audit,
@@ -339,10 +414,19 @@ impl Runtime {
             if pending.is_empty() {
                 break;
             }
+            let mut rolled_back = 0;
             for blob in pending {
+                if self.config.cluster.enabled && !self.pending_is_mine(&blob.id).await? {
+                    // Another node's write in flight (shared metadata).
+                    continue;
+                }
+                rolled_back += 1;
                 self.blobs.delete(&blob.id).await?;
                 self.metadata.delete_pending_blob(&blob.id).await?;
                 report.pending_blobs_rolled_back += 1;
+            }
+            if rolled_back == 0 {
+                break;
             }
         }
         loop {
@@ -351,13 +435,40 @@ impl Runtime {
                 break;
             }
             for blob in &deleting {
-                self.blobs.delete(&blob.id).await?;
+                self.placement.delete(&blob.id).await?;
             }
             let ids: Vec<_> = deleting.into_iter().map(|b| b.id).collect();
             self.metadata.purge_blobs(&ids).await?;
             report.interrupted_deletions_completed += ids.len() as u64;
         }
+        // Blobs written before the placement registry existed live here.
+        let others = self
+            .metadata
+            .list_nodes()
+            .await?
+            .iter()
+            .any(|n| n.id != self.config.cluster.node_id);
+        if !others {
+            let adopted = self
+                .metadata
+                .adopt_unlocated_blobs(self.placement.me())
+                .await?;
+            if adopted > 0 {
+                tracing::info!(adopted, "recorded the local copies of existing blobs");
+            }
+        }
         Ok(report)
+    }
+
+    /// A pending blob this node placed (it has a local copy record).
+    async fn pending_is_mine(&self, blob: &storage_core::types::BlobId) -> anyhow::Result<bool> {
+        let me = Location::Node(self.config.cluster.node_id.clone());
+        Ok(self
+            .metadata
+            .blob_locations(blob)
+            .await?
+            .iter()
+            .any(|l| l.location == me && l.state == LocationState::Ok))
     }
 
     /// Provision bootstrap owner credentials from configuration, if set.
@@ -405,4 +516,19 @@ impl Runtime {
         }
         self.metadata_backend.close().await;
     }
+}
+
+/// The configured embedder for semantic search.
+fn embedder(config: &Config) -> anyhow::Result<Option<Arc<dyn Embedder>>> {
+    let s = &config.search;
+    Ok(match s.embedder.as_str() {
+        "hashing" => Some(Arc::new(HashingEmbedder { dims: s.dims })),
+        "http" => Some(Arc::new(crate::embedder::HttpEmbedder::new(
+            &s.http_url,
+            &s.http_model,
+            s.http_api_key.as_ref().map(|k| k.expose().to_owned()),
+            Duration::from_secs(s.http_timeout_secs),
+        )?)),
+        _ => None,
+    })
 }

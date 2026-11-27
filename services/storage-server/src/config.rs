@@ -12,6 +12,10 @@ use figment::Figment;
 use figment::providers::{Env, Format, Serialized, Toml};
 use serde::{Deserialize, Serialize};
 
+#[path = "config_scale.rs"]
+mod scale;
+pub use scale::{CacheConfig, ClusterConfig, PortableConfig, SearchSection};
+
 /// A configuration value that must never appear in logs or debug output.
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(transparent)]
@@ -49,6 +53,10 @@ pub struct Config {
     pub jobs: JobsConfig,
     pub logging: LoggingConfig,
     pub bootstrap: BootstrapConfig,
+    pub cluster: ClusterConfig,
+    pub cache: CacheConfig,
+    pub search: SearchSection,
+    pub portable: PortableConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,6 +130,8 @@ pub struct AdminConfig {
     pub token: Option<Secret>,
     /// Native TLS for the control plane (when it is not on loopback).
     pub tls: TlsConfig,
+    /// Built web console (`console/dist`) served under `/console/`.
+    pub console_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -458,6 +468,7 @@ impl Default for Config {
                 listen: "127.0.0.1:9001".into(),
                 token: None,
                 tls: TlsConfig::default(),
+                console_dir: None,
             },
             storage: StorageConfig {
                 data_dir: PathBuf::from("./data"),
@@ -524,6 +535,10 @@ impl Default for Config {
                 format: "pretty".into(),
             },
             bootstrap: BootstrapConfig::default(),
+            cluster: ClusterConfig::default(),
+            cache: CacheConfig::default(),
+            search: SearchSection::default(),
+            portable: PortableConfig::default(),
         }
     }
 }
@@ -677,6 +692,7 @@ impl Config {
         if !(4..=16_384).contains(&c.block_size_kib) {
             bail!("storage.compression.block_size_kib must be 4-16384");
         }
+        scale::validate(self)?;
         let adaptive = &self.governor.adaptive;
         if !(adaptive.ema_alpha > 0.0 && adaptive.ema_alpha <= 1.0) {
             bail!("governor.adaptive.ema_alpha must be in (0, 1]");
@@ -705,6 +721,13 @@ impl Config {
 
     pub fn blob_root(&self) -> PathBuf {
         self.storage.data_dir.clone()
+    }
+
+    pub fn cache_dir(&self) -> PathBuf {
+        self.cache
+            .l2_dir
+            .clone()
+            .unwrap_or_else(|| self.storage.data_dir.join("cache"))
     }
 }
 
