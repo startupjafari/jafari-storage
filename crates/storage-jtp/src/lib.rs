@@ -14,10 +14,14 @@
 //! | `/jtp/v1/intents[/{name}]` | intent registry and policy history |
 //! | `/jtp/v1/manifests/{bucket}/{key}` | media manifest: facts, placeholders, renditions |
 //! | `/jtp/v1/delivery/{bucket}/{key}` | adaptive delivery of the best rendition |
+//! | `/jtp/v1/chunks/…`, `/jtp/v1/delta/…` | delta transfer with content-defined chunks |
+//! | `/jtp/v1/uploads[/{id}…]` | resumable uploads |
+//! | `/jtp/v1/prefetch` | prefetch budget for the current load |
 
 mod error;
 mod media;
 mod relations;
+mod transfer;
 
 use std::sync::Arc;
 
@@ -51,6 +55,39 @@ pub fn router(state: Arc<S3State>) -> Router {
         .route("/jtp/v1/intents/{name}", get(media::intent))
         .route("/jtp/v1/manifests/{bucket}/{*key}", get(media::manifest))
         .route("/jtp/v1/delivery/{bucket}/{*key}", get(media::delivery))
+        .route(
+            "/jtp/v1/chunks/query",
+            axum::routing::post(transfer::query_chunks),
+        )
+        .route(
+            "/jtp/v1/chunks/{hash}",
+            get(transfer::get_chunk).put(transfer::put_chunk),
+        )
+        .route(
+            "/jtp/v1/delta/commit",
+            axum::routing::post(transfer::commit_delta),
+        )
+        .route(
+            "/jtp/v1/delta/{bucket}/{*key}",
+            get(transfer::delta_manifest),
+        )
+        .route(
+            "/jtp/v1/uploads",
+            axum::routing::post(transfer::create_upload),
+        )
+        .route(
+            "/jtp/v1/uploads/{id}",
+            get(transfer::upload_status).delete(transfer::abort_upload),
+        )
+        .route(
+            "/jtp/v1/uploads/{id}/parts/{n}",
+            axum::routing::put(transfer::upload_part),
+        )
+        .route(
+            "/jtp/v1/uploads/{id}/complete",
+            axum::routing::post(transfer::complete_upload),
+        )
+        .route("/jtp/v1/prefetch", get(transfer::prefetch))
         .route(
             "/jtp/v1/delete-plan/{bucket}/{*key}",
             get(relations::plan).post(relations::execute_plan),
@@ -113,3 +150,5 @@ pub(crate) async fn json_body<T: serde::de::DeserializeOwned>(body: Body) -> Jtp
 pub(crate) fn json<T: serde::Serialize>(status: http::StatusCode, value: &T) -> Response {
     (status, axum::Json(value)).into_response()
 }
+
+pub use transfer::{prefetch_budget, prefetch_header};

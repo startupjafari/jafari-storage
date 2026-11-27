@@ -560,7 +560,8 @@ async fn control_plane_and_capabilities() {
     let caps: serde_json::Value = serde_json::from_str(&caps.text().await.unwrap()).unwrap();
     assert_eq!(caps["protocol"], "jtp");
     assert_eq!(caps["features"]["s3"], true);
-    assert_eq!(caps["features"]["deltaTransfer"], false);
+    assert_eq!(caps["features"]["deltaTransfer"], true);
+    assert_eq!(caps["features"]["semanticSearch"], false, "not implemented yet");
     let unknown = http
         .get(format!("{}/jtp/v1/nope", node.endpoint))
         .send()

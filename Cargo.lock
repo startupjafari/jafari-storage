@@ -2045,6 +2045,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "jafari-sdk"
+version = "0.1.0"
+dependencies = [
+ "aws-credential-types",
+ "aws-sigv4",
+ "blake3",
+ "futures",
+ "http 1.5.0",
+ "percent-encoding",
+ "reqwest",
+ "rustls 0.23.46",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "jni"
 version = "0.22.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3034,9 +3053,11 @@ dependencies = [
  "aws-sigv4",
  "aws-smithy-http-client",
  "base64 0.23.1",
+ "blake3",
  "chrono",
  "hex",
  "http 1.5.0",
+ "jafari-sdk",
  "md-5",
  "rcgen",
  "reqwest",
@@ -3660,12 +3681,14 @@ dependencies = [
  "bytes",
  "chrono",
  "futures",
+ "hex",
  "http 1.5.0",
  "http-body-util",
  "metrics",
  "percent-encoding",
  "serde",
  "serde_json",
+ "sha2",
  "storage-auth",
  "storage-core",
  "storage-s3",

@@ -13,6 +13,7 @@ members = [
     "crates/storage-kms",
     "services/storage-server",
     "tests/s3-compatibility",
+    "sdks/rust",
 ]
 default-members = ["services/storage-server"]
 # Fuzz targets build with nightly + sanitizers in their own workspace.

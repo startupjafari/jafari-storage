@@ -114,6 +114,7 @@ pub async fn manifest(
     request: Request,
 ) -> Response {
     let rid = new_request_id();
+    let headers_in = request.headers().clone();
     let result = async {
         let (caller, _) = caller(&state, request, &rid).await?;
         let auth = caller
@@ -154,7 +155,34 @@ pub async fn manifest(
         if !srcset.is_empty() {
             body["srcset"] = json!(srcset.join(", "));
         }
-        Ok(json(StatusCode::OK, &body))
+        // Manifests change while renditions are produced: revalidate with
+        // the ETag (cheap 304s for clients polling a processing object).
+        let etag = {
+            use sha2::Digest;
+            format!(
+                "\"{}\"",
+                &hex::encode(sha2::Sha256::digest(body.to_string()))[..32]
+            )
+        };
+        if headers_in
+            .get("if-none-match")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.split(',').any(|t| t.trim() == etag))
+        {
+            return Ok(Response::builder()
+                .status(StatusCode::NOT_MODIFIED)
+                .header("etag", &etag)
+                .body(Body::empty())
+                .expect("valid response"));
+        }
+        let mut response = json(StatusCode::OK, &body);
+        response
+            .headers_mut()
+            .insert("etag", etag.parse().expect("valid"));
+        response
+            .headers_mut()
+            .insert("cache-control", "no-cache".parse().expect("valid"));
+        Ok(response)
     }
     .await;
     respond(&rid, result)
@@ -323,9 +351,22 @@ pub async fn delivery(
             .header("vary", "Accept, Save-Data, DPR, Sec-CH-DPR, Width, Sec-CH-Width, Downlink, ECT")
             .header("x-jafari-variant", &selection.chosen)
             .header("x-jafari-version-id", &version.version_id);
-        if let Some(cc) = &manifest.cache_control {
-            builder = builder.header("cache-control", cc);
+        // A rendition addressed by version is immutable; otherwise the
+        // policy's Cache-Control applies.
+        match (&manifest.cache_control, &query.version_id) {
+            (Some(cc), _) if cc.contains("no-store") || cc.contains("private") => {
+                builder = builder.header("cache-control", cc);
+            }
+            (_, Some(_)) => {
+                builder = builder.header("cache-control", "public, max-age=31536000, immutable");
+            }
+            (Some(cc), None) => builder = builder.header("cache-control", cc),
+            (None, None) => builder = builder.header("cache-control", "no-cache"),
         }
+        builder = builder.header(
+            "x-jafari-prefetch",
+            crate::transfer::prefetch_header(state.governor.adaptive().mode()),
+        );
         if let Some(inm) = header(&headers, "if-none-match")
             && etag_matches(&inm.split(',').map(|s| s.trim().to_owned()).collect::<Vec<_>>(), &etag)
         {

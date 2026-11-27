@@ -477,6 +477,21 @@ pub trait MetadataStore: Send + Sync + 'static {
     /// Blobs and stored bytes per KEK (`None`: not encrypted), with the
     /// logical and stored totals.
     async fn key_usage(&self) -> Result<Vec<(Option<String>, u64, u64)>>;
+    /// Active blobs (by id after `after`) with their stored reference count
+    /// and the references that actually exist (versions, parts, variants).
+    async fn blob_references_count(
+        &self,
+        after: Option<&BlobId>,
+        limit: u32,
+    ) -> Result<Vec<(BlobId, i64, i64)>>;
+    /// Set a blob's reference count if it still equals `expected`.
+    async fn fix_ref_count(&self, id: &BlobId, expected: i64, actual: i64) -> Result<bool>;
+    /// Groups of active, healthy blobs of one tenant with identical content.
+    async fn duplicate_blobs(&self, limit: u32) -> Result<Vec<Vec<BlobRecord>>>;
+    /// Move every reference from `duplicate` to `keep` (same tenant and
+    /// content) in one transaction; `duplicate` is left unreferenced for
+    /// GC. Returns the references moved.
+    async fn merge_blob(&self, keep: &BlobId, duplicate: &BlobId) -> Result<u64>;
     /// An active, healthy blob of the tenant with this content (dedup).
     async fn find_blob(
         &self,
@@ -484,6 +499,9 @@ pub trait MetadataStore: Send + Sync + 'static {
         blake3: &str,
         size: u64,
     ) -> Result<Option<BlobRecord>>;
+    /// Make a pending blob active without references (a delta chunk
+    /// waiting to be committed; GC reclaims it after the grace period).
+    async fn activate_blob(&self, id: &BlobId) -> Result<bool>;
     /// Remove a blob row that is still pending (failed write). Idempotent.
     async fn delete_pending_blob(&self, id: &BlobId) -> Result<()>;
     async fn list_pending_blobs(

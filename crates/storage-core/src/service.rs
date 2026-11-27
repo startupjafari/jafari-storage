@@ -382,7 +382,7 @@ impl StorageCore {
         }
     }
 
-    async fn discard_staged(&self, blob_id: &BlobId) {
+    pub(crate) async fn discard_staged(&self, blob_id: &BlobId) {
         if let Err(err) = self.blobs.discard_staged(blob_id).await {
             tracing::warn!(%blob_id, error = %err, "failed to discard staged blob; recovery will remove it");
         }

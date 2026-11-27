@@ -954,6 +954,139 @@ impl MetadataStore for SqliteMetadataStore {
             .collect())
     }
 
+    async fn activate_blob(&self, id: &BlobId) -> Result<bool> {
+        let done = sqlx::query(
+            "UPDATE blobs SET state = 'active', ref_count = 0, updated_at = ?
+             WHERE id = ? AND state = 'pending'",
+        )
+        .bind(now_ms())
+        .bind(id.as_str())
+        .execute(&self.writer)
+        .await
+        .map_err(db)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn blob_references_count(
+        &self,
+        after: Option<&BlobId>,
+        limit: u32,
+    ) -> Result<Vec<(BlobId, i64, i64)>> {
+        let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT b.id, b.ref_count,
+                    (SELECT COUNT(*) FROM version_segments s WHERE s.blob_id = b.id)
+                  + (SELECT COUNT(*) FROM multipart_parts p WHERE p.blob_id = b.id)
+                  + (SELECT COUNT(*) FROM object_variants v WHERE v.blob_id = b.id)
+             FROM blobs b WHERE b.state = 'active' AND b.id > ? ORDER BY b.id LIMIT ?",
+        )
+        .bind(after.map_or("", |b| b.as_str()))
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?;
+        rows.into_iter()
+            .map(|(id, stored, actual)| {
+                Ok((
+                    BlobId::parse(&id).ok_or_else(|| StorageError::internal("invalid blob id"))?,
+                    stored,
+                    actual,
+                ))
+            })
+            .collect()
+    }
+
+    async fn fix_ref_count(&self, id: &BlobId, expected: i64, actual: i64) -> Result<bool> {
+        let done = sqlx::query(
+            "UPDATE blobs SET ref_count = ?, updated_at = ?
+             WHERE id = ? AND ref_count = ? AND state = 'active'",
+        )
+        .bind(actual)
+        .bind(now_ms())
+        .bind(id.as_str())
+        .bind(expected)
+        .execute(&self.writer)
+        .await
+        .map_err(db)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn duplicate_blobs(&self, limit: u32) -> Result<Vec<Vec<BlobRecord>>> {
+        let groups: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT tenant_id, blake3, size FROM blobs
+             WHERE state = 'active' AND health IN ('healthy', 'unverified')
+             GROUP BY tenant_id, blake3, size HAVING COUNT(*) > 1 LIMIT ?",
+        )
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?;
+        let mut out = Vec::with_capacity(groups.len());
+        for (tenant, blake3, size) in groups {
+            let members = sqlx::query(AssertSqlSafe(format!(
+                "SELECT {BLOB_COLUMNS} FROM blobs
+                 WHERE tenant_id = ? AND blake3 = ? AND size = ? AND state = 'active'
+                   AND health IN ('healthy', 'unverified')
+                 ORDER BY ref_count DESC, created_at"
+            )))
+            .bind(tenant)
+            .bind(blake3)
+            .bind(size)
+            .fetch_all(&self.reader)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(blob_from_row)
+            .collect::<Result<Vec<_>>>()?;
+            out.push(members);
+        }
+        Ok(out)
+    }
+
+    async fn merge_blob(&self, keep: &BlobId, duplicate: &BlobId) -> Result<u64> {
+        let now = now_ms();
+        let mut tx = self.begin().await?;
+        let same: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM blobs k JOIN blobs d
+               ON d.tenant_id = k.tenant_id AND d.blake3 = k.blake3 AND d.size = k.size
+             WHERE k.id = ? AND d.id = ? AND k.state = 'active' AND d.state = 'active'",
+        )
+        .bind(keep.as_str())
+        .bind(duplicate.as_str())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        if same.is_none() {
+            return Ok(0);
+        }
+        let mut moved = 0;
+        for table in ["version_segments", "multipart_parts", "object_variants"] {
+            moved += sqlx::query(AssertSqlSafe(format!(
+                "UPDATE {table} SET blob_id = ? WHERE blob_id = ?"
+            )))
+            .bind(keep.as_str())
+            .bind(duplicate.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?
+            .rows_affected();
+        }
+        sqlx::query("UPDATE blobs SET ref_count = ref_count + ?, updated_at = ? WHERE id = ?")
+            .bind(moved as i64)
+            .bind(now)
+            .bind(keep.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        sqlx::query("UPDATE blobs SET ref_count = 0, updated_at = ? WHERE id = ?")
+            .bind(now)
+            .bind(duplicate.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(moved)
+    }
+
     async fn find_blob(
         &self,
         tenant_id: &TenantId,

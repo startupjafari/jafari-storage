@@ -66,8 +66,8 @@ async fn capabilities(State(state): State<DataState>) -> Json<serde_json::Value>
         },
         "features": {
             "s3": true,
-            "resumableUpload": false,
-            "deltaTransfer": false,
+            "resumableUpload": true,
+            "deltaTransfer": true,
             "adaptiveDelivery": true,
             "intentPolicies": true,
             "intentMetadata": true,
@@ -77,6 +77,15 @@ async fn capabilities(State(state): State<DataState>) -> Json<serde_json::Value>
             "objectHealth": false,
             "http3": false
         },
+        "chunking": {
+            "algorithm": "jtp-fastcdc-v1",
+            "hash": "blake3",
+            "minSize": 262_144,
+            "avgSize": 1_048_576,
+            "maxSize": 4_194_304,
+        },
+        "prefetch": true,
+        "cache": { "etag": true, "immutableVariants": true, "immutableChunks": true },
         "limits": {
             "maxObjectSize": limits.max_object_size,
             "maxPartSize": limits.max_part_size,

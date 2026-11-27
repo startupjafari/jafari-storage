@@ -335,6 +335,27 @@ pub fn spawn(
         ));
     }
 
+    // Reconciliation: reference counts and duplicate blobs (hourly).
+    let rt = runtime.clone();
+    let stop = shutdown.clone();
+    tracker.spawn(every(
+        Duration::from_secs(3600),
+        shutdown.clone(),
+        "reconcile",
+        async move || {
+            let Some(_slot) = rt
+                .governor
+                .adaptive()
+                .background(Priority::Maintenance, &stop)
+                .await
+            else {
+                return Ok(());
+            };
+            rt.core.reconcile(1_000_000).await?;
+            Ok(())
+        },
+    ));
+
     // Object graph: drop edges whose source object is gone (hourly).
     let rt = runtime.clone();
     let stop = shutdown.clone();

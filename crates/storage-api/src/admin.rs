@@ -75,6 +75,7 @@ pub fn admin_router(state: Shared) -> Router {
         )
         .route("/admin/v1/jobs", get(jobs))
         .route("/admin/v1/encryption", get(encryption))
+        .route("/admin/v1/reconcile", axum::routing::post(reconcile))
         .route(
             "/admin/v1/encryption/rotate",
             axum::routing::post(rotate_kek),
@@ -1137,6 +1138,14 @@ async fn rewrap(State(state): State<Shared>, Query(params): Query<RewrapParams>)
         )
         .await
     {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// Run a reconciliation pass now (reference counts, duplicate blobs).
+async fn reconcile(State(state): State<Shared>) -> Response {
+    match state.core.reconcile(u64::MAX).await {
         Ok(report) => Json(report).into_response(),
         Err(e) => internal(e),
     }
