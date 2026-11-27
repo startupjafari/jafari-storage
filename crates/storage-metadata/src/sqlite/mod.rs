@@ -71,8 +71,8 @@ impl SqliteConfig {
 /// transactions without lock contention (SQLite allows one writer at a time
 /// anyway). Reads use a separate pool and run concurrently thanks to WAL.
 pub struct SqliteMetadataStore {
-    writer: SqlitePool,
-    reader: SqlitePool,
+    pub(crate) writer: SqlitePool,
+    pub(crate) reader: SqlitePool,
     journal: journal::JournalBatcher,
 }
 
@@ -2841,6 +2841,3 @@ fn audit_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<AuditRecord> {
 /// Events that failed this many times stay in the table as dead letters
 /// (visible to operators) and are no longer retried.
 pub const OUTBOX_MAX_ATTEMPTS: u32 = 10;
-
-#[cfg(test)]
-mod tests;

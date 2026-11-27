@@ -1,7 +1,16 @@
-//! Invariant tests for the SQLite metadata store: versioning semantics,
-//! reference counting and garbage-collection safety.
+//! Contract tests for every `MetadataStore` backend: versioning semantics,
+//! reference counting, garbage-collection safety, counters and concurrency.
+//!
+//! Each test runs against SQLite and against PostgreSQL. The PostgreSQL
+//! variants need `JAFARI_TEST_POSTGRES_URL` (a role that may create
+//! databases, e.g. `postgres://postgres:jafari@127.0.0.1:15432/postgres`);
+//! without it they print "skipping" and pass. Every PostgreSQL test gets a
+//! fresh database, dropped when the test ends.
+
+use std::sync::Arc;
 
 use chrono::{Duration, Utc};
+use sqlx::Connection;
 use storage_core::ports::{
     AttachPart, BucketConfigKind, CommitVersion, DeleteObjectRequest, KeyStart, MetadataStore,
     NewBlob, SegmentSource, VersionStart, WritePrecondition,
@@ -11,20 +20,157 @@ use storage_core::types::{
     TenantId, UserId, VersioningState,
 };
 
-use super::{SqliteConfig, SqliteMetadataStore};
+use crate::{PgConfig, PgMetadataStore, SqliteConfig, SqliteMetadataStore};
 
-struct Fixture {
-    _dir: tempfile::TempDir,
-    store: SqliteMetadataStore,
-    tenant: TenantId,
-    bucket: Bucket,
+pub(crate) const POSTGRES_ENV: &str = "JAFARI_TEST_POSTGRES_URL";
+
+pub(crate) enum Backend {
+    Sqlite,
+    /// Admin URL (used to create and drop the per-test database).
+    Postgres(String),
 }
 
-async fn fixture() -> Fixture {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SqliteMetadataStore::open(SqliteConfig::new(dir.path().join("meta.db")))
-        .await
-        .unwrap();
+impl Backend {
+    pub(crate) fn postgres() -> Option<Self> {
+        std::env::var(POSTGRES_ENV)
+            .ok()
+            .filter(|u| !u.is_empty())
+            .map(Self::Postgres)
+    }
+}
+
+/// Raw access for the few checks that must look below the trait.
+pub(crate) enum Raw {
+    Sqlite {
+        _dir: tempfile::TempDir,
+        writer: sqlx::SqlitePool,
+        reader: sqlx::SqlitePool,
+    },
+    Postgres(TestDatabase),
+}
+
+/// A throw-away PostgreSQL database, dropped (WITH FORCE) on drop.
+pub(crate) struct TestDatabase {
+    admin_url: String,
+    pub(crate) name: String,
+    pub(crate) url: String,
+    pub(crate) pool: Option<sqlx::PgPool>,
+}
+
+/// `url` with its database replaced by `database`.
+pub(crate) fn with_database(url: &str, database: &str) -> String {
+    let (base, query) = match url.split_once('?') {
+        Some((base, query)) => (base, Some(query)),
+        None => (url, None),
+    };
+    let scheme_end = base.find("://").map_or(0, |i| i + 3);
+    let authority_end = base[scheme_end..]
+        .find('/')
+        .map_or(base.len(), |i| scheme_end + i);
+    let mut out = format!("{}/{database}", &base[..authority_end]);
+    if let Some(query) = query {
+        out.push('?');
+        out.push_str(query);
+    }
+    out
+}
+
+fn random_suffix() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
+    hasher.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos(),
+    );
+    hasher.write_u32(std::process::id());
+    format!("{:016x}", hasher.finish())
+}
+
+impl TestDatabase {
+    pub(crate) async fn create(admin_url: &str) -> Self {
+        let name = format!("jafari_test_{}", random_suffix());
+        let mut admin = sqlx::PgConnection::connect(admin_url)
+            .await
+            .expect("connect to JAFARI_TEST_POSTGRES_URL");
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+            .execute(&mut admin)
+            .await
+            .expect("create test database");
+        let _ = admin.close().await;
+        Self {
+            admin_url: admin_url.to_owned(),
+            url: with_database(admin_url, &name),
+            name,
+            pool: None,
+        }
+    }
+}
+
+impl Drop for TestDatabase {
+    fn drop(&mut self) {
+        let admin_url = self.admin_url.clone();
+        let name = self.name.clone();
+        // Drop may run inside a runtime: use a thread with its own.
+        let _ = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                if let Ok(mut admin) = sqlx::PgConnection::connect(&admin_url).await {
+                    let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+                        "DROP DATABASE IF EXISTS {name} WITH (FORCE)"
+                    )))
+                    .execute(&mut admin)
+                    .await;
+                    let _ = admin.close().await;
+                }
+            });
+        })
+        .join();
+    }
+}
+
+pub(crate) struct Fixture {
+    pub(crate) store: Arc<dyn MetadataStore>,
+    pub(crate) raw: Raw,
+    pub(crate) tenant: TenantId,
+    pub(crate) bucket: Bucket,
+}
+
+/// A fresh, empty store of the backend.
+pub(crate) async fn open_store(backend: &Backend) -> (Arc<dyn MetadataStore>, Raw) {
+    match backend {
+        Backend::Sqlite => {
+            let dir = tempfile::tempdir().unwrap();
+            let store = SqliteMetadataStore::open(SqliteConfig::new(dir.path().join("meta.db")))
+                .await
+                .unwrap();
+            let raw = Raw::Sqlite {
+                _dir: dir,
+                writer: store.writer.clone(),
+                reader: store.reader.clone(),
+            };
+            (Arc::new(store), raw)
+        }
+        Backend::Postgres(admin_url) => {
+            let mut database = TestDatabase::create(admin_url).await;
+            let mut config = PgConfig::new(database.url.clone());
+            config.max_connections = 32;
+            let store = PgMetadataStore::open(config).await.unwrap();
+            database.pool = Some(store.pool.clone());
+            (Arc::new(store), Raw::Postgres(database))
+        }
+    }
+}
+
+pub(crate) async fn fixture(backend: &Backend) -> Fixture {
+    let (store, raw) = open_store(backend).await;
     let tenant = TenantId::from_raw("ten_test");
     let user = UserId::from_raw("usr_test");
     store.ensure_tenant(&tenant, "test").await.unwrap();
@@ -40,8 +186,8 @@ async fn fixture() -> Fixture {
     };
     store.insert_bucket(&bucket).await.unwrap();
     Fixture {
-        _dir: dir,
         store,
+        raw,
         tenant,
         bucket,
     }
@@ -66,22 +212,7 @@ impl Fixture {
     }
 
     fn commit(&self, key: &str, segments: Vec<SegmentSource>) -> CommitVersion {
-        CommitVersion {
-            tenant_id: self.tenant.clone(),
-            bucket_id: self.bucket.id.clone(),
-            bucket_name: self.bucket.name.clone(),
-            key: key.into(),
-            size: 10 * segments.len() as u64,
-            etag: "etag".into(),
-            content_hash: None,
-            checksum: None,
-            attributes: ObjectAttributes::default(),
-            tags: Vec::new(),
-            segments,
-            parts_count: None,
-            precondition: WritePrecondition::default(),
-            completes_upload: None,
-        }
+        commit_in(&self.tenant, &self.bucket, key, segments)
     }
 
     async fn put(&self, key: &str) -> (BlobId, String) {
@@ -95,11 +226,42 @@ impl Fixture {
     }
 
     async fn ref_count(&self, blob: &BlobId) -> i64 {
-        sqlx::query_scalar("SELECT ref_count FROM blobs WHERE id = ?")
-            .bind(blob.as_str())
-            .fetch_one(&self.store.reader)
-            .await
-            .unwrap()
+        match &self.raw {
+            Raw::Sqlite { reader, .. } => {
+                sqlx::query_scalar("SELECT ref_count FROM blobs WHERE id = ?")
+                    .bind(blob.as_str())
+                    .fetch_one(reader)
+                    .await
+                    .unwrap()
+            }
+            Raw::Postgres(db) => sqlx::query_scalar("SELECT ref_count FROM blobs WHERE id = $1")
+                .bind(blob.as_str())
+                .fetch_one(db.pool.as_ref().unwrap())
+                .await
+                .unwrap(),
+        }
+    }
+
+    /// Tamper with a reference count (below the trait).
+    async fn set_ref_count(&self, blob: &BlobId, value: i64) {
+        match &self.raw {
+            Raw::Sqlite { writer, .. } => {
+                sqlx::query("UPDATE blobs SET ref_count = ? WHERE id = ?")
+                    .bind(value)
+                    .bind(blob.as_str())
+                    .execute(writer)
+                    .await
+                    .unwrap();
+            }
+            Raw::Postgres(db) => {
+                sqlx::query("UPDATE blobs SET ref_count = $1 WHERE id = $2")
+                    .bind(value)
+                    .bind(blob.as_str())
+                    .execute(db.pool.as_ref().unwrap())
+                    .await
+                    .unwrap();
+            }
+        }
     }
 
     async fn delete(
@@ -121,9 +283,77 @@ impl Fixture {
     }
 }
 
-#[tokio::test]
-async fn overwrite_in_unversioned_bucket_releases_old_blob() {
-    let f = fixture().await;
+fn commit_in(
+    tenant: &TenantId,
+    bucket: &Bucket,
+    key: &str,
+    segments: Vec<SegmentSource>,
+) -> CommitVersion {
+    CommitVersion {
+        tenant_id: tenant.clone(),
+        bucket_id: bucket.id.clone(),
+        bucket_name: bucket.name.clone(),
+        key: key.into(),
+        size: 10 * segments.len() as u64,
+        etag: "etag".into(),
+        content_hash: None,
+        checksum: None,
+        attributes: ObjectAttributes::default(),
+        tags: Vec::new(),
+        segments,
+        parts_count: None,
+        precondition: WritePrecondition::default(),
+        completes_upload: None,
+    }
+}
+
+/// Run each named test (an `async fn(Backend)`) against both backends.
+macro_rules! contract_tests {
+    ($($name:ident),* $(,)?) => {
+        mod sqlite {
+            $(
+                #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+                async fn $name() {
+                    super::$name(super::Backend::Sqlite).await;
+                }
+            )*
+        }
+        mod postgres {
+            $(
+                #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+                async fn $name() {
+                    let Some(backend) = super::Backend::postgres() else {
+                        eprintln!("skipping: {} is not set", super::POSTGRES_ENV);
+                        return;
+                    };
+                    super::$name(backend).await;
+                }
+            )*
+        }
+    };
+}
+
+contract_tests!(
+    overwrite_in_unversioned_bucket_releases_old_blob,
+    versioned_bucket_keeps_history_and_delete_markers,
+    copy_shares_blobs_and_gc_waits_for_last_reference,
+    preconditions_are_atomic,
+    multipart_completion_keeps_chosen_parts_only,
+    bucket_delete_requires_empty_bucket,
+    bucket_configs_are_upserted_and_removed_with_the_bucket,
+    outbox_records_events_transactionally,
+    audit_log_records_aggregates_filters_and_prunes,
+    delete_preconditions_are_atomic,
+    health_passports_drive_the_scrub_order,
+    journal_inserts_are_group_committed_and_isolated,
+    usage_counters_never_drift,
+    reconciliation_fixes_counts_and_merges_duplicates,
+    listing_uses_byte_order,
+    concurrent_writers_keep_invariants,
+);
+
+async fn overwrite_in_unversioned_bucket_releases_old_blob(backend: Backend) {
+    let f = fixture(&backend).await;
     let (first, v1) = f.put("k").await;
     assert_eq!(v1, "null");
     let (second, _) = f.put("k").await;
@@ -140,9 +370,8 @@ async fn overwrite_in_unversioned_bucket_releases_old_blob() {
     assert_eq!(f.store.stats().await.unwrap().object_versions, 1);
 }
 
-#[tokio::test]
-async fn versioned_bucket_keeps_history_and_delete_markers() {
-    let f = fixture().await;
+async fn versioned_bucket_keeps_history_and_delete_markers(backend: Backend) {
+    let f = fixture(&backend).await;
     f.store
         .set_bucket_versioning(&f.bucket.id, VersioningState::Enabled)
         .await
@@ -212,9 +441,8 @@ async fn versioned_bucket_keeps_history_and_delete_markers() {
     assert_eq!(f.ref_count(&b1).await, 0);
 }
 
-#[tokio::test]
-async fn copy_shares_blobs_and_gc_waits_for_last_reference() {
-    let f = fixture().await;
+async fn copy_shares_blobs_and_gc_waits_for_last_reference(backend: Backend) {
+    let f = fixture(&backend).await;
     let (blob, _) = f.put("src").await;
     f.store
         .commit_version(f.commit("dst", vec![SegmentSource::Existing(blob.clone())]))
@@ -256,9 +484,8 @@ async fn copy_shares_blobs_and_gc_waits_for_last_reference() {
     assert_eq!(f.store.stats().await.unwrap().blobs, 0);
 }
 
-#[tokio::test]
-async fn preconditions_are_atomic() {
-    let f = fixture().await;
+async fn preconditions_are_atomic(backend: Backend) {
+    let f = fixture(&backend).await;
     let mut commit = f.commit("k", vec![]);
     commit.precondition.if_none_match_any = true;
     f.store.commit_version(commit.clone()).await.unwrap();
@@ -274,9 +501,8 @@ async fn preconditions_are_atomic() {
     ));
 }
 
-#[tokio::test]
-async fn multipart_completion_keeps_chosen_parts_only() {
-    let f = fixture().await;
+async fn multipart_completion_keeps_chosen_parts_only(backend: Backend) {
+    let f = fixture(&backend).await;
     let upload = MultipartUpload {
         upload_id: "up1".into(),
         tenant_id: f.tenant.clone(),
@@ -342,9 +568,8 @@ async fn multipart_completion_keeps_chosen_parts_only() {
     ));
 }
 
-#[tokio::test]
-async fn bucket_delete_requires_empty_bucket() {
-    let f = fixture().await;
+async fn bucket_delete_requires_empty_bucket(backend: Backend) {
+    let f = fixture(&backend).await;
     f.put("k").await;
     assert!(matches!(
         f.store.delete_bucket(&f.bucket).await,
@@ -355,9 +580,8 @@ async fn bucket_delete_requires_empty_bucket() {
     assert!(f.store.get_bucket("bucket").await.unwrap().is_none());
 }
 
-#[tokio::test]
-async fn bucket_configs_are_upserted_and_removed_with_the_bucket() {
-    let f = fixture().await;
+async fn bucket_configs_are_upserted_and_removed_with_the_bucket(backend: Backend) {
+    let f = fixture(&backend).await;
     let kind = BucketConfigKind::Cors;
     assert_eq!(
         f.store.get_bucket_config(&f.bucket.id, kind).await.unwrap(),
@@ -411,9 +635,8 @@ async fn bucket_configs_are_upserted_and_removed_with_the_bucket() {
     );
 }
 
-#[tokio::test]
-async fn outbox_records_events_transactionally() {
-    let f = fixture().await;
+async fn outbox_records_events_transactionally(backend: Backend) {
+    let f = fixture(&backend).await;
     f.put("k").await;
     let events = f.store.fetch_outbox(10).await.unwrap();
     let kinds: Vec<_> = events.iter().map(|e| e.event.kind()).collect();
@@ -425,18 +648,14 @@ async fn outbox_records_events_transactionally() {
     assert!(f.store.fetch_outbox(10).await.unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn audit_log_records_aggregates_filters_and_prunes() {
-    use std::sync::Arc;
-
+async fn audit_log_records_aggregates_filters_and_prunes(backend: Backend) {
     use serde_json::json;
     use storage_core::audit::{
         Actor, AuditEvent, AuditLog, AuditOutcome, AuditQuery, FailureKey, actions,
     };
 
-    let f = fixture().await;
-    let store: Arc<dyn MetadataStore> = Arc::new(f.store);
-    let log = AuditLog::new(store.clone());
+    let f = fixture(&backend).await;
+    let log = AuditLog::new(f.store.clone());
 
     log.record(
         AuditEvent::success(
@@ -576,11 +795,10 @@ async fn audit_log_records_aggregates_filters_and_prunes() {
     );
 }
 
-#[tokio::test]
-async fn delete_preconditions_are_atomic() {
+async fn delete_preconditions_are_atomic(backend: Backend) {
     use storage_core::ports::DeletePrecondition;
 
-    let f = fixture().await;
+    let f = fixture(&backend).await;
     f.store
         .set_bucket_versioning(&f.bucket.id, VersioningState::Enabled)
         .await
@@ -651,9 +869,8 @@ async fn delete_preconditions_are_atomic() {
     assert!(marker.delete_marker);
 }
 
-#[tokio::test]
-async fn health_passports_drive_the_scrub_order() {
-    let f = fixture().await;
+async fn health_passports_drive_the_scrub_order(backend: Backend) {
+    let f = fixture(&backend).await;
     let old = f.pending_blob().await;
     let new = f.pending_blob().await;
     for (key, blob) in [("old", &old), ("new", &new)] {
@@ -719,10 +936,9 @@ async fn health_passports_drive_the_scrub_order() {
     );
 }
 
-#[tokio::test]
-async fn journal_inserts_are_group_committed_and_isolated() {
-    let f = fixture().await;
-    let store = std::sync::Arc::new(f.store);
+async fn journal_inserts_are_group_committed_and_isolated(backend: Backend) {
+    let f = fixture(&backend).await;
+    let store = f.store.clone();
     let tenant = f.tenant.clone();
     let blob = |id: BlobId| NewBlob {
         id,
@@ -759,39 +975,73 @@ async fn journal_inserts_are_group_committed_and_isolated() {
     }
     assert_eq!(failures, 1);
     assert_eq!(store.scan_blobs(None, 1000).await.unwrap().len(), 200);
+    assert_counters_consistent(&f).await;
 }
 
 /// Trigger-maintained counters must equal the aggregates they replace.
-async fn assert_counters_consistent(store: &SqliteMetadataStore) {
-    let drift: i64 = sqlx::query_scalar(
-        "SELECT
-            (SELECT COUNT(*) FROM buckets b
-             LEFT JOIN bucket_usage u ON u.bucket_id = b.id
-             WHERE COALESCE(u.objects, -1) != (SELECT COUNT(*) FROM object_versions v
-                                               WHERE v.bucket_id = b.id AND v.is_delete_marker = 0)
-                OR COALESCE(u.bytes, -1) != (SELECT COALESCE(SUM(size), 0) FROM object_versions v
-                                             WHERE v.bucket_id = b.id AND v.is_delete_marker = 0)
-                OR COALESCE(u.delete_markers, -1) != (SELECT COUNT(*) FROM object_versions v
-                                                      WHERE v.bucket_id = b.id AND v.is_delete_marker = 1))
-          + (SELECT COUNT(*) FROM tenant_usage u
-             WHERE u.objects != (SELECT COUNT(*) FROM object_versions v
-                                 WHERE v.tenant_id = u.tenant_id AND v.is_delete_marker = 0)
-                OR u.bytes != (SELECT COALESCE(SUM(size), 0) FROM object_versions v
-                               WHERE v.tenant_id = u.tenant_id AND v.is_delete_marker = 0))
-          + (SELECT value FROM store_counters WHERE name = 'blobs') - (SELECT COUNT(*) FROM blobs)
-          + (SELECT value FROM store_counters WHERE name = 'blob_bytes')
-            - (SELECT COALESCE(SUM(size), 0) FROM blobs)",
-    )
-    .fetch_one(&store.reader)
-    .await
-    .unwrap();
+async fn assert_counters_consistent(f: &Fixture) {
+    let drift: i64 = match &f.raw {
+        Raw::Sqlite { reader, .. } => sqlx::query_scalar(
+            "SELECT
+                (SELECT COUNT(*) FROM buckets b
+                 LEFT JOIN bucket_usage u ON u.bucket_id = b.id
+                 WHERE COALESCE(u.objects, -1) != (SELECT COUNT(*) FROM object_versions v
+                                                   WHERE v.bucket_id = b.id AND v.is_delete_marker = 0)
+                    OR COALESCE(u.bytes, -1) != (SELECT COALESCE(SUM(size), 0) FROM object_versions v
+                                                 WHERE v.bucket_id = b.id AND v.is_delete_marker = 0)
+                    OR COALESCE(u.delete_markers, -1) != (SELECT COUNT(*) FROM object_versions v
+                                                          WHERE v.bucket_id = b.id AND v.is_delete_marker = 1))
+              + (SELECT COUNT(*) FROM tenant_usage u
+                 WHERE u.objects != (SELECT COUNT(*) FROM object_versions v
+                                     WHERE v.tenant_id = u.tenant_id AND v.is_delete_marker = 0)
+                    OR u.bytes != (SELECT COALESCE(SUM(size), 0) FROM object_versions v
+                                   WHERE v.tenant_id = u.tenant_id AND v.is_delete_marker = 0))
+              + (SELECT value FROM store_counters WHERE name = 'blobs') - (SELECT COUNT(*) FROM blobs)
+              + (SELECT value FROM store_counters WHERE name = 'blob_bytes')
+                - (SELECT COALESCE(SUM(size), 0) FROM blobs)",
+        )
+        .fetch_one(reader)
+        .await
+        .unwrap(),
+        // Same check over the summed shards.
+        Raw::Postgres(db) => sqlx::query_scalar(
+            "WITH bu AS (SELECT bucket_id, SUM(objects) AS objects, SUM(bytes) AS bytes,
+                                SUM(delete_markers) AS delete_markers
+                         FROM bucket_usage GROUP BY bucket_id),
+                  tu AS (SELECT tenant_id, SUM(objects) AS objects, SUM(bytes) AS bytes
+                         FROM tenant_usage GROUP BY tenant_id),
+                  sc AS (SELECT name, SUM(value) AS value FROM store_counters GROUP BY name)
+             SELECT (
+                (SELECT COUNT(*) FROM buckets b
+                 LEFT JOIN bu u ON u.bucket_id = b.id
+                 WHERE COALESCE(u.objects, -1) != (SELECT COUNT(*) FROM object_versions v
+                                                   WHERE v.bucket_id = b.id AND v.is_delete_marker = 0)
+                    OR COALESCE(u.bytes, -1) != (SELECT COALESCE(SUM(size), 0) FROM object_versions v
+                                                 WHERE v.bucket_id = b.id AND v.is_delete_marker = 0)
+                    OR COALESCE(u.delete_markers, -1) != (SELECT COUNT(*) FROM object_versions v
+                                                          WHERE v.bucket_id = b.id AND v.is_delete_marker = 1))
+              + (SELECT COUNT(*) FROM tu u
+                 WHERE u.objects != (SELECT COUNT(*) FROM object_versions v
+                                     WHERE v.tenant_id = u.tenant_id AND v.is_delete_marker = 0)
+                    OR u.bytes != (SELECT COALESCE(SUM(size), 0) FROM object_versions v
+                                   WHERE v.tenant_id = u.tenant_id AND v.is_delete_marker = 0))
+              + (SELECT value FROM sc WHERE name = 'blobs') - (SELECT COUNT(*) FROM blobs)
+              + (SELECT value FROM sc WHERE name = 'blob_bytes')
+                - (SELECT COALESCE(SUM(size), 0) FROM blobs)
+              + (SELECT value FROM sc WHERE name = 'stored_bytes')
+                - (SELECT COALESCE(SUM(COALESCE(stored_size, size)), 0) FROM blobs)
+             )::BIGINT",
+        )
+        .fetch_one(db.pool.as_ref().unwrap())
+        .await
+        .unwrap(),
+    };
     assert_eq!(drift, 0, "usage counters drifted from the data");
 }
 
-#[tokio::test]
-async fn usage_counters_never_drift() {
-    let f = fixture().await;
-    assert_counters_consistent(&f.store).await;
+async fn usage_counters_never_drift(backend: Backend) {
+    let f = fixture(&backend).await;
+    assert_counters_consistent(&f).await;
     for key in ["a", "b", "a"] {
         let blob = f.pending_blob().await;
         f.store
@@ -799,7 +1049,7 @@ async fn usage_counters_never_drift() {
             .await
             .unwrap();
     }
-    assert_counters_consistent(&f.store).await;
+    assert_counters_consistent(&f).await;
     f.store
         .set_bucket_versioning(&f.bucket.id, VersioningState::Enabled)
         .await
@@ -824,7 +1074,7 @@ async fn usage_counters_never_drift() {
             .await
             .unwrap();
     }
-    assert_counters_consistent(&f.store).await;
+    assert_counters_consistent(&f).await;
     let usage = f
         .store
         .scope_usage(&storage_core::ports::QuotaScope::Bucket(
@@ -849,12 +1099,11 @@ async fn usage_counters_never_drift() {
         .purge_blobs(&garbage.iter().map(|b| b.id.clone()).collect::<Vec<_>>())
         .await
         .unwrap();
-    assert_counters_consistent(&f.store).await;
+    assert_counters_consistent(&f).await;
 }
 
-#[tokio::test]
-async fn reconciliation_fixes_counts_and_merges_duplicates() {
-    let f = fixture().await;
+async fn reconciliation_fixes_counts_and_merges_duplicates(backend: Backend) {
+    let f = fixture(&backend).await;
     // Two keys with identical content stored as two blobs ("00", size 10).
     let a = f.pending_blob().await;
     let b = f.pending_blob().await;
@@ -870,14 +1119,8 @@ async fn reconciliation_fixes_counts_and_merges_duplicates() {
     let (keep, dup) = (&groups[0][0].id, &groups[0][1].id);
     assert_eq!(f.store.merge_blob(keep, dup).await.unwrap(), 1);
     let refs = f.store.blob_references_count(None, 10).await.unwrap();
-    let count = |id: &BlobId| {
-        refs.iter()
-            .find(|(b, ..)| b == id)
-            .map(|(_, s, a)| (*s, *a))
-            .unwrap()
-    };
-    assert_eq!(count(keep), (2, 2));
-    assert_eq!(count(dup), (0, 0));
+    assert_eq!(count_of(&refs, keep), (2, 2));
+    assert_eq!(count_of(&refs, dup), (0, 0));
     // Both keys now read the kept blob.
     for key in ["a", "b"] {
         let v = f
@@ -889,11 +1132,7 @@ async fn reconciliation_fixes_counts_and_merges_duplicates() {
         assert_eq!(&v.segments[0].blob_id, keep);
     }
     // A tampered count is detected and corrected (compare-and-set).
-    sqlx::query("UPDATE blobs SET ref_count = 7 WHERE id = ?")
-        .bind(keep.as_str())
-        .execute(&f.store.writer)
-        .await
-        .unwrap();
+    f.set_ref_count(keep, 7).await;
     let refs = f.store.blob_references_count(None, 10).await.unwrap();
     assert_eq!(count_of(&refs, keep), (7, 2));
     assert!(
@@ -908,4 +1147,184 @@ fn count_of(refs: &[(BlobId, i64, i64)], id: &BlobId) -> (i64, i64) {
         .find(|(b, ..)| b == id)
         .map(|(_, s, a)| (*s, *a))
         .unwrap()
+}
+
+/// S3 lists keys in byte order (UTF-8 binary), whatever the database's
+/// default collation.
+async fn listing_uses_byte_order(backend: Backend) {
+    let f = fixture(&backend).await;
+    let keys = ["a", "B", "_x", "a/b", "a-b", "ä", "Z", "z", "0", "~", "é"];
+    for key in keys {
+        f.store.commit_version(f.commit(key, vec![])).await.unwrap();
+    }
+    let mut expected: Vec<&str> = keys.to_vec();
+    expected.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    let start = KeyStart {
+        key: String::new(),
+        inclusive: true,
+    };
+    let listed = f
+        .store
+        .scan_objects(&f.bucket.id, &start, None, 100)
+        .await
+        .unwrap();
+    assert_eq!(
+        listed.iter().map(|o| o.key.as_str()).collect::<Vec<_>>(),
+        expected
+    );
+    // Range bounds compare bytewise too: [a, b) holds "a", "a-b", "a/b".
+    let ranged = f
+        .store
+        .scan_objects(&f.bucket.id, &start_at("a"), Some("b"), 100)
+        .await
+        .unwrap();
+    assert_eq!(
+        ranged.iter().map(|o| o.key.as_str()).collect::<Vec<_>>(),
+        ["a", "a-b", "a/b"]
+    );
+    let versions = f
+        .store
+        .scan_versions(
+            &f.bucket.id,
+            &VersionStart {
+                key: String::new(),
+                after_seq: None,
+                inclusive_key: true,
+            },
+            None,
+            100,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        versions.iter().map(|v| v.key.as_str()).collect::<Vec<_>>(),
+        expected
+    );
+}
+
+fn start_at(key: &str) -> KeyStart {
+    KeyStart {
+        key: key.into(),
+        inclusive: true,
+    }
+}
+
+/// Many writers at once (several nodes sharing PostgreSQL behave the same):
+/// every commit succeeds or fails cleanly, each key keeps exactly one latest
+/// version, and counters and reference counts match a recount.
+async fn concurrent_writers_keep_invariants(backend: Backend) {
+    let f = fixture(&backend).await;
+    let versioned = Bucket {
+        id: BucketId::generate(),
+        name: "versioned".into(),
+        versioning: VersioningState::Enabled,
+        ..f.bucket.clone()
+    };
+    f.store.insert_bucket(&versioned).await.unwrap();
+
+    let mut tasks = Vec::new();
+    for i in 0..96 {
+        let store = f.store.clone();
+        let tenant = f.tenant.clone();
+        let (bucket, key) = match i % 4 {
+            0 => (f.bucket.clone(), "hot".to_owned()),
+            1 => (versioned.clone(), "hot".to_owned()),
+            2 => (f.bucket.clone(), format!("key-{i}")),
+            _ => (versioned.clone(), format!("key-{}", i % 7)),
+        };
+        tasks.push(tokio::spawn(async move {
+            let blob = BlobId::generate();
+            store
+                .insert_pending_blob(&NewBlob {
+                    id: blob.clone(),
+                    tenant_id: tenant.clone(),
+                    size: 10,
+                    blake3: format!("{i:02x}"),
+                    format: Default::default(),
+                    key: None,
+                    stored_size: 10,
+                })
+                .await?;
+            store
+                .commit_version(commit_in(
+                    &tenant,
+                    &bucket,
+                    &key,
+                    vec![SegmentSource::Pending(blob)],
+                ))
+                .await
+        }));
+    }
+    let mut committed = 0;
+    for task in tasks {
+        match task.await.unwrap() {
+            Ok(_) => committed += 1,
+            // A clean failure: the conflict budget ran out.
+            Err(storage_core::StorageError::Metadata(message)) => {
+                assert!(message.contains("conflicting"), "{message}");
+            }
+            Err(other) => panic!("unexpected error: {other:?}"),
+        }
+    }
+    // Retries absorb the conflicts; running out of attempts is allowed but
+    // must stay the exception even on these deliberately hot keys.
+    assert!(committed >= 48, "only {committed} of 96 commits succeeded");
+
+    // Exactly one latest version per key; listings agree with get_version.
+    for bucket in [&f.bucket, &versioned] {
+        let versions = f
+            .store
+            .scan_versions(
+                &bucket.id,
+                &VersionStart {
+                    key: String::new(),
+                    after_seq: None,
+                    inclusive_key: true,
+                },
+                None,
+                1000,
+            )
+            .await
+            .unwrap();
+        let mut keys: Vec<&str> = versions.iter().map(|v| v.key.as_str()).collect();
+        keys.dedup();
+        for key in keys {
+            let latest: Vec<_> = versions
+                .iter()
+                .filter(|v| v.key == key && v.is_latest)
+                .collect();
+            assert_eq!(latest.len(), 1, "{}/{key}", bucket.name);
+            let newest = versions.iter().find(|v| v.key == key).unwrap();
+            assert!(newest.is_latest, "newest version of {key} is the latest");
+            let got = f
+                .store
+                .get_version(&bucket.id, key, None)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(got.version_id, latest[0].version_id);
+            if bucket.versioning != VersioningState::Enabled {
+                assert_eq!(
+                    versions.iter().filter(|v| v.key == key).count(),
+                    1,
+                    "unversioned keys keep one version"
+                );
+            }
+        }
+    }
+
+    // Reference counts and counters match a recount.
+    let refs = f.store.blob_references_count(None, 1000).await.unwrap();
+    for (blob, stored, actual) in &refs {
+        assert_eq!(stored, actual, "ref count of {blob}");
+    }
+    assert_counters_consistent(&f).await;
+    let stats = f.store.stats().await.unwrap();
+    let total = f
+        .store
+        .scope_usage(&storage_core::ports::QuotaScope::Tenant(f.tenant.clone()))
+        .await
+        .unwrap()
+        .usage;
+    assert_eq!(stats.object_versions, total.objects + total.delete_markers);
 }
