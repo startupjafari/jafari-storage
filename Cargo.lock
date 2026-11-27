@@ -3071,6 +3071,7 @@ dependencies = [
  "sha2",
  "storage-auth",
  "storage-backends",
+ "storage-cluster",
  "storage-core",
  "storage-server",
  "tempfile",

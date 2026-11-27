@@ -15,6 +15,7 @@ storage-server.workspace = true
 storage-core.workspace = true
 storage-auth.workspace = true
 storage-backends.workspace = true
+storage-cluster.workspace = true
 bytes.workspace = true
 futures.workspace = true
 aws-sdk-s3 = { version = "1.162", features = ["behavior-version-latest"] }
