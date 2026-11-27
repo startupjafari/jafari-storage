@@ -6,6 +6,11 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- License confirmed by the owner: Apache-2.0. Added `NOTICE`; the container image
+  ships `LICENSE` and `NOTICE` in `/usr/share/doc/jafari-storage/`.
+
 ## [0.1.0] - 2026-11-27
 
 Stage 1: standalone foundation.

@@ -27,6 +27,7 @@ RUN useradd --system --uid 10001 --user-group --home-dir /var/lib/jafari --creat
  && chown -R jafari:jafari /var/lib/jafari
 COPY --from=build /usr/local/bin/jafari-storage /usr/local/bin/jafari-storage
 COPY config/standalone.toml /etc/jafari/config.toml
+COPY LICENSE NOTICE /usr/share/doc/jafari-storage/
 
 USER jafari
 ENV JAFARI_CONFIG=/etc/jafari/config.toml \

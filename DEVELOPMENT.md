@@ -63,7 +63,7 @@ Migrations are append-only: never edit a migration that has been released.
    `cargo test --workspace --locked`.
 3. Commit `chore(release): x.y.z`, tag `vx.y.z` (annotated), push both.
 4. Artifacts: `cargo build --release --locked -p storage-server` and pack
-   `jafari-storage` with `README.md`, `LICENSE`, `CHANGELOG.md`, `config/` and
+   `jafari-storage` with `README.md`, `LICENSE`, `NOTICE`, `CHANGELOG.md`, `config/` and
    `deployments/systemd/` into `jafari-storage-x.y.z-x86_64-unknown-linux-gnu.tar.gz`
    (plus `SHA256SUMS`); attach them to the GitHub release.
 5. Image: `docker build -f deployments/docker/Dockerfile --build-arg VERSION=x.y.z

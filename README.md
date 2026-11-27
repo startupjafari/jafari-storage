@@ -163,5 +163,5 @@ simulated crashes, concurrent writers, GC and on-disk corruption detection.
 
 ## License
 
-Proposed: Apache License 2.0 (see [LICENSE](LICENSE)). The final licensing
-decision rests with the owner, Mehman Jafari.
+Apache License 2.0 © 2026 Mehman Jafari. See [LICENSE](LICENSE) and
+[NOTICE](NOTICE).
