@@ -83,10 +83,10 @@ describe('bucket page', () => {
     const list = calls.find((c) => c.path.endsWith('/objects'));
     expect(list?.query.get('delimiter')).toBe('/');
 
-    await user.click(screen.getByRole('button', { name: 'Next →' }));
+    await user.click(screen.getByRole('button', { name: 'Next' }));
     expect(await screen.findByRole('button', { name: 'z.txt' })).toBeInTheDocument();
     expect(calls.some((c) => c.path.endsWith('/objects') && c.query.get('after') === 'a.txt')).toBe(true);
-    await user.click(screen.getByRole('button', { name: '← Previous' }));
+    await user.click(screen.getByRole('button', { name: 'Previous' }));
     await user.click(await screen.findByRole('button', { name: /2026\// }));
 
     await user.click(await screen.findByRole('button', { name: 'cat.jpg' }));

@@ -107,8 +107,8 @@ describe('overview', () => {
     expect(await screen.findByText('protection')).toBeInTheDocument();
     expect(screen.getByText('3h 2m')).toBeInTheDocument();
     expect(await screen.findByText('1,099')).toBeInTheDocument();
-    expect(await screen.findByText('Not configured on this node.')).toBeInTheDocument();
-    expect(await screen.findByText('Not configured on this node (standalone).')).toBeInTheDocument();
+    expect(await screen.findByText('Smart Cache is not configured on this node.')).toBeInTheDocument();
+    expect(await screen.findByText('Cluster is not configured on this node.')).toBeInTheDocument();
     await user().click(screen.getByRole('button', { name: 'Sign out' }));
     expect(await screen.findByLabelText('Admin token')).toBeInTheDocument();
     expect(window.sessionStorage.getItem('jafari.admin.token')).toBeNull();
@@ -163,7 +163,7 @@ describe('cluster', () => {
     const row = within(table).getByText('n2').closest('tr') as HTMLElement;
     expect(within(row).getByText('down')).toBeInTheDocument();
     await u.click(within(row).getByRole('button', { name: 'Drain' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Drain node n2?' });
+    const dialog = await screen.findByRole('alertdialog', { name: 'Drain node n2?' });
     await u.click(within(dialog).getByRole('button', { name: 'Drain' }));
     await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path.endsWith('/n2/state'))).toBe(true));
     const post = calls.find((c) => c.method === 'POST');
@@ -207,7 +207,7 @@ describe('access keys', () => {
     });
     const u = user();
     renderAt('/access-keys');
-    expect(await screen.findByText('No access keys yet.')).toBeInTheDocument();
+    expect(await screen.findByText('No access keys yet')).toBeInTheDocument();
     await u.click(screen.getByRole('button', { name: 'Create key' }));
     const dialog = await screen.findByRole('dialog', { name: 'Create access key' });
     await u.click(within(dialog).getByLabelText(/Read-only/));
@@ -263,7 +263,7 @@ describe('backends', () => {
     expect(await screen.findByText(/Placement is not configured on this node/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Add backend' })).toBeDisabled();
     await u.click(screen.getByRole('button', { name: 'Delete' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Delete backend r2-eu?' });
+    const dialog = await screen.findByRole('alertdialog', { name: 'Delete backend r2-eu?' });
     await u.click(within(dialog).getByRole('button', { name: 'Delete backend' }));
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('still holds copies');
   });

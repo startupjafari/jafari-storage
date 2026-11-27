@@ -5,6 +5,28 @@ import { cleanup } from '@testing-library/react';
 // jsdom does not implement scrolling; the router's scroll restoration calls it.
 window.scrollTo = () => {};
 
+// jsdom lacks these; Radix (dialogs, tooltips) and the theme code use them.
+if (!window.matchMedia) {
+  window.matchMedia = (query: string) =>
+    ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }) as MediaQueryList;
+}
+if (!('ResizeObserver' in window)) {
+  (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+}
+
 afterEach(() => {
   cleanup();
   window.sessionStorage.clear();
