@@ -4,7 +4,9 @@ All notable changes are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [0.1.0] — unreleased
+## [Unreleased]
+
+## [0.1.0] - 2026-11-27
 
 Stage 1: standalone foundation.
 
@@ -36,3 +38,6 @@ Stage 1: standalone foundation.
 - Docker image, Compose stack, hardened systemd unit, CI workflow.
 - Tests: AWS SigV4 vectors, metadata invariants, engine crash and corruption
   cases, end-to-end S3 suite via the official AWS SDK for Rust.
+
+[Unreleased]: https://github.com/startupjafari/jafari-storage/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/startupjafari/jafari-storage/releases/tag/v0.1.0

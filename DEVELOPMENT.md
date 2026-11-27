@@ -52,6 +52,25 @@ Migrations are append-only: never edit a migration that has been released.
 * Do not implement cryptographic primitives. Use RustCrypto, rustls and BLAKE3.
 * Never log secrets, tokens, query strings or object contents.
 
+## Releasing
+
+1. Bump `version` in `[workspace.package]` (`Cargo.toml`), the `VERSION` default
+   in `deployments/docker/Dockerfile` and the image tag in
+   `deployments/compose/docker-compose.yml`; move the `[Unreleased]` notes in
+   `CHANGELOG.md` under the new version with the date.
+2. Run what CI runs: `cargo fmt --all --check`,
+   `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+   `cargo test --workspace --locked`.
+3. Commit `chore(release): x.y.z`, tag `vx.y.z` (annotated), push both.
+4. Artifacts: `cargo build --release --locked -p storage-server` and pack
+   `jafari-storage` with `README.md`, `LICENSE`, `CHANGELOG.md`, `config/` and
+   `deployments/systemd/` into `jafari-storage-x.y.z-x86_64-unknown-linux-gnu.tar.gz`
+   (plus `SHA256SUMS`); attach them to the GitHub release.
+5. Image: `docker build -f deployments/docker/Dockerfile --build-arg VERSION=x.y.z
+   -t ghcr.io/startupjafari/jafari-storage:x.y.z -t ghcr.io/startupjafari/jafari-storage:latest .`,
+   then `docker push` both tags (needs `docker login ghcr.io` with a token that has
+   `write:packages`).
+
 ## Manual testing with Python
 
 ```python

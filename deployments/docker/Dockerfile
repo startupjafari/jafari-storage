@@ -16,6 +16,12 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
  && cp target/release/jafari-storage /usr/local/bin/jafari-storage
 
 FROM debian:trixie-slim
+ARG VERSION=0.1.0
+LABEL org.opencontainers.image.title="Jafari Storage" \
+      org.opencontainers.image.description="Self-hosted, S3-compatible object storage engine" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.source="https://github.com/startupjafari/jafari-storage" \
+      org.opencontainers.image.licenses="Apache-2.0"
 RUN useradd --system --uid 10001 --user-group --home-dir /var/lib/jafari --create-home jafari \
  && mkdir -p /var/lib/jafari/data \
  && chown -R jafari:jafari /var/lib/jafari
