@@ -3579,6 +3579,8 @@ dependencies = [
  "serde_json",
  "sha2",
  "storage-auth",
+ "storage-backends",
+ "storage-cluster",
  "storage-core",
  "storage-jtp",
  "storage-s3",
@@ -3588,6 +3590,7 @@ dependencies = [
  "tokio-util",
  "tower",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

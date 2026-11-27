@@ -32,6 +32,9 @@ use subtle::ConstantTimeEq;
 
 use crate::data::NodeInfo;
 
+#[path = "admin_scale.rs"]
+mod scale;
+
 pub struct AdminState {
     pub core: Arc<StorageCore>,
     pub credentials: Arc<CredentialStore>,
@@ -50,6 +53,8 @@ pub struct AdminState {
     pub keys: Option<Arc<dyn storage_core::ports::KeyProvider>>,
     /// Encrypt new blobs.
     pub encrypt: bool,
+    /// Placement (cluster, backends, Smart Cache) of this node.
+    pub placement: Option<Arc<storage_cluster::TieredBlobStore>>,
 }
 
 impl AdminState {
@@ -99,6 +104,7 @@ pub fn admin_router(state: Shared) -> Router {
             "/admin/v1/access-keys/{id}",
             delete(delete_key).patch(update_key),
         )
+        .merge(scale::routes())
         .route_layer(middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()
         .route("/health/live", get(live))

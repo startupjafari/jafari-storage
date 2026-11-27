@@ -164,6 +164,7 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
             default_user: runtime.user.clone(),
             keys: runtime.keys.clone(),
             encrypt: config.encryption.enabled,
+            placement: None,
         });
         tracker.spawn(storage_api::serve(
             listener,
