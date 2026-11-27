@@ -15,7 +15,20 @@ the right), section panels with an explanation, metric tiles, tables, status
 badges, skeleton loaders, empty states with a next step, toasts (sonner) and
 confirm dialogs (Radix). Tokens live in `src/styles.css`; the components are
 small shadcn-style copies in `src/components/ui/` (no dependency on
-StudentHub). The theme follows the system unless light or dark is picked in
+StudentHub).
+
+Every control is a port of StudentHub's own (`apps/web/src/shared/ui/`), with
+the same variants, sizes, radii, focus rings and disabled / invalid / loading
+states: `Button`, `Input`, `Textarea`, `Select` (Radix; an empty list says
+"Empty"), `Checkbox`, `Label`, `FieldError`, `SegmentedTabs`, `Tabs`, `Flag`
+and the one size scale `control-size.ts` (sm 2rem · md 2.25rem · lg 2.5rem ·
+xl 2.75rem), plus the settings `ToggleSwitch`. Forms follow StudentHub §10.3:
+a `Label` → control → hint column (`Field`), the field's error in the label's
+row on the right (`FieldError` and the `[data-field-error]` rule in
+`styles.css`), shown after the first attempt to submit; errors that belong to
+no field stay below the form. On/off states that apply at once (an access key
+or backend enabled) are switches, choices of two or three (role, migration
+mode) are segmented, longer or optional lists are selects. The theme follows the system unless light or dark is picked in
 the sidebar (kept in `localStorage`). Below 1024 px the sidebar becomes a
 sheet behind the menu button; layouts are checked down to 375 px.
 
@@ -114,12 +127,15 @@ src/
   api/        client.ts (fetch, auth header, error envelope), auth.ts (token),
               endpoints.ts (one typed function per endpoint, query keys), types.ts
   app/        App (providers), router (TanStack Router, code-based), Shell, SignIn
-  components/ ui/ (button, card, badge, inputs, table, dialog, sheet, tooltip,
-              page header, section panel, metric tile, progress, alert, empty
-              state), states (loading / error / not configured), data display,
+  components/ ui/ (StudentHub controls: button, input, textarea, select,
+              checkbox, label, field + field-error, segmented-tabs, tabs,
+              toggle-switch, flag, control-size; and card, badge, table, dialog,
+              sheet, tooltip, page header, section panel, metric tile, progress,
+              alert, empty state), states (loading / error / not configured), data display,
               modal and confirm dialogs, toasts, quota editor
   i18n/       message catalogues (en, ru, kk), plurals and interpolation (core),
               markup in messages (rich), the current language (index)
-  lib/        formatting (sizes, times) per language, snippet highlighting, theme, cn()
+  lib/        formatting (sizes, times) per language, snippet highlighting, theme, cn(),
+              scrolling rows, springs and media queries for the tab rows
   pages/      one file per screen
 ```
