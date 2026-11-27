@@ -230,8 +230,9 @@ impl FsBlobStore {
             Err(err) => return Err(map_io(err)),
         };
         let len = file.metadata().await.map_err(map_io)?.len();
-        let stream = tokio_util::io::ReaderStream::with_capacity(file, self.config.read_buffer_size)
-            .map_err(map_io);
+        let stream =
+            tokio_util::io::ReaderStream::with_capacity(file, self.config.read_buffer_size)
+                .map_err(map_io);
         Ok(Some((len, Box::pin(stream))))
     }
 
@@ -437,8 +438,13 @@ impl BlobStore for FsBlobStore {
         range: Option<ReadRange>,
         verify: bool,
     ) -> Result<ByteStream> {
-        self.open_file(self.layout.blob_path(&segment.blob_id), segment, range, verify)
-            .await
+        self.open_file(
+            self.layout.blob_path(&segment.blob_id),
+            segment,
+            range,
+            verify,
+        )
+        .await
     }
 
     async fn delete(&self, blob_id: &BlobId) -> Result<()> {
@@ -724,7 +730,10 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, StorageError::Integrity { .. }), "{err:?}");
         assert!(!third.exists(&staged.blob_id).await.unwrap());
-        assert_eq!(fs::read_dir(third.layout().staging_dir()).unwrap().count(), 0);
+        assert_eq!(
+            fs::read_dir(third.layout().staging_dir()).unwrap().count(),
+            0
+        );
         assert!(source.stored(&BlobId::generate()).await.unwrap().is_none());
     }
 

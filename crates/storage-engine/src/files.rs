@@ -28,7 +28,9 @@ pub async fn write_stream(
         let chunk = chunk?;
         written += chunk.len() as u64;
         if max.is_some_and(|max| written > max) {
-            return Err(StorageError::invalid_argument("stream exceeds the expected size"));
+            return Err(StorageError::invalid_argument(
+                "stream exceeds the expected size",
+            ));
         }
         file.write_all(&chunk).await.map_err(map_io)?;
     }

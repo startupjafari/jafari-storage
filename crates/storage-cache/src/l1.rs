@@ -211,7 +211,10 @@ mod tests {
         for _ in 0..4 {
             c.should_admit(&BlobId::generate(), 10);
         }
-        assert!(!c.should_admit(&first, 10), "window passed: counts as first again");
+        assert!(
+            !c.should_admit(&first, 10),
+            "window passed: counts as first again"
+        );
     }
 
     #[test]

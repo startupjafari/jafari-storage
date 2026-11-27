@@ -223,6 +223,13 @@ impl From<StorageError> for S3Error {
             )
             .header("retry-after", "1"),
             E::NotImplemented(what) => Self::not_implemented(what),
+            // The detail (peer or backend address) stays in the server log.
+            E::Unavailable(_) => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "ServiceUnavailable",
+                "A copy of the data is temporarily unreachable; please retry.",
+            )
+            .header("retry-after", "1"),
             E::Integrity { .. }
             | E::BlobUnavailable { .. }
             | E::Io(_)

@@ -77,11 +77,8 @@ impl Inner {
         if state.bytes <= self.config.capacity_bytes {
             return;
         }
-        let victims: Vec<(u64, BlobId)> = state
-            .lru
-            .iter()
-            .map(|(t, id)| (*t, id.clone()))
-            .collect();
+        let victims: Vec<(u64, BlobId)> =
+            state.lru.iter().map(|(t, id)| (*t, id.clone())).collect();
         for (tick, id) in victims {
             if state.bytes <= self.config.capacity_bytes {
                 break;
@@ -169,7 +166,14 @@ impl L2Cache {
                 state.tick += 1;
                 let tick = state.tick;
                 state.lru.insert(tick, id.clone());
-                state.entries.insert(id, Entry { size, tick, pins: 0 });
+                state.entries.insert(
+                    id,
+                    Entry {
+                        size,
+                        tick,
+                        pins: 0,
+                    },
+                );
                 state.bytes += size;
             }
             inner.evict(&mut state);
@@ -348,9 +352,19 @@ mod tests {
         // Pin a, then overflow: a survives, b (unpinned, older) goes.
         let pinned = cache.get(&a).unwrap();
         let b = BlobId::generate();
-        drop(cache.get_or_fetch(&b, || async { Ok(body(100)) }).await.unwrap());
+        drop(
+            cache
+                .get_or_fetch(&b, || async { Ok(body(100)) })
+                .await
+                .unwrap(),
+        );
         let c = BlobId::generate();
-        drop(cache.get_or_fetch(&c, || async { Ok(body(100)) }).await.unwrap());
+        drop(
+            cache
+                .get_or_fetch(&c, || async { Ok(body(100)) })
+                .await
+                .unwrap(),
+        );
         assert!(cache.get(&b).is_none(), "b evicted");
         assert!(pinned.path.exists());
         drop(pinned);

@@ -156,6 +156,11 @@ pub enum StorageError {
     #[error("blob {blob_id} is not available for referencing")]
     BlobUnavailable { blob_id: String },
 
+    /// A remote copy (another node, an external backend) could not be
+    /// reached; the request may succeed when retried.
+    #[error("storage temporarily unavailable: {0}")]
+    Unavailable(String),
+
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
