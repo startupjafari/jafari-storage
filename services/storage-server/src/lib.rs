@@ -162,6 +162,8 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
                 .map(|t| AdminState::hash_token(t.expose())),
             default_tenant: runtime.tenant.clone(),
             default_user: runtime.user.clone(),
+            keys: runtime.keys.clone(),
+            encrypt: config.encryption.enabled,
         });
         tracker.spawn(storage_api::serve(
             listener,

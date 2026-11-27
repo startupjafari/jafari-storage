@@ -227,7 +227,7 @@ impl StorageCore {
         report: &mut ScrubReport,
         on_problem: &mut impl FnMut(&BlobRecord, &BlobHealth),
     ) {
-        let verdict = match self.blobs.verify(&blob.id, blob.size, &blob.blake3).await {
+        let verdict = match self.blobs.verify(&blob.segment()).await {
             Ok(verdict) => verdict,
             Err(err) => {
                 tracing::error!(blob_id = %blob.id, error = %err, "scrub could not read blob");

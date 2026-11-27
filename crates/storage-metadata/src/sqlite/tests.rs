@@ -56,6 +56,9 @@ impl Fixture {
                 tenant_id: self.tenant.clone(),
                 size: 10,
                 blake3: "00".into(),
+                format: Default::default(),
+                key: None,
+                stored_size: 10,
             })
             .await
             .unwrap();
@@ -726,6 +729,9 @@ async fn journal_inserts_are_group_committed_and_isolated() {
         tenant_id: tenant.clone(),
         size: 1,
         blake3: "00".into(),
+        format: Default::default(),
+        key: None,
+        stored_size: 1,
     };
     // A burst of concurrent inserts, one of them a duplicate: it fails
     // alone, every other row is durable.

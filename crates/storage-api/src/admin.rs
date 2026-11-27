@@ -46,6 +46,10 @@ pub struct AdminState {
     /// Tenant and user that admin-issued keys belong to (standalone mode).
     pub default_tenant: TenantId,
     pub default_user: UserId,
+    /// KEK provider, when encryption at rest is configured.
+    pub keys: Option<Arc<dyn storage_core::ports::KeyProvider>>,
+    /// Encrypt new blobs.
+    pub encrypt: bool,
 }
 
 impl AdminState {
@@ -70,6 +74,12 @@ pub fn admin_router(state: Shared) -> Router {
             get(intent_history).put(put_intent),
         )
         .route("/admin/v1/jobs", get(jobs))
+        .route("/admin/v1/encryption", get(encryption))
+        .route(
+            "/admin/v1/encryption/rotate",
+            axum::routing::post(rotate_kek),
+        )
+        .route("/admin/v1/encryption/rewrap", axum::routing::post(rewrap))
         .route("/admin/v1/jobs/{id}/retry", axum::routing::post(retry_job))
         .route(
             "/admin/v1/buckets/{bucket}/quota",
@@ -1042,6 +1052,92 @@ async fn retry_job(State(state): State<Shared>, Path(id): Path<i64>) -> Response
             "NotRetryable",
             "only failed or skipped jobs can be retried",
         ),
+        Err(e) => internal(e),
+    }
+}
+
+/// Encryption at rest: provider, current KEK, blobs and bytes per KEK, and
+/// compression savings.
+async fn encryption(State(state): State<Shared>) -> Response {
+    let meta = state.core.metadata();
+    let result = async {
+        let usage = meta.key_usage().await?;
+        let stats = meta.stats().await?;
+        let current = match &state.keys {
+            Some(keys) => Some(keys.current_key_id().await?),
+            None => None,
+        };
+        Ok::<_, storage_core::StorageError>((usage, stats, current))
+    }
+    .await;
+    match result {
+        Ok((usage, stats, current)) => Json(json!({
+            "enabled": state.encrypt,
+            "provider": state.keys.as_ref().map(|k| k.name()),
+            "currentKeyId": current,
+            "keys": usage.iter().map(|(key, blobs, bytes)| json!({
+                "keyId": key,
+                "blobs": blobs,
+                "storedBytes": bytes,
+                "current": key.is_some() && key == &current,
+            })).collect::<Vec<_>>(),
+            "logicalBytes": stats.blob_bytes,
+            "storedBytes": stats.stored_bytes,
+        }))
+        .into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// Create a new KEK version, then re-wrap a first batch of older data keys
+/// (the maintenance loop finishes the rest).
+async fn rotate_kek(State(state): State<Shared>, caller: Caller) -> Response {
+    let Some(keys) = state.keys.clone() else {
+        return error(
+            StatusCode::CONFLICT,
+            "EncryptionDisabled",
+            "no key provider is configured",
+        );
+    };
+    let rotated = match keys.rotate().await {
+        Ok(id) => id,
+        Err(e) => return internal(e),
+    };
+    state
+        .audit
+        .record(
+            AuditEvent::success(caller.actor(), actions::KEK_ROTATE, &rotated)
+                .detail(json!({ "provider": keys.name() })),
+        )
+        .await;
+    match state.core.rewrap_keys(keys.as_ref(), 10_000).await {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RewrapParams {
+    limit: Option<u64>,
+}
+
+async fn rewrap(State(state): State<Shared>, Query(params): Query<RewrapParams>) -> Response {
+    let Some(keys) = state.keys.clone() else {
+        return error(
+            StatusCode::CONFLICT,
+            "EncryptionDisabled",
+            "no key provider is configured",
+        );
+    };
+    match state
+        .core
+        .rewrap_keys(
+            keys.as_ref(),
+            params.limit.unwrap_or(10_000).clamp(1, 1_000_000),
+        )
+        .await
+    {
+        Ok(report) => Json(report).into_response(),
         Err(e) => internal(e),
     }
 }

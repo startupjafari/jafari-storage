@@ -203,7 +203,8 @@ impl StorageCore {
             )));
         }
         let bucket = self.bucket_for(ctx, &input.bucket).await?;
-        self.upload_for(ctx, &bucket, &input.key, &input.upload_id)
+        let upload = self
+            .upload_for(ctx, &bucket, &input.key, &input.upload_id)
             .await?;
         // Parts count once the upload completes; only a part that can
         // never fit is refused here.
@@ -217,6 +218,10 @@ impl StorageCore {
                 input.content_length,
                 self.limits.max_part_size,
                 &input.integrity,
+                crate::service::IngestHints {
+                    content_type: upload.attributes.content_type.as_deref(),
+                    dedup: false,
+                },
             )
             .await?;
         let etag = hex::encode(ingested.md5);

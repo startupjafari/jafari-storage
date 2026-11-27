@@ -3,7 +3,9 @@
 use async_trait::async_trait;
 
 use crate::errors::Result;
-use crate::types::{BlobId, ByteStream, ChecksumAlgorithm, ObjectChecksum, Segment};
+use crate::types::{
+    BlobFormat, BlobId, ByteStream, ChecksumAlgorithm, ObjectChecksum, Segment, WrappedKey,
+};
 
 /// What to compute and enforce while staging a blob.
 #[derive(Debug, Clone)]
@@ -18,6 +20,9 @@ pub struct WriteOptions {
     pub compute_sha256: bool,
     /// Compute a client-facing checksum.
     pub checksum: Option<ChecksumAlgorithm>,
+    /// The content is likely compressible (decided from its type); the
+    /// engine still keeps a block uncompressed when compression does not pay.
+    pub compressible: bool,
 }
 
 /// A blob whose bytes are durable in the staging area but not yet placed.
@@ -30,6 +35,10 @@ pub struct StagedBlob {
     pub md5: Option<[u8; 16]>,
     pub sha256: Option<[u8; 32]>,
     pub checksum: Option<ObjectChecksum>,
+    pub format: BlobFormat,
+    pub key: Option<WrappedKey>,
+    /// Bytes on disk (after compression and encryption).
+    pub stored_size: u64,
 }
 
 /// A byte range inside a single blob.
@@ -89,13 +98,9 @@ pub trait BlobStore: Send + Sync + 'static {
 
     async fn exists(&self, blob_id: &BlobId) -> Result<bool>;
 
-    /// Re-read a blob end to end and compare it with the recorded digest.
-    async fn verify(
-        &self,
-        blob_id: &BlobId,
-        size: u64,
-        expected_blake3: &str,
-    ) -> Result<BlobHealth>;
+    /// Re-read a blob end to end (decrypting and decompressing framed
+    /// blobs) and compare it with the recorded size and digest.
+    async fn verify(&self, segment: &Segment) -> Result<BlobHealth>;
 
     /// Move a damaged blob out of the serving tree into quarantine, keeping
     /// the bytes for investigation. Returns false if there was no file.
@@ -106,4 +111,19 @@ pub trait BlobStore: Send + Sync + 'static {
     async fn recover_staging(&self) -> Result<u64>;
 
     async fn capacity(&self) -> Result<CapacityReport>;
+}
+
+/// Key-encryption keys for envelope encryption (local keyring or an
+/// external KMS). Data keys never leave the process unwrapped.
+#[async_trait]
+pub trait KeyProvider: Send + Sync + 'static {
+    /// `local`, `vault`, …
+    fn name(&self) -> &'static str;
+    /// Id of the KEK new data keys are wrapped with.
+    async fn current_key_id(&self) -> Result<String>;
+    /// Wrap a data key with the current KEK. `aad` binds it to its blob.
+    async fn wrap(&self, data_key: &[u8; 32], aad: &[u8]) -> Result<WrappedKey>;
+    async fn unwrap(&self, key: &WrappedKey, aad: &[u8]) -> Result<[u8; 32]>;
+    /// Create a new KEK version and make it current; returns its id.
+    async fn rotate(&self) -> Result<String>;
 }

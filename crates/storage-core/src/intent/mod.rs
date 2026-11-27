@@ -410,6 +410,10 @@ impl StorageCore {
                 Some(len),
                 self.limits.max_object_size,
                 &PayloadIntegrity::default(),
+                crate::service::IngestHints {
+                    content_type: Some(rendition.content_type),
+                    dedup: false,
+                },
             )
             .await?;
         let Some(blob) = ingested.blob else {
@@ -432,6 +436,8 @@ impl StorageCore {
                     size: blob.size,
                     blake3: blob.blake3.clone(),
                     health: crate::types::BlobHealthState::Healthy,
+                    format: blob.format,
+                    key: blob.key.clone(),
                 },
             })
             .await;

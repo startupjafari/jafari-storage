@@ -209,16 +209,66 @@ pub struct Tag {
     pub value: String,
 }
 
+/// How a blob's bytes are laid out on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BlobFormat {
+    /// The content, byte for byte (zero-copy reads).
+    #[default]
+    Raw,
+    /// Block layout `JSB1`: per-block zstd compression and/or AES-256-GCM,
+    /// with a block index for range reads.
+    Framed,
+}
+
+impl BlobFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Raw => "raw",
+            Self::Framed => "framed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "raw" => Some(Self::Raw),
+            "framed" => Some(Self::Framed),
+            _ => None,
+        }
+    }
+}
+
+/// A blob's data key, wrapped by a key-encryption key (envelope
+/// encryption). Stored in metadata, so rotating KEKs never rewrites data.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WrappedKey {
+    /// Provider and KEK version, e.g. `local:3` or `vault:jafari:v2`.
+    pub key_id: String,
+    pub wrapped: Vec<u8>,
+}
+
+impl std::fmt::Debug for WrappedKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WrappedKey")
+            .field("key_id", &self.key_id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// One physical piece of an object version. A simple upload has one segment,
 /// a multipart upload has one per part, an empty object has none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
     pub blob_id: BlobId,
+    /// Content size (plaintext).
     pub size: u64,
     /// BLAKE3 of the blob (hex), used for verify-on-read and scrubbing.
     pub blake3: String,
     /// Last scrubber verdict; damaged segments are never streamed.
     pub health: BlobHealthState,
+    pub format: BlobFormat,
+    /// Present for encrypted blobs.
+    pub key: Option<WrappedKey>,
 }
 
 #[derive(Debug, Clone)]
@@ -364,6 +414,22 @@ pub struct BlobRecord {
     pub health: BlobHealthState,
     /// When the scrubber last read the blob end to end.
     pub verified_at: Option<DateTime<Utc>>,
+    pub format: BlobFormat,
+    pub key: Option<WrappedKey>,
+}
+
+impl BlobRecord {
+    /// The blob as a readable segment.
+    pub fn segment(&self) -> Segment {
+        Segment {
+            blob_id: self.id.clone(),
+            size: self.size,
+            blake3: self.blake3.clone(),
+            health: self.health,
+            format: self.format,
+            key: self.key.clone(),
+        }
+    }
 }
 
 /// Something that references a blob (for damage reports).

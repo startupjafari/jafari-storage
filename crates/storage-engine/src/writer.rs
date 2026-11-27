@@ -15,7 +15,22 @@ use futures::StreamExt;
 use storage_checksum::{Blake3Hasher, ChecksumHasher, DigestExt, Md5Hasher, Sha256Hasher};
 use storage_core::errors::{Result, StorageError, map_io};
 use storage_core::ports::{StagedBlob, WriteOptions};
-use storage_core::types::{BlobId, ByteStream, ObjectChecksum};
+use storage_core::types::{BlobFormat, BlobId, ByteStream, ObjectChecksum, WrappedKey};
+
+use crate::framed::{Cipher, Compression, FramedWriter};
+
+/// How a staged blob is laid out on disk.
+pub(crate) struct Layout {
+    /// `None`: raw bytes.
+    pub framed: Option<FramedSpec>,
+}
+
+pub(crate) struct FramedSpec {
+    pub block_size: usize,
+    pub compression: Option<Compression>,
+    /// Data key and its wrapped form.
+    pub key: Option<([u8; 32], WrappedKey)>,
+}
 use tokio::sync::mpsc;
 
 const WRITE_BUFFER: usize = 256 * 1024;
@@ -30,6 +45,7 @@ enum Message {
 
 struct Digests {
     size: u64,
+    stored: u64,
     blake3: String,
     md5: Option<[u8; 16]>,
     sha256: Option<[u8; 32]>,
@@ -48,12 +64,24 @@ pub(crate) async fn stage(
     options: WriteOptions,
     sync: bool,
     queue_depth: usize,
+    layout: Layout,
 ) -> Result<StagedBlob> {
     let (tx, rx) = mpsc::channel(queue_depth.max(1));
     let writer_options = options.clone();
     let writer_path = path.clone();
-    let writer =
-        tokio::task::spawn_blocking(move || write_blocking(writer_path, rx, &writer_options, sync));
+    let format = if layout.framed.is_some() {
+        BlobFormat::Framed
+    } else {
+        BlobFormat::Raw
+    };
+    let wrapped = layout
+        .framed
+        .as_ref()
+        .and_then(|f| f.key.as_ref().map(|(_, w)| w.clone()));
+    let writer_id = blob_id.clone();
+    let writer = tokio::task::spawn_blocking(move || {
+        write_blocking(writer_path, rx, &writer_options, sync, layout, writer_id)
+    });
 
     let pump = async {
         let mut received: u64 = 0;
@@ -114,10 +142,38 @@ pub(crate) async fn stage(
             md5: d.md5,
             sha256: d.sha256,
             checksum: d.checksum,
+            format,
+            key: wrapped,
+            stored_size: d.stored,
         }),
         Err(err) => {
             remove_quietly(path).await;
             Err(err)
+        }
+    }
+}
+
+/// Raw or framed output.
+enum Sink {
+    Raw(BufWriter<fs::File>, u64),
+    Framed(Box<FramedWriter<BufWriter<fs::File>>>),
+}
+
+impl Sink {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<()> {
+        match self {
+            Self::Raw(out, n) => {
+                *n += data.len() as u64;
+                out.write_all(data)
+            }
+            Self::Framed(out) => out.write(data),
+        }
+    }
+
+    fn finish(self) -> std::io::Result<(BufWriter<fs::File>, u64)> {
+        match self {
+            Self::Raw(out, n) => Ok((out, n)),
+            Self::Framed(out) => (*out).finish(),
         }
     }
 }
@@ -127,13 +183,27 @@ fn write_blocking(
     mut rx: mpsc::Receiver<Message>,
     options: &WriteOptions,
     sync: bool,
+    layout: Layout,
+    blob_id: BlobId,
 ) -> Result<Digests> {
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
         .map_err(map_io)?;
-    let mut out = BufWriter::with_capacity(WRITE_BUFFER, file);
+    let buffered = BufWriter::with_capacity(WRITE_BUFFER, file);
+    let mut out = match layout.framed {
+        None => Sink::Raw(buffered, 0),
+        Some(spec) => Sink::Framed(Box::new(
+            FramedWriter::new(
+                buffered,
+                spec.block_size,
+                spec.compression.filter(|_| options.compressible),
+                spec.key.map(|(key, _)| Cipher::new(&key, blob_id)),
+            )
+            .map_err(map_io)?,
+        )),
+    };
 
     let mut size = 0u64;
     let mut blake3 = Blake3Hasher::new();
@@ -145,7 +215,7 @@ fn write_blocking(
     while let Some(message) = rx.blocking_recv() {
         match message {
             Message::Data(chunk) => {
-                out.write_all(&chunk).map_err(map_io)?;
+                out.write(&chunk).map_err(map_io)?;
                 size += chunk.len() as u64;
                 blake3.update(&chunk);
                 if let Some(h) = md5.as_mut() {
@@ -167,12 +237,14 @@ fn write_blocking(
     if !finished {
         return Err(StorageError::Body("upload was interrupted".into()));
     }
+    let (out, stored) = out.finish().map_err(map_io)?;
     let file = out.into_inner().map_err(|err| map_io(err.into_error()))?;
     if sync {
         file.sync_all().map_err(map_io)?;
     }
     Ok(Digests {
         size,
+        stored,
         blake3: blake3.finalize().to_hex().to_string(),
         md5: md5.map(|h| h.finalize().into()),
         sha256: sha256.map(|h| h.finalize().into()),

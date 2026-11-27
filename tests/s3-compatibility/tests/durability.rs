@@ -89,6 +89,9 @@ async fn restart_preserves_data_and_rolls_back_interrupted_writes() {
             tenant_id: runtime.tenant.clone(),
             size: 4,
             blake3: "00".into(),
+            format: Default::default(),
+            key: None,
+            stored_size: 4,
         })
         .await
         .unwrap();

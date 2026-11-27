@@ -17,6 +17,7 @@
 pub mod audit;
 pub mod bucket;
 pub mod delivery;
+pub mod encryption;
 pub mod errors;
 pub mod events;
 pub mod governor;

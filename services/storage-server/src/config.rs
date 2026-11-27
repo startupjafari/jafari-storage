@@ -45,6 +45,7 @@ pub struct Config {
     pub limits: LimitsConfig,
     pub maintenance: MaintenanceConfig,
     pub media: MediaConfig,
+    pub encryption: EncryptionConfig,
     pub jobs: JobsConfig,
     pub logging: LoggingConfig,
     pub bootstrap: BootstrapConfig,
@@ -136,6 +137,87 @@ pub struct StorageConfig {
     pub min_part_size: u64,
     pub read_buffer_bytes: usize,
     pub write_queue_depth: usize,
+    /// Object-level deduplication within a tenant.
+    pub dedup: bool,
+    pub compression: CompressionConfig,
+}
+
+/// zstd compression at rest (framed blob layout) for compressible types.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CompressionConfig {
+    pub enabled: bool,
+    /// zstd level (1-19).
+    pub level: i32,
+    /// Keep a block compressed only if it shrinks to at most this fraction.
+    pub min_ratio: f64,
+    /// Plaintext bytes per block (range reads decode whole blocks).
+    pub block_size_kib: usize,
+}
+
+impl Default for CompressionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            level: 3,
+            min_ratio: 0.9,
+            block_size_kib: 256,
+        }
+    }
+}
+
+/// Encryption at rest (envelope encryption with per-blob data keys).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EncryptionConfig {
+    /// Encrypt new blobs. Existing encrypted blobs stay readable when it is
+    /// turned off, as long as their provider is configured.
+    pub enabled: bool,
+    /// `local` (KEKs sealed by the master key) or `vault` (Vault Transit).
+    pub provider: String,
+    /// How often older data keys are re-wrapped under the current KEK.
+    pub rewrap_interval_secs: u64,
+    pub rewrap_batch: u64,
+    pub vault: VaultSection,
+}
+
+impl Default for EncryptionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: "local".into(),
+            rewrap_interval_secs: 3600,
+            rewrap_batch: 10_000,
+            vault: VaultSection::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VaultSection {
+    pub address: String,
+    /// Prefer `JAFARI_ENCRYPTION__VAULT__TOKEN`.
+    pub token: Option<Secret>,
+    pub mount: String,
+    pub key: String,
+    pub namespace: Option<String>,
+    pub ca_file: Option<PathBuf>,
+    pub timeout_secs: u64,
+}
+
+impl Default for VaultSection {
+    fn default() -> Self {
+        Self {
+            address: "http://127.0.0.1:8200".into(),
+            token: None,
+            mount: "transit".into(),
+            key: "jafari-storage".into(),
+            namespace: None,
+            ca_file: None,
+            timeout_secs: 10,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -381,6 +463,8 @@ impl Default for Config {
                 min_part_size: 5 * 1024 * 1024,
                 read_buffer_bytes: 256 * 1024,
                 write_queue_depth: 8,
+                dedup: true,
+                compression: CompressionConfig::default(),
             },
             metadata: MetadataConfig {
                 backend: "sqlite".into(),
@@ -425,6 +509,7 @@ impl Default for Config {
                 scrub_quarantine: true,
             },
             media: MediaConfig::default(),
+            encryption: EncryptionConfig::default(),
             jobs: JobsConfig::default(),
             logging: LoggingConfig {
                 level: "info".into(),
@@ -554,6 +639,22 @@ impl Config {
         }
         self.server.tls.settings().context("server.tls")?;
         self.admin.tls.settings().context("admin.tls")?;
+        if !matches!(self.encryption.provider.as_str(), "local" | "vault") {
+            bail!("encryption.provider must be 'local' or 'vault'");
+        }
+        if self.encryption.enabled
+            && self.encryption.provider == "vault"
+            && self.encryption.vault.token.is_none()
+        {
+            bail!("encryption.vault.token is required (JAFARI_ENCRYPTION__VAULT__TOKEN)");
+        }
+        let c = &self.storage.compression;
+        if !(1..=19).contains(&c.level) || !(0.1..=1.0).contains(&c.min_ratio) {
+            bail!("storage.compression: level must be 1-19 and min_ratio 0.1-1.0");
+        }
+        if !(4..=16_384).contains(&c.block_size_kib) {
+            bail!("storage.compression.block_size_kib must be 4-16384");
+        }
         let adaptive = &self.governor.adaptive;
         if !(adaptive.ema_alpha > 0.0 && adaptive.ema_alpha <= 1.0) {
             bail!("governor.adaptive.ema_alpha must be in (0, 1]");

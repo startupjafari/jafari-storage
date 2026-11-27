@@ -8,9 +8,9 @@ use async_trait::async_trait;
 use storage_checksum::Blake3Hasher;
 use storage_core::errors::{Result, StorageError, map_io};
 use storage_core::ports::{
-    BlobHealth, BlobStore, CapacityReport, ReadRange, StagedBlob, WriteOptions,
+    BlobHealth, BlobStore, CapacityReport, KeyProvider, ReadRange, StagedBlob, WriteOptions,
 };
-use storage_core::types::{BlobId, ByteStream, Segment};
+use storage_core::types::{BlobFormat, BlobId, ByteStream, Segment};
 
 use crate::layout::{Layout, sync_dir};
 use crate::{reader, writer};
@@ -25,7 +25,7 @@ pub enum Durability {
     Relaxed,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct FsBlobStoreConfig {
     pub root: PathBuf,
     pub durability: Durability,
@@ -36,6 +36,26 @@ pub struct FsBlobStoreConfig {
     /// Refuse new writes when free space would drop below this many bytes,
     /// keeping head-room for metadata commits and recovery.
     pub min_free_bytes: u64,
+    /// zstd for compressible content (framed layout).
+    pub compression: Option<crate::framed::Compression>,
+    /// Plaintext bytes per framed block.
+    pub block_size: usize,
+    /// Envelope encryption at rest: every new blob gets its own data key,
+    /// wrapped by this provider's current KEK.
+    pub keys: Option<std::sync::Arc<dyn KeyProvider>>,
+    /// Encrypt new blobs (`keys` alone only reads encrypted ones).
+    pub encrypt: bool,
+}
+
+impl std::fmt::Debug for FsBlobStoreConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FsBlobStoreConfig")
+            .field("root", &self.root)
+            .field("durability", &self.durability)
+            .field("compression", &self.compression)
+            .field("encrypted", &self.keys.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl FsBlobStoreConfig {
@@ -46,6 +66,10 @@ impl FsBlobStoreConfig {
             read_buffer_size: 256 * 1024,
             write_queue_depth: 8,
             min_free_bytes: 512 * 1024 * 1024,
+            compression: None,
+            block_size: 256 * 1024,
+            keys: None,
+            encrypt: false,
         }
     }
 }
@@ -73,6 +97,27 @@ impl FsBlobStore {
 
     fn strict(&self) -> bool {
         self.config.durability == Durability::Strict
+    }
+
+    /// The data key of an encrypted segment.
+    async fn data_key(&self, segment: &Segment) -> Result<Option<[u8; 32]>> {
+        let Some(wrapped) = &segment.key else {
+            return Ok(None);
+        };
+        let keys = self
+            .config
+            .keys
+            .as_ref()
+            .ok_or_else(|| StorageError::Integrity {
+                blob_id: segment.blob_id.to_string(),
+                detail: format!(
+                    "blob is encrypted with {} but no key provider is configured",
+                    wrapped.key_id
+                ),
+            })?;
+        keys.unwrap(wrapped, segment.blob_id.as_str().as_bytes())
+            .await
+            .map(Some)
     }
 
     async fn ensure_capacity(&self, incoming: Option<u64>) -> Result<()> {
@@ -119,6 +164,27 @@ impl BlobStore for FsBlobStore {
         self.ensure_capacity(options.expected_size).await?;
         let blob_id = BlobId::generate();
         let path = self.layout.staging_path(&blob_id);
+        let compress = self.config.compression.filter(|_| options.compressible);
+        let encrypt = self.config.encrypt && self.config.keys.is_some();
+        let framed = if compress.is_some() || encrypt {
+            let key = match self.config.keys.as_ref().filter(|_| encrypt) {
+                Some(keys) => {
+                    let mut data_key = [0u8; 32];
+                    getrandom::fill(&mut data_key)
+                        .map_err(|e| StorageError::internal(format!("no randomness: {e}")))?;
+                    let wrapped = keys.wrap(&data_key, blob_id.as_str().as_bytes()).await?;
+                    Some((data_key, wrapped))
+                }
+                None => None,
+            };
+            Some(writer::FramedSpec {
+                block_size: self.config.block_size.max(4096),
+                compression: compress,
+                key,
+            })
+        } else {
+            None
+        };
         writer::stage(
             blob_id,
             path,
@@ -126,6 +192,7 @@ impl BlobStore for FsBlobStore {
             options,
             self.strict(),
             self.config.write_queue_depth,
+            writer::Layout { framed },
         )
         .await
     }
@@ -163,6 +230,17 @@ impl BlobStore for FsBlobStore {
         range: Option<ReadRange>,
         verify: bool,
     ) -> Result<ByteStream> {
+        if segment.format == BlobFormat::Framed {
+            return reader::open_framed(reader::FramedOpen {
+                blob_id: segment.blob_id.clone(),
+                path: self.layout.blob_path(&segment.blob_id),
+                blob_size: segment.size,
+                range,
+                verify_blake3: verify.then(|| segment.blake3.clone()),
+                key: self.data_key(segment).await?,
+            })
+            .await;
+        }
         reader::open(reader::OpenRequest {
             blob_id: segment.blob_id.clone(),
             path: self.layout.blob_path(&segment.blob_id),
@@ -190,14 +268,38 @@ impl BlobStore for FsBlobStore {
         blocking(move || path.try_exists()).await
     }
 
-    async fn verify(
-        &self,
-        blob_id: &BlobId,
-        size: u64,
-        expected_blake3: &str,
-    ) -> Result<BlobHealth> {
-        let path = self.layout.blob_path(blob_id);
-        let expected = expected_blake3.to_owned();
+    async fn verify(&self, segment: &Segment) -> Result<BlobHealth> {
+        let path = self.layout.blob_path(&segment.blob_id);
+        let expected = segment.blake3.clone();
+        let size = segment.size;
+        if segment.format == BlobFormat::Framed {
+            if !path.try_exists().map_err(map_io)? {
+                return Ok(BlobHealth::Missing);
+            }
+            let key = match self.data_key(segment).await {
+                Ok(key) => key,
+                // An unwrappable key makes the blob unreadable.
+                Err(err) => {
+                    return Ok(BlobHealth::Corrupted {
+                        actual_blake3: format!("unreadable: {err}"),
+                    });
+                }
+            };
+            let id = segment.blob_id.clone();
+            return blocking(move || {
+                Ok(match reader::digest_framed(&path, &id, key)? {
+                    Err(reason) => BlobHealth::Corrupted {
+                        actual_blake3: format!("unreadable: {reason}"),
+                    },
+                    Ok((actual, _)) if actual != size => BlobHealth::SizeMismatch { actual },
+                    Ok((_, digest)) if digest == expected => BlobHealth::Healthy,
+                    Ok((_, digest)) => BlobHealth::Corrupted {
+                        actual_blake3: digest,
+                    },
+                })
+            })
+            .await;
+        }
         let buffer_size = self.config.read_buffer_size;
         blocking(move || {
             let mut file = match fs::File::open(&path) {
@@ -288,6 +390,7 @@ impl BlobStore for FsBlobStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
     use bytes::Bytes;
     use futures::TryStreamExt;
     use storage_core::types::ChecksumAlgorithm;
@@ -300,7 +403,164 @@ mod tests {
             compute_md5: true,
             compute_sha256: true,
             checksum: Some(ChecksumAlgorithm::Crc32),
+            compressible: true,
         }
+    }
+
+    fn segment_of(staged: &StagedBlob) -> Segment {
+        Segment {
+            blob_id: staged.blob_id.clone(),
+            size: staged.size,
+            blake3: staged.blake3.clone(),
+            health: storage_core::types::BlobHealthState::Healthy,
+            format: staged.format,
+            key: staged.key.clone(),
+        }
+    }
+
+    /// A fixed-KEK provider for tests.
+    struct TestKeys;
+
+    #[async_trait]
+    impl KeyProvider for TestKeys {
+        fn name(&self) -> &'static str {
+            "test"
+        }
+        async fn current_key_id(&self) -> Result<String> {
+            Ok("test:1".into())
+        }
+        async fn wrap(
+            &self,
+            data_key: &[u8; 32],
+            aad: &[u8],
+        ) -> Result<storage_core::types::WrappedKey> {
+            let mut wrapped = data_key.to_vec();
+            wrapped
+                .iter_mut()
+                .zip(aad.iter().cycle())
+                .for_each(|(b, a)| *b ^= a);
+            Ok(storage_core::types::WrappedKey {
+                key_id: "test:1".into(),
+                wrapped,
+            })
+        }
+        async fn unwrap(
+            &self,
+            key: &storage_core::types::WrappedKey,
+            aad: &[u8],
+        ) -> Result<[u8; 32]> {
+            let mut out: [u8; 32] = key.wrapped.as_slice().try_into().unwrap();
+            out.iter_mut()
+                .zip(aad.iter().cycle())
+                .for_each(|(b, a)| *b ^= a);
+            Ok(out)
+        }
+        async fn rotate(&self) -> Result<String> {
+            Ok("test:1".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn framed_blobs_compress_encrypt_and_serve_ranges() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = FsBlobStoreConfig::new(dir.path());
+        config.min_free_bytes = 0;
+        config.block_size = 4096;
+        config.compression = Some(crate::framed::Compression {
+            level: 3,
+            min_ratio: 0.9,
+        });
+        config.keys = Some(std::sync::Arc::new(TestKeys));
+        config.encrypt = true;
+        let store = FsBlobStore::open(config).await.unwrap();
+        let text: Vec<u8> = (0..50_000u32)
+            .flat_map(|i| format!("line {i}\n").into_bytes())
+            .collect();
+        let staged = store
+            .stage(
+                once_stream(Bytes::from(text.clone())),
+                options(Some(text.len() as u64)),
+            )
+            .await
+            .unwrap();
+        assert_eq!(staged.format, BlobFormat::Framed);
+        assert!(staged.key.is_some());
+        assert!(
+            staged.stored_size < staged.size / 2,
+            "{} vs {}",
+            staged.stored_size,
+            staged.size
+        );
+        assert_eq!(staged.blake3, storage_checksum::blake3_hex(&text));
+        store.place(&staged).await.unwrap();
+        let on_disk = fs::read(store.layout().blob_path(&staged.blob_id)).unwrap();
+        assert!(
+            !on_disk.windows(9).any(|w| w == b"line 1234"),
+            "plaintext must not be on disk"
+        );
+
+        let segment = segment_of(&staged);
+        let whole: Vec<Bytes> = store
+            .open(&segment, None, true)
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        assert_eq!(whole.concat(), text);
+        let part: Vec<Bytes> = store
+            .open(
+                &segment,
+                Some(ReadRange {
+                    offset: 10_000,
+                    length: 9_000,
+                }),
+                false,
+            )
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        assert_eq!(part.concat(), &text[10_000..19_000]);
+        assert_eq!(store.verify(&segment).await.unwrap(), BlobHealth::Healthy);
+
+        // Tampering with one byte is caught by the scrubber and by reads.
+        let path = store.layout().blob_path(&staged.blob_id);
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[100] ^= 1;
+        fs::write(&path, bytes).unwrap();
+        assert!(matches!(
+            store.verify(&segment).await.unwrap(),
+            BlobHealth::Corrupted { .. }
+        ));
+        let read: Result<Vec<Bytes>> = store
+            .open(&segment, None, true)
+            .await
+            .unwrap()
+            .try_collect()
+            .await;
+        assert!(matches!(read, Err(StorageError::Integrity { .. })));
+    }
+
+    #[tokio::test]
+    async fn media_stays_raw_without_encryption() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = FsBlobStoreConfig::new(dir.path());
+        config.min_free_bytes = 0;
+        config.compression = Some(crate::framed::Compression {
+            level: 3,
+            min_ratio: 0.9,
+        });
+        let store = FsBlobStore::open(config).await.unwrap();
+        let mut opts = options(None);
+        opts.compressible = false;
+        let staged = store
+            .stage(once_stream(Bytes::from_static(b"jpeg")), opts)
+            .await
+            .unwrap();
+        assert_eq!(staged.format, BlobFormat::Raw);
+        assert_eq!(staged.stored_size, 4);
     }
 
     async fn store(dir: &tempfile::TempDir) -> FsBlobStore {
@@ -338,6 +598,8 @@ mod tests {
             size: staged.size,
             blake3: staged.blake3.clone(),
             health: storage_core::types::BlobHealthState::Healthy,
+            format: staged.format,
+            key: staged.key.clone(),
         };
         let whole: Vec<Bytes> = store
             .open(&segment, None, true)
@@ -364,10 +626,7 @@ mod tests {
             .unwrap();
         assert_eq!(part.concat(), b"world");
         assert_eq!(
-            store
-                .verify(&staged.blob_id, 11, &staged.blake3)
-                .await
-                .unwrap(),
+            store.verify(&segment_of(&staged)).await.unwrap(),
             BlobHealth::Healthy
         );
     }
@@ -445,6 +704,8 @@ mod tests {
             size: staged.size,
             blake3: staged.blake3.clone(),
             health: storage_core::types::BlobHealthState::Healthy,
+            format: staged.format,
+            key: staged.key.clone(),
         };
         let result: Result<Vec<Bytes>> = store
             .open(&segment, None, true)
@@ -454,10 +715,7 @@ mod tests {
             .await;
         assert!(matches!(result, Err(StorageError::Integrity { .. })));
         assert!(matches!(
-            store
-                .verify(&staged.blob_id, staged.size, &staged.blake3)
-                .await
-                .unwrap(),
+            store.verify(&segment_of(&staged)).await.unwrap(),
             BlobHealth::Corrupted { .. }
         ));
 
@@ -466,10 +724,7 @@ mod tests {
         assert!(!path.exists());
         assert!(store.layout().quarantine_path(&staged.blob_id).exists());
         assert_eq!(
-            store
-                .verify(&staged.blob_id, staged.size, &staged.blake3)
-                .await
-                .unwrap(),
+            store.verify(&segment_of(&staged)).await.unwrap(),
             BlobHealth::Missing
         );
         // Idempotent; a second copy never overwrites the first.

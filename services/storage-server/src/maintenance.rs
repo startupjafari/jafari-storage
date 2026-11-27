@@ -311,6 +311,30 @@ pub fn spawn(
         ));
     }
 
+    // Encryption: re-wrap data keys of older KEK versions.
+    if let Some(keys) = runtime.keys.clone() {
+        let rt = runtime.clone();
+        let stop = shutdown.clone();
+        let batch = runtime.config.encryption.rewrap_batch.max(1);
+        tracker.spawn(every(
+            Duration::from_secs(runtime.config.encryption.rewrap_interval_secs.max(60)),
+            shutdown.clone(),
+            "rewrap",
+            async move || {
+                let Some(_slot) = rt
+                    .governor
+                    .adaptive()
+                    .background(Priority::Maintenance, &stop)
+                    .await
+                else {
+                    return Ok(());
+                };
+                rt.core.rewrap_keys(keys.as_ref(), batch).await?;
+                Ok(())
+            },
+        ));
+    }
+
     // Object graph: drop edges whose source object is gone (hourly).
     let rt = runtime.clone();
     let stop = shutdown.clone();
@@ -381,6 +405,7 @@ pub fn spawn(
             metrics::gauge!("jafari_object_versions").set(stats.object_versions as f64);
             metrics::gauge!("jafari_blobs").set(stats.blobs as f64);
             metrics::gauge!("jafari_blob_bytes").set(stats.blob_bytes as f64);
+            metrics::gauge!("jafari_stored_bytes").set(stats.stored_bytes as f64);
             metrics::gauge!("jafari_garbage_blobs").set(stats.garbage_blobs as f64);
             metrics::gauge!("jafari_multipart_uploads").set(stats.multipart_uploads as f64);
             metrics::gauge!("jafari_outbox_backlog").set(stats.outbox_backlog as f64);
