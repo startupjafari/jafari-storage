@@ -163,6 +163,9 @@ macro_rules! write_tx {
     }};
 }
 
+mod placement;
+mod search;
+
 impl PgMetadataStore {
     pub async fn open(config: PgConfig) -> Result<Self> {
         let options = PgConnectOptions::from_str(&config.url)

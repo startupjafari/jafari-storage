@@ -136,6 +136,45 @@ impl Drop for TestDatabase {
     }
 }
 
+impl Raw {
+    /// Force a blob's state (below the trait).
+    async fn set_blob_state(&self, blob: &BlobId, state: &str) {
+        match self {
+            Raw::Sqlite { writer, .. } => {
+                sqlx::query("UPDATE blobs SET state = ? WHERE id = ?")
+                    .bind(state)
+                    .bind(blob.as_str())
+                    .execute(writer)
+                    .await
+                    .unwrap();
+            }
+            Raw::Postgres(db) => {
+                sqlx::query("UPDATE blobs SET state = $1 WHERE id = $2")
+                    .bind(state)
+                    .bind(blob.as_str())
+                    .execute(db.pool.as_ref().unwrap())
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+
+    /// Whether the full-text index folds Latin diacritics (always on
+    /// SQLite; on PostgreSQL when the unaccent extension is installed).
+    async fn folds_latin_diacritics(&self) -> bool {
+        match self {
+            Raw::Sqlite { .. } => true,
+            Raw::Postgres(db) => sqlx::query_scalar::<_, i32>(
+                "SELECT 1 FROM pg_extension WHERE extname = 'unaccent'",
+            )
+            .fetch_optional(db.pool.as_ref().unwrap())
+            .await
+            .unwrap()
+            .is_some(),
+        }
+    }
+}
+
 pub(crate) struct Fixture {
     pub(crate) store: Arc<dyn MetadataStore>,
     pub(crate) raw: Raw,
@@ -350,6 +389,9 @@ contract_tests!(
     reconciliation_fixes_counts_and_merges_duplicates,
     listing_uses_byte_order,
     concurrent_writers_keep_invariants,
+    placement_registry,
+    leases_have_one_holder_under_contention,
+    full_text_and_vectors,
 );
 
 async fn overwrite_in_unversioned_bucket_releases_old_blob(backend: Backend) {
@@ -1327,4 +1369,506 @@ async fn concurrent_writers_keep_invariants(backend: Backend) {
         .unwrap()
         .usage;
     assert_eq!(stats.object_versions, total.objects + total.delete_markers);
+}
+
+// ---- placement registry ------------------------------------------------------
+
+async fn active_blob(store: &dyn MetadataStore, size: u64) -> BlobId {
+    let id = BlobId::generate();
+    store
+        .insert_pending_blob(&NewBlob {
+            id: id.clone(),
+            tenant_id: TenantId::from_raw("ten_p"),
+            size,
+            blake3: format!("{size:064x}"),
+            format: storage_core::types::BlobFormat::Raw,
+            key: None,
+            stored_size: size,
+        })
+        .await
+        .unwrap();
+    assert!(store.activate_blob(&id).await.unwrap());
+    id
+}
+
+async fn placement_registry(backend: Backend) {
+    use std::time::Duration;
+
+    use storage_core::StorageError;
+    use storage_core::ports::{
+        BackendRecord, Location, LocationState, MigrationMode, MigrationProgress, MigrationRecord,
+        MigrationState, NodeInfo, NodeState,
+    };
+
+    let (store, raw) = open_store(&backend).await;
+    let store = store.as_ref();
+    let a = active_blob(store, 10).await;
+    let _b = active_blob(store, 20).await;
+    let here = Location::Node("n1".into());
+    let there = Location::Node("n2".into());
+    let archive = Location::Backend("bk1".into());
+
+    // Legacy blobs are adopted by the node that holds them.
+    assert_eq!(store.adopt_unlocated_blobs(&here).await.unwrap(), 2);
+    assert_eq!(store.adopt_unlocated_blobs(&here).await.unwrap(), 0);
+    store
+        .put_location(&a, &there, LocationState::Ok)
+        .await
+        .unwrap();
+    store
+        .put_location(&a, &archive, LocationState::Ok)
+        .await
+        .unwrap();
+    let located = store.located_blobs(None, 10).await.unwrap();
+    assert_eq!(located.len(), 2);
+    let la = located.iter().find(|l| l.blob.id == a).unwrap();
+    assert_eq!(la.locations.len(), 3);
+
+    // Verification order: oldest verification first; recent ones wait.
+    store
+        .mark_location_verified(
+            &a,
+            &here,
+            LocationState::Ok,
+            Utc::now() - chrono::Duration::days(10),
+        )
+        .await
+        .unwrap();
+    let due = store
+        .verify_candidates(&here, Utc::now() + chrono::Duration::seconds(1), 10)
+        .await
+        .unwrap();
+    assert_eq!(due.len(), 2);
+    let due = store
+        .verify_candidates(&here, Utc::now() - chrono::Duration::days(1), 10)
+        .await
+        .unwrap();
+    assert_eq!(due.iter().map(|l| &l.blob.id).collect::<Vec<_>>(), vec![&a]);
+
+    let usage = store.location_usage().await.unwrap();
+    assert_eq!(usage.len(), 3);
+    assert!(store.remove_location(&a, &there).await.unwrap());
+    assert_eq!(store.blob_locations(&a).await.unwrap().len(), 2);
+
+    // A copy of an unknown blob is refused.
+    let err = store
+        .put_location(&BlobId::generate(), &here, LocationState::Ok)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, StorageError::BlobUnavailable { .. }));
+
+    // Leases.
+    assert!(
+        store
+            .try_lease("gc", "n1", Duration::from_secs(30))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .try_lease("gc", "n2", Duration::from_secs(30))
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .try_lease("gc", "n1", Duration::from_secs(30))
+            .await
+            .unwrap()
+    );
+    assert!(store.try_lease("gc2", "n2", Duration::ZERO).await.unwrap());
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert!(
+        store
+            .try_lease("gc2", "n1", Duration::from_secs(1))
+            .await
+            .unwrap(),
+        "expired"
+    );
+
+    // Nodes keep their administrative state across heartbeats.
+    let mut node = NodeInfo {
+        id: "n1".into(),
+        url: "http://n1".into(),
+        zone: "z1".into(),
+        jurisdiction: "kz".into(),
+        weight: 100,
+        state: NodeState::Active,
+        capacity_total: Some(100),
+        capacity_available: Some(50),
+        version: "0.1.0".into(),
+        started_at: Utc::now(),
+        heartbeat_at: Utc::now(),
+    };
+    store.heartbeat_node(&node).await.unwrap();
+    assert!(
+        store
+            .set_node_state("n1", NodeState::Draining)
+            .await
+            .unwrap()
+    );
+    node.capacity_available = Some(40);
+    store.heartbeat_node(&node).await.unwrap();
+    let nodes = store.list_nodes().await.unwrap();
+    assert_eq!(nodes[0].state, NodeState::Draining);
+    assert_eq!(nodes[0].capacity_available, Some(40));
+
+    // Backends cannot be deleted while they hold copies.
+    let backend_record = BackendRecord {
+        id: "bk1".into(),
+        name: "archive".into(),
+        kind: "s3".into(),
+        endpoint: "https://s3".into(),
+        region: "us-east-1".into(),
+        bucket: "b".into(),
+        prefix: String::new(),
+        path_style: true,
+        access_key: "AK".into(),
+        sealed_secret: vec![1, 2],
+        jurisdiction: "eu".into(),
+        enabled: true,
+        created_at: Utc::now(),
+    };
+    store.insert_backend(&backend_record).await.unwrap();
+    assert!(store.insert_backend(&backend_record).await.is_err());
+    assert_eq!(
+        store.get_backend("archive").await.unwrap().unwrap().id,
+        "bk1"
+    );
+    assert!(!store.delete_backend("bk1").await.unwrap());
+    store.remove_location(&a, &archive).await.unwrap();
+
+    // Migrations: CAS state changes and progress.
+    let m = MigrationRecord {
+        id: "mig1".into(),
+        tenant_id: TenantId::from_raw("ten_p"),
+        bucket_id: BucketId::from_raw("bkt_x"),
+        bucket: "x".into(),
+        prefix: String::new(),
+        backend_id: "bk1".into(),
+        mode: MigrationMode::Move,
+        state: MigrationState::Running,
+        cursor: 0,
+        objects: 0,
+        blobs: 0,
+        bytes: 0,
+        skipped: 0,
+        error: None,
+        created_by: None,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+    store.insert_migration(&m).await.unwrap();
+    let p = MigrationProgress {
+        cursor: 7,
+        objects: 2,
+        blobs: 3,
+        bytes: 30,
+        skipped: 1,
+    };
+    assert!(
+        store
+            .advance_migration("mig1", MigrationState::Running, &p)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .advance_migration("mig1", MigrationState::Paused, &p)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .set_migration_state(
+                "mig1",
+                &[MigrationState::Running],
+                MigrationState::Paused,
+                None
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store.delete_backend("bk1").await.unwrap(),
+        "a paused migration uses it"
+    );
+    let got = store.get_migration("mig1").await.unwrap().unwrap();
+    assert_eq!(
+        (got.cursor, got.blobs, got.state),
+        (7, 3, MigrationState::Paused)
+    );
+    store
+        .set_migration_state(
+            "mig1",
+            &[MigrationState::Paused],
+            MigrationState::Cancelled,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(store.delete_backend("bk1").await.unwrap());
+
+    // Copies go with their blob.
+    store.delete_pending_blob(&a).await.unwrap(); // active: no-op
+    raw.set_blob_state(&a, "deleting").await;
+    store.purge_blobs(std::slice::from_ref(&a)).await.unwrap();
+    assert!(store.blob_locations(&a).await.unwrap().is_empty());
+}
+
+/// Nodes racing for one lease: exactly one holds it.
+async fn leases_have_one_holder_under_contention(backend: Backend) {
+    let (store, _raw) = open_store(&backend).await;
+    for round in 0..5 {
+        let name = format!("lease-{round}");
+        let mut tasks = Vec::new();
+        for node in 0..16 {
+            let store = store.clone();
+            let name = name.clone();
+            tasks.push(tokio::spawn(async move {
+                store
+                    .try_lease(
+                        &name,
+                        &format!("n{node}"),
+                        std::time::Duration::from_secs(60),
+                    )
+                    .await
+            }));
+        }
+        let mut holders = 0;
+        for task in tasks {
+            match task.await.unwrap() {
+                Ok(true) => holders += 1,
+                Ok(false) => {}
+                Err(storage_core::StorageError::Metadata(m)) => {
+                    assert!(m.contains("conflicting"), "{m}");
+                }
+                Err(other) => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(holders, 1, "round {round}");
+    }
+}
+
+// ---- search index ------------------------------------------------------------
+
+fn search_doc(
+    bucket: &str,
+    key: &str,
+    seq: i64,
+    body: &str,
+) -> storage_core::ports::SearchDocument {
+    storage_core::ports::SearchDocument {
+        tenant_id: TenantId::from_raw("ten_s"),
+        bucket_id: BucketId::from_raw(bucket),
+        key: key.into(),
+        version_id: format!("v{seq}"),
+        version_seq: seq,
+        content_type: Some("text/plain".into()),
+        intent: None,
+        size: body.len() as u64,
+        last_modified: Utc::now(),
+        title: storage_core::search::key_words(key),
+        body: body.into(),
+    }
+}
+
+fn filter(buckets: &[&str]) -> storage_core::ports::SearchFilter {
+    storage_core::ports::SearchFilter {
+        tenant_id: TenantId::from_raw("ten_s"),
+        buckets: buckets.iter().map(|b| BucketId::from_raw(*b)).collect(),
+        prefix: None,
+        content_type: None,
+        intent: None,
+    }
+}
+
+fn words(q: &str) -> Vec<String> {
+    storage_core::search::terms(q, 16)
+}
+
+async fn full_text_and_vectors(backend: Backend) {
+    let (store, raw) = open_store(&backend).await;
+    store
+        .upsert_search_document(
+            &search_doc("b1", "reports/q3-budget.txt", 1, "Marketing budget for Q3"),
+            Some(("m", &[1.0, 0.0])),
+        )
+        .await
+        .unwrap();
+    store
+        .upsert_search_document(
+            &search_doc("b1", "notes/отчёт.md", 2, "Квартальный отчёт о продажах"),
+            Some(("m", &[0.0, 1.0])),
+        )
+        .await
+        .unwrap();
+    store
+        .upsert_search_document(
+            &search_doc("b2", "other/budget.txt", 3, "budget elsewhere"),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let hits = store
+        .search_text(&filter(&["b1"]), &words("budg"), 10)
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 1, "prefix match, bucket filter");
+    assert_eq!(hits[0].key, "reports/q3-budget.txt");
+    assert!(hits[0].snippet.as_deref().unwrap().contains("[budget]"));
+    let hits = store
+        .search_text(&filter(&["b1", "b2"]), &words("budget"), 10)
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 2);
+    let hits = store
+        .search_text(&filter(&["b1"]), &words("отчет"), 10)
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 1, "ё folded, cyrillic tokenised");
+    assert!(
+        store
+            .search_text(&filter(&["b1"]), &words("budget продаж"), 10)
+            .await
+            .unwrap()
+            .is_empty(),
+        "AND"
+    );
+    let mut f = filter(&["b1", "b2"]);
+    f.prefix = Some("other/".into());
+    assert_eq!(
+        store
+            .search_text(&f, &words("budget"), 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    // Query syntax in raw terms is inert.
+    let raw_terms = vec!["budget".to_owned(), "(x".to_owned(), "!y:*".to_owned()];
+    assert!(
+        store
+            .search_text(&filter(&["b1", "b2"]), &raw_terms, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Title (key words) outweighs body.
+    store
+        .upsert_search_document(&search_doc("b3", "forecast/plan.txt", 10, "notes"), None)
+        .await
+        .unwrap();
+    store
+        .upsert_search_document(
+            &search_doc("b3", "misc/notes.txt", 11, "the forecast"),
+            None,
+        )
+        .await
+        .unwrap();
+    let hits = store
+        .search_text(&filter(&["b3"]), &words("forecast"), 10)
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].key, "forecast/plan.txt", "{hits:?}");
+    assert!(hits[0].score >= hits[1].score);
+
+    // Latin diacritics fold (SQLite: unicode61 remove_diacritics; PostgreSQL:
+    // unaccent, when the extension could be installed).
+    let folds = raw.folds_latin_diacritics().await;
+    if folds {
+        store
+            .upsert_search_document(
+                &search_doc("b3", "menu/drinks.txt", 12, "Café crème brûlée"),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .search_text(&filter(&["b3"]), &words("creme brulee"), 10)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            store
+                .search_text(&filter(&["b3"]), &words("café"), 10)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    // Older versions never replace newer ones; updates re-index.
+    store
+        .upsert_search_document(
+            &search_doc("b1", "reports/q3-budget.txt", 0, "stale words"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        store
+            .search_text(&filter(&["b1"]), &words("stale"), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    store
+        .upsert_search_document(
+            &search_doc("b1", "reports/q3-budget.txt", 5, "revised forecast"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .search_text(&filter(&["b1"]), &words("forecast"), 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        store
+            .search_text(&filter(&["b1"]), &words("marketing"), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .search_document_state(&BucketId::from_raw("b1"), "reports/q3-budget.txt")
+            .await
+            .unwrap(),
+        Some((5, None))
+    );
+
+    let vectors = store
+        .vector_candidates(&filter(&["b1", "b2"]), "m", 10)
+        .await
+        .unwrap();
+    assert_eq!(vectors.len(), 1);
+    assert_eq!(vectors[0].vector, vec![0.0, 1.0]);
+
+    store
+        .delete_search_document(&BucketId::from_raw("b1"), "notes/отчёт.md")
+        .await
+        .unwrap();
+    assert!(
+        store
+            .search_text(&filter(&["b1"]), &words("отчет"), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let stats = store.search_index_stats(None).await.unwrap();
+    assert_eq!(stats.embedded, 0);
+    assert_eq!(stats.documents, 4 + u64::from(folds));
 }
