@@ -419,3 +419,154 @@ async fn outbox_records_events_transactionally() {
         .unwrap();
     assert!(f.store.fetch_outbox(10).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn audit_log_records_aggregates_filters_and_prunes() {
+    use std::sync::Arc;
+
+    use serde_json::json;
+    use storage_core::audit::{
+        Actor, AuditEvent, AuditLog, AuditOutcome, AuditQuery, FailureKey, actions,
+    };
+
+    let f = fixture().await;
+    let store: Arc<dyn MetadataStore> = Arc::new(f.store);
+    let log = AuditLog::new(store.clone());
+
+    log.record(
+        AuditEvent::success(
+            Actor::cli(Some("ops".into())),
+            actions::ACCESS_KEY_CREATE,
+            "JSKEY1",
+        )
+        .tenant(&f.tenant)
+        .detail(json!({ "role": "owner" })),
+    )
+    .await;
+    log.record(
+        AuditEvent::success(
+            Actor::access_key("JSKEY1", Some("10.0.0.7".into())),
+            actions::BUCKET_CORS_PUT,
+            "bucket",
+        )
+        .request_id("REQ1"),
+    )
+    .await;
+
+    // 50 failures from one source collapse into one entry; another reason
+    // gets its own.
+    let attacker = Actor {
+        kind: storage_core::audit::ActorKind::Anonymous,
+        id: Some("JSGUESS".into()),
+        source_ip: Some("203.0.113.9".into()),
+    };
+    for _ in 0..50 {
+        log.record_failure(
+            FailureKey {
+                action: actions::S3_AUTH,
+                outcome: AuditOutcome::Failure,
+                actor: attacker.clone(),
+                reason: "InvalidAccessKeyId".into(),
+            },
+            None,
+            Some("/bucket/k".into()),
+        );
+    }
+    log.record_failure(
+        FailureKey {
+            action: actions::S3_AUTH,
+            outcome: AuditOutcome::Failure,
+            actor: attacker.clone(),
+            reason: "SignatureDoesNotMatch".into(),
+        },
+        None,
+        None,
+    );
+    assert_eq!(log.flush().await.unwrap(), 2);
+    assert_eq!(log.flush().await.unwrap(), 0);
+
+    let all = log
+        .query(&AuditQuery {
+            limit: 100,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(all.len(), 4);
+    assert!(all.windows(2).all(|w| w[0].id > w[1].id), "newest first");
+
+    let failures = log
+        .query(&AuditQuery {
+            outcome: Some(AuditOutcome::Failure),
+            limit: 100,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let counted = failures
+        .iter()
+        .find(|r| r.event.detail.as_ref().unwrap()["reason"] == "InvalidAccessKeyId")
+        .unwrap();
+    assert_eq!(counted.event.detail.as_ref().unwrap()["count"], 50);
+    assert_eq!(
+        counted.event.actor.source_ip.as_deref(),
+        Some("203.0.113.9")
+    );
+    assert_eq!(counted.event.resource.as_deref(), Some("/bucket/k"));
+
+    let by_area = |action: &str| AuditQuery {
+        action: Some(action.into()),
+        limit: 100,
+        ..Default::default()
+    };
+    assert_eq!(log.query(&by_area("access-key.")).await.unwrap().len(), 1);
+    assert_eq!(log.query(&by_area("bucket.*")).await.unwrap().len(), 1);
+    assert_eq!(log.query(&by_area("bucket")).await.unwrap().len(), 0);
+    // LIKE wildcards in the filter are literal.
+    assert_eq!(log.query(&by_area("%.")).await.unwrap().len(), 0);
+    let cors = log.query(&by_area(actions::BUCKET_CORS_PUT)).await.unwrap();
+    assert_eq!(cors[0].event.request_id.as_deref(), Some("REQ1"));
+    assert_eq!(
+        log.query(&AuditQuery {
+            actor_id: Some("JSKEY1".into()),
+            limit: 100,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .len(),
+        1
+    );
+
+    // Pagination.
+    let page = log
+        .query(&AuditQuery {
+            limit: 2,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let rest = log
+        .query(&AuditQuery {
+            before_id: Some(page[1].id),
+            limit: 100,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.len() + rest.len(), 4);
+
+    assert_eq!(
+        log.prune(Utc::now() + Duration::seconds(1)).await.unwrap(),
+        4
+    );
+    assert!(
+        log.query(&AuditQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .is_empty()
+    );
+}

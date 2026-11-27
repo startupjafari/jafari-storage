@@ -210,6 +210,31 @@ pub fn spawn(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cancellatio
         },
     ));
 
+    // Failures are counted in memory and written in batches; old entries
+    // are pruned once an hour.
+    let rt = runtime.clone();
+    let retention_days = maintenance.audit_retention_days;
+    let mut last_prune: Option<std::time::Instant> = None;
+    tracker.spawn(every(
+        Duration::from_secs(10),
+        shutdown.clone(),
+        "audit",
+        async move || {
+            rt.audit.flush().await?;
+            if retention_days > 0
+                && last_prune.is_none_or(|t| t.elapsed() > Duration::from_secs(3600))
+            {
+                last_prune = Some(std::time::Instant::now());
+                let cutoff = Utc::now() - chrono::Duration::days(retention_days as i64);
+                let removed = rt.audit.prune(cutoff).await?;
+                if removed > 0 {
+                    tracing::info!(removed, "pruned old audit entries");
+                }
+            }
+            Ok(())
+        },
+    ));
+
     // Store statistics use aggregate queries (O(n) in SQLite), so they are
     // sampled sparingly; incremental counters are on the roadmap.
     let rt = runtime;

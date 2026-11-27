@@ -42,6 +42,7 @@ pub struct Config {
     pub metadata: MetadataConfig,
     pub security: SecurityConfig,
     pub governor: GovernorConfig,
+    pub limits: LimitsConfig,
     pub maintenance: MaintenanceConfig,
     pub logging: LoggingConfig,
     pub bootstrap: BootstrapConfig,
@@ -57,6 +58,10 @@ pub struct ServerConfig {
     pub max_connections: usize,
     pub header_read_timeout_secs: u64,
     pub shutdown_grace_secs: u64,
+    /// Take the client address from the last `X-Forwarded-For` entry. Enable
+    /// only behind a reverse proxy that sets it; otherwise clients could
+    /// spoof their address.
+    pub trust_forwarded_for: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,6 +125,19 @@ pub struct TransferGovernorConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct LimitsConfig {
+    /// Sustained requests per second per access key; 0 disables the limit.
+    pub per_key_requests_per_second: u32,
+    /// Bucket size of the per-key limit; 0 means twice the rate.
+    pub per_key_burst: u32,
+    /// Failed authentications from one address that trigger a block; 0 disables.
+    pub auth_failure_threshold: u32,
+    pub auth_failure_window_secs: u64,
+    pub auth_failure_block_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct MaintenanceConfig {
     pub gc_interval_secs: u64,
     /// Unreferenced blobs are kept at least this long before deletion.
@@ -128,6 +146,8 @@ pub struct MaintenanceConfig {
     pub multipart_expiry_hours: u64,
     pub outbox_poll_interval_ms: u64,
     pub outbox_retention_hours: u64,
+    /// Audit entries older than this are deleted; 0 keeps them forever.
+    pub audit_retention_days: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -156,6 +176,7 @@ impl Default for Config {
                 max_connections: 4096,
                 header_read_timeout_secs: 30,
                 shutdown_grace_secs: 30,
+                trust_forwarded_for: false,
             },
             admin: AdminConfig {
                 enabled: true,
@@ -191,6 +212,13 @@ impl Default for Config {
                     admission_timeout_ms: 500,
                 },
             },
+            limits: LimitsConfig {
+                per_key_requests_per_second: 0,
+                per_key_burst: 0,
+                auth_failure_threshold: 20,
+                auth_failure_window_secs: 60,
+                auth_failure_block_secs: 300,
+            },
             maintenance: MaintenanceConfig {
                 gc_interval_secs: 60,
                 gc_grace_period_secs: 3600,
@@ -198,6 +226,7 @@ impl Default for Config {
                 multipart_expiry_hours: 168,
                 outbox_poll_interval_ms: 1000,
                 outbox_retention_hours: 24,
+                audit_retention_days: 90,
             },
             logging: LoggingConfig {
                 level: "info".into(),
@@ -241,6 +270,11 @@ impl Default for GovernorConfig {
 impl Default for TransferGovernorConfig {
     fn default() -> Self {
         Config::default().governor.transfer
+    }
+}
+impl Default for LimitsConfig {
+    fn default() -> Self {
+        Config::default().limits
     }
 }
 impl Default for MaintenanceConfig {
@@ -308,6 +342,12 @@ impl Config {
         }
         if self.bootstrap.root_access_key.is_some() != self.bootstrap.root_secret_key.is_some() {
             bail!("bootstrap.root_access_key and bootstrap.root_secret_key must be set together");
+        }
+        if self.limits.auth_failure_threshold > 0
+            && (self.limits.auth_failure_window_secs == 0
+                || self.limits.auth_failure_block_secs == 0)
+        {
+            bail!("limits.auth_failure_window_secs and limits.auth_failure_block_secs must be > 0");
         }
         if let Some(token) = &self.admin.token
             && token.expose().len() < 16

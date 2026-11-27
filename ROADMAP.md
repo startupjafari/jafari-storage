@@ -13,7 +13,7 @@ Section numbers (§) refer to the product specification. Status:
 | Metadata: SQLite WAL, controlled write queue, migrations, backup (§5.2, §25) | ✅ | PostgreSQL ⬜ |
 | S3 API core set (§11) | 🟡 | See [compatibility table](docs/api/s3-compatibility.md). Missing: bucket policies, lifecycle config, UploadPartCopy, virtual-hosted style |
 | SigV4 incl. presigned and streaming (§11, §28) | ✅ | |
-| Secrets sealed at rest, roles, bucket scopes, separate admin plane (§28) | ✅ | OIDC, RBAC tables, audit log ⬜ |
+| Secrets sealed at rest, roles, bucket scopes, separate admin plane (§28) | ✅ | Audit log ✅; OIDC, RBAC tables ⬜ |
 | Resource governor — transfer admission & load shedding (§17) | 🟡 | Adaptive modes ⬜ |
 | Transactional outbox + dispatcher (§12.5) | ✅ | |
 | Garbage collection with grace period, multipart expiry (§16.5, §29) | ✅ | Mark-and-sweep reconciliation ⬜ |
@@ -25,14 +25,14 @@ Section numbers (§) refer to the product specification. Status:
 ## Stage 2 — Production hardening for StudentHub
 
 - Native TLS 1.3 via rustls (today: terminate TLS at Caddy or Nginx).
-- Audit log (`audit_events`) for key, policy and admin actions, and authentication failures (§28).
+- ✅ Audit log (`audit_events`) for key and bucket administration, and aggregated authentication failures and denials (§28).
 - ✅ CORS configuration (`?cors`), preflight and response headers; presigned POST (HTML form uploads with POST policies).
 - Bucket policies with explicit deny.
 - Lifecycle rules (expiration, noncurrent version cleanup) with dry run and Legal Hold precedence (§29).
 - Periodic integrity scrubber throttled by the governor; `quarantine/` handling; object health states (§21).
 - Group commit in the SQLite writer (batching `pending` journal inserts).
 - Incremental store counters (objects, bytes per bucket/tenant) instead of periodic aggregate queries; per-tenant quotas.
-- Rate limiting per access key; failed-auth throttling.
+- ✅ Rate limiting per access key; failed-auth throttling per client address.
 - `cargo-fuzz` targets: SigV4 parser, `aws-chunked` decoder, XML bodies, range and header parsing.
 - Criterion and k6 benchmarks (upload, download, multipart, mixed workload).
 - S3 compatibility runs with the Ceph `s3-tests` suite, plus AWS CLI, rclone and MinIO client smoke tests.

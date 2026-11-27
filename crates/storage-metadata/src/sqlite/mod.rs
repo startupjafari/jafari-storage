@@ -11,6 +11,7 @@ use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
 };
 use sqlx::{AssertSqlSafe, Row, Sqlite, Transaction};
+use storage_core::audit::{Actor, ActorKind, AuditEvent, AuditOutcome, AuditQuery, AuditRecord};
 use storage_core::errors::{Result, StorageError};
 use storage_core::events::{OutboxEvent, StorageEvent};
 use storage_core::ports::{
@@ -1480,6 +1481,106 @@ impl MetadataStore for SqliteMetadataStore {
         .map_err(db)
     }
 
+    // ---- audit ------------------------------------------------------------
+
+    async fn insert_audit_events(&self, events: &[AuditEvent]) -> Result<()> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.begin().await?;
+        for event in events {
+            sqlx::query(
+                "INSERT INTO audit_events (occurred_at, actor_kind, actor_id, source_ip, tenant_id,
+                                           action, resource, outcome, detail, request_id)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(event.occurred_at.timestamp_millis())
+            .bind(event.actor.kind.as_str())
+            .bind(event.actor.id.as_deref())
+            .bind(event.actor.source_ip.as_deref())
+            .bind(event.tenant_id.as_ref().map(|t| t.as_str()))
+            .bind(&event.action)
+            .bind(event.resource.as_deref())
+            .bind(event.outcome.as_str())
+            .bind(event.detail.as_ref().map(|d| d.to_string()))
+            .bind(event.request_id.as_deref())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
+        tx.commit().await.map_err(db)
+    }
+
+    async fn list_audit_events(&self, query: &AuditQuery) -> Result<Vec<AuditRecord>> {
+        let mut sql = String::from(
+            "SELECT id, occurred_at, actor_kind, actor_id, source_ip, tenant_id, action, resource,
+                    outcome, detail, request_id
+             FROM audit_events WHERE 1 = 1",
+        );
+        if query.before_id.is_some() {
+            sql.push_str(" AND id < ?");
+        }
+        if query.since.is_some() {
+            sql.push_str(" AND occurred_at >= ?");
+        }
+        // `access-key.` / `access-key.*` select a whole area; anything else
+        // must match exactly. The prefix is matched with substr, not LIKE, so
+        // `%` and `_` in user input have no special meaning.
+        let action_prefix = query.action.as_deref().and_then(|a| {
+            a.strip_suffix('*')
+                .or_else(|| a.ends_with('.').then_some(a))
+        });
+        match (&query.action, action_prefix) {
+            (Some(_), Some(_)) => sql.push_str(" AND substr(action, 1, length(?)) = ?"),
+            (Some(_), None) => sql.push_str(" AND action = ?"),
+            _ => {}
+        }
+        if query.actor_id.is_some() {
+            sql.push_str(" AND actor_id = ?");
+        }
+        if query.outcome.is_some() {
+            sql.push_str(" AND outcome = ?");
+        }
+        sql.push_str(" ORDER BY id DESC LIMIT ?");
+
+        let mut q = sqlx::query(AssertSqlSafe(sql));
+        if let Some(before) = query.before_id {
+            q = q.bind(before);
+        }
+        if let Some(since) = query.since {
+            q = q.bind(since.timestamp_millis());
+        }
+        match (&query.action, action_prefix) {
+            (Some(_), Some(prefix)) => q = q.bind(prefix.to_owned()).bind(prefix.to_owned()),
+            (Some(action), None) => q = q.bind(action.clone()),
+            _ => {}
+        }
+        if let Some(actor) = &query.actor_id {
+            q = q.bind(actor.clone());
+        }
+        if let Some(outcome) = query.outcome {
+            q = q.bind(outcome.as_str());
+        }
+        q = q.bind(i64::from(query.limit.clamp(1, 1000)));
+        q.fetch_all(&self.reader)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(audit_from_row)
+            .collect()
+    }
+
+    async fn prune_audit_events(&self, before: DateTime<Utc>) -> Result<u64> {
+        Ok(
+            sqlx::query("DELETE FROM audit_events WHERE occurred_at < ?")
+                .bind(before.timestamp_millis())
+                .execute(&self.writer)
+                .await
+                .map_err(db)?
+                .rows_affected(),
+        )
+    }
+
     // ---- outbox -----------------------------------------------------------
 
     async fn fetch_outbox(&self, limit: u32) -> Result<Vec<OutboxEvent>> {
@@ -1536,6 +1637,37 @@ impl MetadataStore for SqliteMetadataStore {
         .map_err(db)?
         .rows_affected())
     }
+}
+
+fn audit_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<AuditRecord> {
+    let get = |name: &str| -> Result<Option<String>> { row.try_get(name).map_err(db) };
+    let kind: String = row.try_get("actor_kind").map_err(db)?;
+    let outcome: String = row.try_get("outcome").map_err(db)?;
+    let occurred_at: i64 = row.try_get("occurred_at").map_err(db)?;
+    let detail = get("detail")?
+        .map(|d| serde_json::from_str(&d))
+        .transpose()
+        .map_err(|e| StorageError::Metadata(format!("corrupt audit detail: {e}")))?;
+    Ok(AuditRecord {
+        id: row.try_get("id").map_err(db)?,
+        event: AuditEvent {
+            occurred_at: DateTime::from_timestamp_millis(occurred_at)
+                .ok_or_else(|| StorageError::Metadata("corrupt audit timestamp".into()))?,
+            actor: Actor {
+                kind: ActorKind::parse(&kind)
+                    .ok_or_else(|| StorageError::Metadata(format!("unknown actor kind {kind}")))?,
+                id: get("actor_id")?,
+                source_ip: get("source_ip")?,
+            },
+            tenant_id: get("tenant_id")?.map(TenantId::from_raw),
+            action: row.try_get("action").map_err(db)?,
+            resource: get("resource")?,
+            outcome: AuditOutcome::parse(&outcome)
+                .ok_or_else(|| StorageError::Metadata(format!("unknown outcome {outcome}")))?,
+            detail,
+            request_id: get("request_id")?,
+        },
+    })
 }
 
 /// Events that failed this many times stay in the table as dead letters

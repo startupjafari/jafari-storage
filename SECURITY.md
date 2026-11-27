@@ -37,13 +37,21 @@ impact you observed. We aim to acknowledge reports within 3 working days.
 * Unsupported security headers (SSE-*, object lock) are rejected rather than
   silently ignored.
 * Logs never contain secrets, tokens or query strings (presigned signatures).
+* Audit log of administrative actions (access keys, buckets, bucket
+  configuration) and of authentication failures and denials, with actor,
+  source address and outcome (`GET /admin/v1/audit`, `jafari-storage audit`).
+* Optional per-access-key rate limit, and a temporary block of addresses
+  that repeatedly fail authentication (20 failures per minute → 5 minutes by
+  default).
+* Bucket CORS and SigV4 POST policies for browser uploads; CORS never grants
+  access by itself.
 
 **Not yet implemented — plan deployments accordingly**
 
 * **No native TLS yet.** Put the data port behind a TLS-terminating proxy
   (Caddy or Nginx) and keep the admin port private.
 * No encryption at rest for object data (planned with envelope encryption and KMS).
-* No audit log, bucket policies, OIDC or per-key rate limiting yet.
+* No bucket policies or OIDC yet. Rate limits are per node (in memory).
 * No per-tenant quotas yet.
 
 ## Operational guidance
@@ -56,3 +64,9 @@ impact you observed. We aim to acknowledge reports within 3 working days.
 * Prefer `read-only` or bucket-scoped keys for applications; reserve
   `owner` keys for administration.
 * Run as an unprivileged user (see `deployments/systemd` and the Dockerfile).
+* Behind a reverse proxy, set `server.trust_forwarded_for = true` (and make
+  the proxy append the client address to `X-Forwarded-For`), or every client
+  shares the proxy's address in the audit log, and the failed-authentication
+  block cannot tell clients apart. Never enable it without such a proxy.
+* Review `jafari-storage audit --outcome failure` regularly, and alert on
+  `jafari_auth_failures_total`.

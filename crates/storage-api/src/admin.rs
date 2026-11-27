@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, Request, State};
+use axum::extract::{FromRequestParts, Path, Query, Request, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -18,8 +19,13 @@ use sha2::{Digest, Sha256};
 use storage_auth::CredentialStore;
 use storage_auth::credentials::NewKeyRequest;
 use storage_core::StorageCore;
+use storage_core::audit::{
+    Actor, ActorKind, AuditEvent, AuditLog, AuditOutcome, AuditQuery, AuditRecord, FailureKey,
+    actions,
+};
 use storage_core::governor::{TransferClass, TransferGovernor};
 use storage_core::types::{KeyStatus, Role, TenantId, UserId};
+use storage_s3::{ClientAddr, RequestLimits};
 use subtle::ConstantTimeEq;
 
 use crate::data::NodeInfo;
@@ -28,6 +34,10 @@ pub struct AdminState {
     pub core: Arc<StorageCore>,
     pub credentials: Arc<CredentialStore>,
     pub governor: Arc<TransferGovernor>,
+    pub audit: Arc<AuditLog>,
+    /// Shared with the data plane: failed admin logins count towards the
+    /// same per-address block.
+    pub limits: Arc<RequestLimits>,
     pub node: Arc<NodeInfo>,
     /// SHA-256 of the admin token; `None` disables `/admin/v1`.
     pub token_hash: Option<[u8; 32]>,
@@ -48,6 +58,7 @@ pub fn admin_router(state: Shared) -> Router {
     let api = Router::new()
         .route("/admin/v1/info", get(info))
         .route("/admin/v1/buckets", get(buckets))
+        .route("/admin/v1/audit", get(audit_events))
         .route("/admin/v1/access-keys", get(list_keys).post(create_key))
         .route(
             "/admin/v1/access-keys/{id}",
@@ -70,7 +81,39 @@ fn error(status: StatusCode, code: &str, message: impl Into<String>) -> Response
         .into_response()
 }
 
+/// The admin caller's address (the admin listener is private, so the TCP
+/// peer is used as is). Never fails.
+struct Caller(Option<std::net::IpAddr>);
+
+impl<S: Send + Sync> FromRequestParts<S> for Caller {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self(parts.extensions.get::<ClientAddr>().map(|a| a.0.ip())))
+    }
+}
+
+impl Caller {
+    fn actor(&self) -> Actor {
+        Actor::admin_token(self.0.map(|ip| ip.to_string()))
+    }
+}
+
 async fn require_token(State(state): State<Shared>, request: Request, next: Next) -> Response {
+    let ip = request.extensions().get::<ClientAddr>().map(|a| a.0.ip());
+    if let Some(wait) = ip.and_then(|ip| state.limits.auth_failures.blocked(ip)) {
+        let mut response = error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "TooManyFailedAttempts",
+            "too many failed authentication attempts from your address; try again later",
+        );
+        if let Ok(value) = wait.as_secs().max(1).to_string().parse() {
+            response
+                .headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, value);
+        }
+        return response;
+    }
     let Some(expected) = state.token_hash else {
         return error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -82,6 +125,27 @@ async fn require_token(State(state): State<Shared>, request: Request, next: Next
     let authorized = provided.is_some_and(|hash| bool::from(hash.ct_eq(&expected)));
     if !authorized {
         tracing::warn!(path = %request.uri().path(), "admin API authentication failed");
+        if let Some(ip) = ip {
+            state.limits.auth_failures.record_failure(ip);
+        }
+        state.audit.record_failure(
+            FailureKey {
+                action: actions::ADMIN_AUTH,
+                outcome: AuditOutcome::Failure,
+                actor: Actor {
+                    kind: ActorKind::Anonymous,
+                    id: None,
+                    source_ip: ip.map(|ip| ip.to_string()),
+                },
+                reason: if bearer(request.headers()).is_some() {
+                    "InvalidToken".into()
+                } else {
+                    "MissingToken".into()
+                },
+            },
+            None,
+            Some(request.uri().path().to_owned()),
+        );
         return error(
             StatusCode::UNAUTHORIZED,
             "Unauthorized",
@@ -238,7 +302,11 @@ struct CreateKeyBody {
     bucket_scope: Option<Vec<String>>,
 }
 
-async fn create_key(State(state): State<Shared>, Json(body): Json<CreateKeyBody>) -> Response {
+async fn create_key(
+    State(state): State<Shared>,
+    caller: Caller,
+    Json(body): Json<CreateKeyBody>,
+) -> Response {
     let role = match body.role.as_deref().map(Role::parse) {
         None => Role::ReadWrite,
         Some(Some(role)) => role,
@@ -262,16 +330,34 @@ async fn create_key(State(state): State<Shared>, Json(body): Json<CreateKeyBody>
         })
         .await;
     match issued {
-        Ok(issued) => (
-            StatusCode::CREATED,
-            Json(json!({
-                "accessKeyId": issued.key.access_key_id,
-                "secretAccessKey": issued.secret,
-                "role": issued.key.role.as_str(),
-                "note": "the secret is shown only once; store it securely",
-            })),
-        )
-            .into_response(),
+        Ok(issued) => {
+            state
+                .audit
+                .record(
+                    AuditEvent::success(
+                        caller.actor(),
+                        actions::ACCESS_KEY_CREATE,
+                        &issued.key.access_key_id,
+                    )
+                    .tenant(&issued.key.tenant_id)
+                    .detail(json!({
+                        "role": issued.key.role.as_str(),
+                        "bucketScope": issued.key.bucket_scope,
+                        "description": issued.key.description,
+                    })),
+                )
+                .await;
+            (
+                StatusCode::CREATED,
+                Json(json!({
+                    "accessKeyId": issued.key.access_key_id,
+                    "secretAccessKey": issued.secret,
+                    "role": issued.key.role.as_str(),
+                    "note": "the secret is shown only once; store it securely",
+                })),
+            )
+                .into_response()
+        }
         Err(e) => error(StatusCode::BAD_REQUEST, "InvalidArgument", e.to_string()),
     }
 }
@@ -284,6 +370,7 @@ struct UpdateKeyBody {
 
 async fn update_key(
     State(state): State<Shared>,
+    caller: Caller,
     Path(id): Path<String>,
     Json(body): Json<UpdateKeyBody>,
 ) -> Response {
@@ -295,7 +382,17 @@ async fn update_key(
         );
     };
     match state.credentials.set_status(&id, status).await {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(true) => {
+            let action = match status {
+                KeyStatus::Active => actions::ACCESS_KEY_ENABLE,
+                KeyStatus::Disabled => actions::ACCESS_KEY_DISABLE,
+            };
+            state
+                .audit
+                .record(AuditEvent::success(caller.actor(), action, &id))
+                .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Ok(false) => error(StatusCode::NOT_FOUND, "NoSuchKey", "access key not found"),
         Err(e) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -305,10 +402,116 @@ async fn update_key(
     }
 }
 
-async fn delete_key(State(state): State<Shared>, Path(id): Path<String>) -> Response {
+async fn delete_key(
+    State(state): State<Shared>,
+    caller: Caller,
+    Path(id): Path<String>,
+) -> Response {
     match state.credentials.revoke(&id).await {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(true) => {
+            state
+                .audit
+                .record(AuditEvent::success(
+                    caller.actor(),
+                    actions::ACCESS_KEY_DELETE,
+                    &id,
+                ))
+                .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Ok(false) => error(StatusCode::NOT_FOUND, "NoSuchKey", "access key not found"),
+        Err(e) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "InternalError",
+            e.to_string(),
+        ),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AuditParams {
+    /// RFC 3339 timestamp.
+    since: Option<String>,
+    /// Exact action or an area prefix (`access-key.` / `access-key.*`).
+    action: Option<String>,
+    actor_id: Option<String>,
+    outcome: Option<String>,
+    limit: Option<u32>,
+    /// Pagination cursor: `nextBefore` of the previous page.
+    before: Option<i64>,
+}
+
+pub fn audit_record_json(record: &AuditRecord) -> serde_json::Value {
+    let event = &record.event;
+    json!({
+        "id": record.id,
+        "occurredAt": event.occurred_at.to_rfc3339(),
+        "actor": {
+            "kind": event.actor.kind.as_str(),
+            "id": event.actor.id,
+            "sourceIp": event.actor.source_ip,
+        },
+        "tenantId": event.tenant_id.as_ref().map(|t| t.as_str()),
+        "action": event.action,
+        "resource": event.resource,
+        "outcome": event.outcome.as_str(),
+        "detail": event.detail,
+        "requestId": event.request_id,
+    })
+}
+
+async fn audit_events(State(state): State<Shared>, Query(params): Query<AuditParams>) -> Response {
+    let since = match params
+        .since
+        .as_deref()
+        .map(chrono::DateTime::parse_from_rfc3339)
+    {
+        None => None,
+        Some(Ok(t)) => Some(t.with_timezone(&chrono::Utc)),
+        Some(Err(_)) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "InvalidArgument",
+                "since must be an RFC 3339 timestamp",
+            );
+        }
+    };
+    let outcome = match params.outcome.as_deref().map(AuditOutcome::parse) {
+        None => None,
+        Some(Some(o)) => Some(o),
+        Some(None) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "InvalidArgument",
+                "outcome must be success, failure or denied",
+            );
+        }
+    };
+    let limit = params.limit.unwrap_or(100).clamp(1, 1000);
+    // Include failures still being counted in memory.
+    if let Err(e) = state.audit.flush().await {
+        tracing::warn!(error = %e, "could not flush pending audit failures");
+    }
+    let query = AuditQuery {
+        before_id: params.before,
+        since,
+        action: params.action,
+        actor_id: params.actor_id,
+        outcome,
+        limit,
+    };
+    match state.audit.query(&query).await {
+        Ok(records) => {
+            let next = (records.len() == limit as usize)
+                .then(|| records.last().map(|r| r.id))
+                .flatten();
+            Json(json!({
+                "events": records.iter().map(audit_record_json).collect::<Vec<_>>(),
+                "nextBefore": next,
+            }))
+            .into_response()
+        }
         Err(e) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "InternalError",

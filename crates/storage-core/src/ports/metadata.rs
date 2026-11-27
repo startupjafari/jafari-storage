@@ -9,6 +9,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
+use crate::audit::{AuditEvent, AuditQuery, AuditRecord};
 use crate::errors::Result;
 use crate::events::OutboxEvent;
 use crate::types::{
@@ -280,6 +281,14 @@ pub trait MetadataStore: Send + Sync + 'static {
         initiated_before: DateTime<Utc>,
         limit: u32,
     ) -> Result<Vec<String>>;
+
+    // ---- audit ------------------------------------------------------------
+    /// Append entries (one transaction). The log is append-only apart from
+    /// retention pruning.
+    async fn insert_audit_events(&self, events: &[AuditEvent]) -> Result<()>;
+    /// Newest first.
+    async fn list_audit_events(&self, query: &AuditQuery) -> Result<Vec<AuditRecord>>;
+    async fn prune_audit_events(&self, before: DateTime<Utc>) -> Result<u64>;
 
     // ---- outbox -----------------------------------------------------------
     async fn fetch_outbox(&self, limit: u32) -> Result<Vec<OutboxEvent>>;

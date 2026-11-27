@@ -8,6 +8,7 @@
 //! * [`credentials`] — credential resolution with a short-lived cache.
 //! * [`policy`] — S3 actions and role/bucket-scope authorization.
 //! * [`post_policy`] — POST policy documents of browser form uploads.
+//! * [`throttle`] — per-key rate limiting and failed-authentication throttling.
 //!
 //! No cryptographic primitive is implemented here; HMAC-SHA256, SHA-256 and
 //! AES-GCM come from the RustCrypto project.
@@ -17,6 +18,7 @@ pub mod policy;
 pub mod post_policy;
 pub mod secrets;
 pub mod sigv4;
+pub mod throttle;
 
 pub use credentials::{CredentialStore, Credentials};
 pub use policy::{Principal, S3Action, authorize};

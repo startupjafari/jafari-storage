@@ -20,6 +20,19 @@ All notable changes are documented here. The format follows
   range enforced on the way.
 - `storage_auth::post_policy` and `sigv4::{parse,verify}_post_signature`,
   `sigv4::sign_post_policy`.
+- Security audit log (`audit_events`, migration `0003`): access-key
+  lifecycle (admin API, CLI, bootstrap), bucket create/delete, versioning
+  and CORS changes, written before the response; S3 authentication
+  failures, denials and bad admin tokens, aggregated every 10 s with a count.
+  Read it with `GET /admin/v1/audit` (filters: `action`, `actorId`,
+  `outcome`, `since`, pagination) or `jafari-storage audit`. Retention:
+  `maintenance.audit_retention_days` (90).
+- Rate limiting: `limits.per_key_requests_per_second` / `per_key_burst`
+  (token bucket per access key, off by default) and a per-address block after
+  `limits.auth_failure_threshold` failed authentications (20 per 60 s →
+  300 s). Both answer `503 SlowDown` with `Retry-After`.
+- `server.trust_forwarded_for`: take the client address from the last
+  `X-Forwarded-For` entry behind a reverse proxy.
 
 ### Changed
 

@@ -14,6 +14,7 @@
 //! handling (S3, JTP) in the gateway crates. Dependencies always point
 //! *towards* this crate, which keeps the crate graph acyclic.
 
+pub mod audit;
 pub mod bucket;
 pub mod errors;
 pub mod events;

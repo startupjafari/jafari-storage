@@ -7,6 +7,7 @@ mod multipart;
 mod object;
 mod post;
 
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -14,18 +15,21 @@ use axum::response::Response;
 use http::StatusCode;
 use http::request::Parts;
 use storage_core::StorageCore;
+use storage_core::audit::{Actor, AuditEvent};
 use storage_core::types::RequestContext;
 
 use crate::S3State;
 use crate::auth::{Authenticated, authenticate, authorize};
 use crate::error::S3Error;
 use crate::request::{Operation, Query, Target, unconfigured_error};
+use crate::security;
 
 pub struct Ctx<'a> {
     pub state: &'a Arc<S3State>,
     pub target: &'a Target,
     pub parts: &'a Parts,
     pub request_id: &'a str,
+    pub client_ip: Option<IpAddr>,
 }
 
 impl Ctx<'_> {
@@ -63,12 +67,33 @@ pub async fn dispatch(ctx: Ctx<'_>, operation: Operation, body: Body) -> Result<
         return post::post_object(ctx, body).await;
     }
     let auth = authenticate(ctx.state, ctx.parts).await?;
+    security::check_key_rate(ctx.state, &auth.principal.access_key_id)?;
     authorize(
         &auth.principal,
         operation.action(ctx.query()),
         ctx.target.bucket.as_deref(),
     )?;
-    execute(&ctx, operation, body, &auth).await
+    let result = execute(&ctx, operation, body, &auth).await;
+    if result.is_ok()
+        && let Some(action) = security::audited_action(operation)
+    {
+        ctx.state
+            .audit
+            .record(
+                AuditEvent::success(
+                    Actor::access_key(
+                        &auth.principal.access_key_id,
+                        ctx.client_ip.map(|ip| ip.to_string()),
+                    ),
+                    action,
+                    ctx.target.bucket(),
+                )
+                .tenant(&auth.principal.tenant_id)
+                .request_id(ctx.request_id),
+            )
+            .await;
+    }
+    result
 }
 
 async fn execute(

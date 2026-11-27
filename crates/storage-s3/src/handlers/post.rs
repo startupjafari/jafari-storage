@@ -280,6 +280,7 @@ pub async fn post_object(ctx: Ctx<'_>, body: Body) -> Result<Response, S3Error> 
         .check(&form.fields, &bucket, now)
         .map_err(policy_error)?;
     let principal = &credentials.principal;
+    crate::security::check_key_rate(ctx.state, &principal.access_key_id)?;
     authorize(principal, S3Action::PutObject, Some(&bucket))?;
 
     // ---- the object ------------------------------------------------------------

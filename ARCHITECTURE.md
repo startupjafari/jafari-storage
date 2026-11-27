@@ -205,6 +205,34 @@ next scan position. All scans use composite or partial indexes, never
   presigned signatures, are never logged, and neither are secrets.
 * **Separation:** admin and metrics listen on a separate, loopback-by-default
   port with a bearer token.
+* **Browser access:** CORS rules per bucket answer preflight requests before
+  authentication and decorate responses; they never grant access. Form
+  uploads authenticate with a SigV4-signed POST policy whose conditions are
+  checked before the file streams in.
+* **Client address:** the TCP peer, or the last `X-Forwarded-For` entry when
+  `server.trust_forwarded_for` says a reverse proxy sets it.
+* **Rate limits:** a token bucket per access key (after authentication, so
+  anonymous traffic cannot drain a key) and a per-address block after
+  repeated credential failures (`InvalidAccessKeyId`,
+  `SignatureDoesNotMatch`, bad admin tokens). Loopback is never blocked.
+  Both answer `503 SlowDown` with `Retry-After` (the admin API answers 429).
+
+### Audit log
+
+`audit_events` records who did what, from where, with which outcome:
+
+| Kind | Examples | Written |
+|---|---|---|
+| Administrative actions | `access-key.create/enable/disable/delete`, `bucket.create/delete`, `bucket.versioning.put`, `bucket.cors.put/delete` | synchronously, before the response |
+| Failures and denials | `s3.auth` (bad key, bad signature, …), `s3.access` (authenticated but not allowed), `admin.auth` | counted in memory per (action, address, actor, reason) and written every 10 s as one entry with `detail.count` |
+
+Aggregating failures keeps the table small under credential-guessing
+traffic; the number of groups per interval is bounded (overflow lands in one
+group). Pending counts are flushed on shutdown and before every audit read.
+Actors are access keys, the admin token, the local CLI (`$SUDO_USER` /
+`$USER`) or the server itself (bootstrap key). Entries never contain secrets.
+Read them with `GET /admin/v1/audit` or `jafari-storage audit`; entries older
+than `maintenance.audit_retention_days` (90) are pruned hourly.
 
 ## 8. Resource governor (first iteration)
 
@@ -230,3 +258,6 @@ integration point for the Intent engine, the media workers and indexing.
   operation and status, bytes in and out, GC, integrity failures, store and
   capacity gauges, and rejected connections.
 * `/health/live`, and `/health/ready` (metadata ping plus storage capacity).
+* Security counters: `jafari_auth_failures_total`, `jafari_rate_limited_total`
+  (`reason` = `key` / `auth-failures`), `jafari_audit_events_total`,
+  `jafari_audit_write_failures_total`.

@@ -19,6 +19,7 @@ mod error;
 mod handlers;
 mod headers;
 mod request;
+mod security;
 mod xml;
 
 use std::sync::Arc;
@@ -31,10 +32,12 @@ use axum::response::Response;
 use http::{HeaderValue, Method, Request};
 use storage_auth::CredentialStore;
 use storage_core::StorageCore;
+use storage_core::audit::AuditLog;
 use storage_core::governor::TransferGovernor;
 
 pub use error::S3Error;
 pub use request::{Operation, RESERVED_PATH_PREFIXES};
+pub use security::{ClientAddr, RequestLimits, client_ip};
 
 /// Configuration of the S3 front-end.
 #[derive(Debug, Clone)]
@@ -43,6 +46,8 @@ pub struct S3Config {
     pub max_clock_skew: chrono::Duration,
     /// Maximum size of XML request bodies (DeleteObjects, CompleteMultipartUpload, ...).
     pub max_xml_body: usize,
+    /// See `server.trust_forwarded_for`.
+    pub trust_forwarded_for: bool,
 }
 
 impl Default for S3Config {
@@ -51,6 +56,7 @@ impl Default for S3Config {
             region: "us-east-1".into(),
             max_clock_skew: chrono::Duration::minutes(15),
             max_xml_body: 4 * 1024 * 1024,
+            trust_forwarded_for: false,
         }
     }
 }
@@ -59,6 +65,8 @@ pub struct S3State {
     pub core: Arc<StorageCore>,
     pub credentials: Arc<CredentialStore>,
     pub governor: Arc<TransferGovernor>,
+    pub audit: Arc<AuditLog>,
+    pub limits: Arc<RequestLimits>,
     pub config: S3Config,
 }
 
@@ -82,8 +90,10 @@ pub async fn handle(State(state): State<Arc<S3State>>, request: Request<Body>) -
     let request_id = new_request_id();
     let is_head = request.method() == Method::HEAD;
     let (parts, body) = request.into_parts();
+    let ip = client_ip(&parts, state.config.trust_forwarded_for);
 
     let mut cors_bucket = None;
+    let mut resource = None;
     let (operation, result) = match request::Target::parse(&parts.uri) {
         Ok(target) if parts.method == Method::OPTIONS => {
             let resource = target.resource();
@@ -95,14 +105,18 @@ pub async fn handle(State(state): State<Arc<S3State>>, request: Request<Body>) -
         }
         Ok(target) => {
             let path = target.resource();
+            resource = Some(path.clone());
             cors_bucket = target.bucket.clone();
-            match Operation::identify(&parts.method, &target, &parts.headers) {
+            match security::check_blocked(&state, ip)
+                .and_then(|()| Operation::identify(&parts.method, &target, &parts.headers))
+            {
                 Ok(operation) => {
                     let ctx = handlers::Ctx {
                         state: &state,
                         target: &target,
                         parts: &parts,
                         request_id: &request_id,
+                        client_ip: ip,
                     };
                     let result = handlers::dispatch(ctx, operation, body).await;
                     (operation.name(), result.map_err(|e| e.with_resource(path)))
@@ -116,6 +130,7 @@ pub async fn handle(State(state): State<Arc<S3State>>, request: Request<Body>) -
     let mut response = match result {
         Ok(response) => response,
         Err(err) => {
+            security::note_rejection(&state, &parts, ip, resource, &err);
             if err.status.is_server_error() {
                 tracing::error!(%request_id, operation, code = err.code, message = %err.message, "S3 request failed");
             } else {

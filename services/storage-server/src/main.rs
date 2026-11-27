@@ -5,7 +5,8 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use storage_auth::credentials::NewKeyRequest;
+use storage_auth::credentials::{IssuedKey, NewKeyRequest};
+use storage_core::audit::{Actor, AuditEvent, AuditOutcome, AuditQuery, actions};
 use storage_core::ports::{BlobHealth, MetadataStore};
 use storage_core::types::{KeyStatus, Role};
 use storage_server::{Config, Runtime, maintenance};
@@ -48,6 +49,26 @@ enum Command {
     },
     /// Print the effective configuration (secrets redacted).
     Config,
+    /// Show the security audit log, newest first.
+    Audit {
+        /// Exact action, or an area such as `access-key.` or `bucket.*`.
+        #[arg(long)]
+        action: Option<String>,
+        /// Access key id (or CLI user) that acted.
+        #[arg(long)]
+        actor: Option<String>,
+        /// success | failure | denied
+        #[arg(long)]
+        outcome: Option<String>,
+        /// Only entries from the last N hours.
+        #[arg(long)]
+        hours: Option<i64>,
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+        /// Print JSON lines instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -74,6 +95,34 @@ enum KeysCommand {
     Delete {
         access_key_id: String,
     },
+}
+
+/// The operator running the CLI, as recorded in the audit log.
+fn cli_actor() -> Actor {
+    Actor::cli(
+        std::env::var("SUDO_USER")
+            .or_else(|_| std::env::var("USER"))
+            .ok()
+            .filter(|u| !u.is_empty()),
+    )
+}
+
+async fn audit_key_created(rt: &Runtime, issued: &IssuedKey) {
+    rt.audit
+        .record(
+            AuditEvent::success(
+                cli_actor(),
+                actions::ACCESS_KEY_CREATE,
+                &issued.key.access_key_id,
+            )
+            .tenant(&issued.key.tenant_id)
+            .detail(serde_json::json!({
+                "role": issued.key.role.as_str(),
+                "bucketScope": issued.key.bucket_scope,
+                "description": issued.key.description,
+            })),
+        )
+        .await;
 }
 
 fn init_logging(config: &Config, serving: bool) {
@@ -153,6 +202,7 @@ async fn execute(command: Command, config: Config) -> anyhow::Result<ExitCode> {
                     fixed: None,
                 })
                 .await?;
+            audit_key_created(&rt, &issued).await;
             println!(
                 "Jafari Storage initialised in {}",
                 rt.config.storage.data_dir.display()
@@ -170,6 +220,59 @@ async fn execute(command: Command, config: Config) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Keys { command } => keys(command, config).await,
+        Command::Audit {
+            action,
+            actor,
+            outcome,
+            hours,
+            limit,
+            json,
+        } => {
+            let outcome = outcome
+                .map(|o| {
+                    AuditOutcome::parse(&o).context("--outcome must be success, failure or denied")
+                })
+                .transpose()?;
+            let rt = Runtime::open(config, false).await?;
+            let records = rt
+                .audit
+                .query(&AuditQuery {
+                    before_id: None,
+                    since: hours.map(|h| chrono::Utc::now() - chrono::Duration::hours(h)),
+                    action,
+                    actor_id: actor,
+                    outcome,
+                    limit: limit.clamp(1, 1000),
+                })
+                .await?;
+            for record in &records {
+                let e = &record.event;
+                if json {
+                    println!("{}", storage_api::audit_record_json(record));
+                    continue;
+                }
+                println!(
+                    "{:>6}  {}  {:<8} {:<22} {:<24} {:<12} {:<16} {}",
+                    record.id,
+                    e.occurred_at.format("%Y-%m-%d %H:%M:%S"),
+                    e.outcome.as_str(),
+                    e.action,
+                    e.resource.as_deref().unwrap_or("-"),
+                    e.actor.kind.as_str(),
+                    e.actor
+                        .id
+                        .as_deref()
+                        .or(e.actor.source_ip.as_deref())
+                        .unwrap_or("-"),
+                    e.detail.as_ref().map(|d| d.to_string()).unwrap_or_default(),
+                );
+            }
+            if records.is_empty() {
+                println!("no audit entries");
+            }
+            rt.close().await;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Verify => {
             let rt = Runtime::open(config, false).await?;
             let report =
@@ -244,6 +347,7 @@ async fn keys(command: KeysCommand, config: Config) -> anyhow::Result<ExitCode> 
                     fixed: None,
                 })
                 .await?;
+            audit_key_created(&rt, &issued).await;
             println!("Access key id:     {}", issued.key.access_key_id);
             println!("Secret access key: {}", issued.secret);
             println!("Role:              {}", issued.key.role.as_str());
@@ -278,6 +382,13 @@ async fn keys(command: KeysCommand, config: Config) -> anyhow::Result<ExitCode> 
         }
         KeysCommand::Delete { access_key_id } => {
             if rt.credentials.revoke(&access_key_id).await? {
+                rt.audit
+                    .record(AuditEvent::success(
+                        cli_actor(),
+                        actions::ACCESS_KEY_DELETE,
+                        &access_key_id,
+                    ))
+                    .await;
                 println!("deleted {access_key_id}");
                 ExitCode::SUCCESS
             } else {
@@ -292,6 +403,13 @@ async fn keys(command: KeysCommand, config: Config) -> anyhow::Result<ExitCode> 
 
 async fn status(rt: &Runtime, id: &str, status: KeyStatus) -> anyhow::Result<ExitCode> {
     if rt.credentials.set_status(id, status).await? {
+        let action = match status {
+            KeyStatus::Active => actions::ACCESS_KEY_ENABLE,
+            KeyStatus::Disabled => actions::ACCESS_KEY_DISABLE,
+        };
+        rt.audit
+            .record(AuditEvent::success(cli_actor(), action, id))
+            .await;
         println!("{id} is now {}", status.as_str());
         Ok(ExitCode::SUCCESS)
     } else {
