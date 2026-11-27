@@ -74,5 +74,12 @@ final class SdkTests: XCTestCase {
         XCTAssertEqual(String(decoding: body, as: UTF8.self), "hello")
         let budget = try await c.prefetchBudget()
         XCTAssertGreaterThanOrEqual(budget["concurrency"] as? Int ?? 0, 1)
+        var hits: [[String: Any]] = []
+        for _ in 0..<100 {
+            hits = try await c.search("hello", bucket: bucket, mode: "text")
+            if !hits.isEmpty { break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        XCTAssertEqual(hits.first?["key"] as? String, "a b.txt")
     }
 }

@@ -44,6 +44,14 @@ class EndToEnd(unittest.TestCase):
             self.assertTrue(r.headers["x-jafari-prefetch"])
         self.assertGreaterEqual(c.prefetch_budget()["concurrency"], 1)
 
+        hits = []
+        for _ in range(100):
+            hits = c.search("hello", bucket=bucket, mode="text")
+            if hits:
+                break
+            time.sleep(0.1)
+        self.assertEqual(hits[0]["key"], "a b.txt")
+
 
 if __name__ == "__main__":
     unittest.main()

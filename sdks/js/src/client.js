@@ -140,6 +140,18 @@ export class JafariClient {
     return this.call('GET', '/jtp/v1/prefetch');
   }
 
+  /** Full-text, semantic or hybrid search over the buckets the caller may list. */
+  async search(q, { bucket, prefix, mode, type, limit } = {}) {
+    const query = [['q', q]];
+    if (bucket) query.push(['bucket', bucket]);
+    if (prefix) query.push(['prefix', prefix]);
+    if (mode) query.push(['mode', mode]);
+    if (type) query.push(['type', type]);
+    if (limit) query.push(['limit', String(limit)]);
+    const out = await this.call('GET', '/jtp/v1/search', { query });
+    return out.results;
+  }
+
   // ---- delta transfer ---------------------------------------------------
   /** Upload `data`, sending only chunks the server does not hold. */
   async uploadDelta(bucket, key, data, options = {}) {

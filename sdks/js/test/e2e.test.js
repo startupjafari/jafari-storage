@@ -44,4 +44,13 @@ test('delta transfer, resumable uploads, delivery, prefetch', { skip: !JAFARI_EN
 
   const budget = await client.prefetchBudget();
   assert.ok(budget.concurrency >= 1 && budget.bytesPerMinute > 0, JSON.stringify(budget));
+
+  // The search index follows writes (asynchronously).
+  let hits = [];
+  for (let i = 0; i < 100 && hits.length === 0; i++) {
+    hits = await client.search('hello', { bucket, mode: 'text' });
+    if (hits.length === 0) await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(hits[0].key, 'a b.txt');
+  assert.equal(hits[0].bucket, bucket);
 });

@@ -96,6 +96,17 @@ public final class JafariClient {
     }
     public func prefetchBudget() async throws -> [String: Any] { try await call("GET", "/jtp/v1/prefetch") }
 
+    /// Full-text, semantic or hybrid search over the buckets the caller may list.
+    public func search(_ q: String, bucket: String? = nil, prefix: String? = nil, mode: String? = nil,
+                       limit: Int? = nil) async throws -> [[String: Any]] {
+        var query: [(String, String)] = [("q", q)]
+        if let v = bucket { query.append(("bucket", v)) }
+        if let v = prefix { query.append(("prefix", v)) }
+        if let v = mode { query.append(("mode", v)) }
+        if let v = limit { query.append(("limit", String(v))) }
+        return try await call("GET", "/jtp/v1/search", query: query)["results"] as? [[String: Any]] ?? []
+    }
+
     /// A presigned adaptive-delivery URL.
     public func deliveryURL(_ bucket: String, _ key: String, width: Int? = nil, dpr: Double? = nil, formats: [String] = [],
                             variant: String? = nil, versionId: String? = nil, expiresSeconds: Int = 3600) -> String {

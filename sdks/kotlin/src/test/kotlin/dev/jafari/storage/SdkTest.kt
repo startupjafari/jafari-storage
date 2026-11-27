@@ -69,5 +69,13 @@ class SdkTest {
         assertEquals("hello", r.body())
         assertTrue(r.headers().firstValue("x-jafari-prefetch").isPresent)
         assertTrue(c.prefetchBudget().concurrency >= 1)
+
+        var hits = emptyList<org.json.JSONObject>()
+        for (i in 0 until 100) {
+            hits = c.search("hello", bucket = bucket, mode = "text")
+            if (hits.isNotEmpty()) break
+            Thread.sleep(100)
+        }
+        assertEquals("a b.txt", hits.first().getString("key"))
     }
 }

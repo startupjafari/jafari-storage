@@ -122,4 +122,16 @@ func TestEndToEnd(t *testing.T) {
 	if b, err := c.Prefetch(ctx); err != nil || b.Concurrency < 1 {
 		t.Fatal(b, err)
 	}
+	var hits []SearchResult
+	for i := 0; i < 100 && len(hits) == 0; i++ {
+		if hits, err = c.Search(ctx, "hello", SearchOptions{Bucket: bucket, Mode: "text"}); err != nil {
+			t.Fatal(err)
+		}
+		if len(hits) == 0 {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	if len(hits) == 0 || hits[0].Key != "a b.txt" {
+		t.Fatal("search", hits)
+	}
 }
