@@ -3696,6 +3696,7 @@ dependencies = [
  "storage-cache",
  "storage-core",
  "storage-engine",
+ "storage-metadata",
  "subtle",
  "tempfile",
  "tokio",

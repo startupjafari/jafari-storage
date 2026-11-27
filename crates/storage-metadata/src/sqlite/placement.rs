@@ -679,7 +679,7 @@ mod tests {
             .await
             .unwrap();
         let a = blob(&store, 10).await;
-        let b = blob(&store, 20).await;
+        let _b = blob(&store, 20).await;
         let here = Location::Node("n1".into());
         let there = Location::Node("n2".into());
         let archive = Location::Backend("bk1".into());

@@ -38,6 +38,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+storage-metadata.workspace = true
 
 [lints]
 workspace = true

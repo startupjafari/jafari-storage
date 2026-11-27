@@ -84,8 +84,8 @@ pub fn router(state: InternalState) -> Router {
         .with_state(state)
 }
 
-fn blob_id(raw: &str) -> Result<BlobId, Response> {
-    BlobId::parse(raw).ok_or_else(|| error(StatusCode::BAD_REQUEST, "invalid blob id"))
+fn blob_id(raw: &str) -> Result<BlobId, Box<Response>> {
+    BlobId::parse(raw).ok_or_else(|| Box::new(error(StatusCode::BAD_REQUEST, "invalid blob id")))
 }
 
 async fn health(State(state): State<InternalState>) -> Response {
@@ -95,7 +95,7 @@ async fn health(State(state): State<InternalState>) -> Response {
 async fn get_stored(State(state): State<InternalState>, Path(id): Path<String>) -> Response {
     let id = match blob_id(&id) {
         Ok(id) => id,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     match state.store.local().stored(&id).await {
         Ok(Some((len, stream))) => Response::builder()
@@ -123,7 +123,7 @@ async fn read(
 ) -> Response {
     let id = match blob_id(&id) {
         Ok(id) => id,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let blob = match state.store.meta().get_blob(&id).await {
         Ok(Some(blob)) => blob,
@@ -160,7 +160,7 @@ async fn receive(
 ) -> Response {
     let id = match blob_id(&id) {
         Ok(id) => id,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let blob = match state.store.meta().get_blob(&id).await {
         Ok(Some(blob)) if blob.state != BlobState::Deleting => blob,
@@ -191,7 +191,7 @@ async fn receive(
 async fn drop_copy(State(state): State<InternalState>, Path(id): Path<String>) -> Response {
     let id = match blob_id(&id) {
         Ok(id) => id,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let me = state.store.me().clone();
     if let Err(err) = state.store.meta().remove_location(&id, &me).await {

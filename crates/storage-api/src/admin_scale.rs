@@ -1,6 +1,9 @@
 //! Stage 5 admin API: cluster, external backends, migrations, residency,
 //! Smart Cache, search, and object browsing for the console.
 
+// Handlers return early with a ready response.
+#![allow(clippy::result_large_err)]
+
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
