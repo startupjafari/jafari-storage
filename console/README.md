@@ -19,6 +19,31 @@ StudentHub). The theme follows the system unless light or dark is picked in
 the sidebar (kept in `localStorage`). Below 1024 px the sidebar becomes a
 sheet behind the menu button; layouts are checked down to 375 px.
 
+## Languages
+
+English, Russian and Kazakh (Cyrillic). The switch (EN / RU / ҚАЗ) sits in the
+sidebar footer next to the theme switch, in the mobile menu and on the sign-in
+page; the choice is kept in `localStorage`, otherwise the browser's language
+decides (`ru*` → Russian, `kk*`/`kz*` → Kazakh, anything else → English).
+`<html lang>` and the document title follow the language.
+
+Texts live in typed catalogues in `src/i18n/`: `en.ts` is the reference and
+defines the shape, `ru.ts` and `kk.ts` must match it key for key (a missing
+or extra key fails `npm run lint`). Messages use `{placeholders}`; plurals are
+objects of CLDR forms chosen with `Intl.PluralRules` (Russian one / few /
+many, Kazakh only `other`, its nouns do not change after numerals); markup
+such as `<b>`, `<code>` and `<link>` is rendered by `rich()`, never as HTML.
+The top of each catalogue has a glossary so terms stay the same everywhere.
+Numbers, sizes (with `КиБ`, `МиБ`… in Russian and Kazakh), dates and relative
+times are formatted with `Intl`; where a browser has no Kazakh CLDR data
+(Chromium's headless shell, for one) numbers and dates use the same
+conventions as Russian and relative times come from the catalogue.
+
+API values shown as badges (states, roles, outcomes) are translated, unknown
+ones are shown as sent. Server error messages stay in English: they are shown
+as the detail under a translated lead. Product names, ids, keys, bucket names
+and API codes (audit actions, `NotImplemented`…) are never translated.
+
 ## Screens
 
 | Screen | What it does |
@@ -93,6 +118,8 @@ src/
               page header, section panel, metric tile, progress, alert, empty
               state), states (loading / error / not configured), data display,
               modal and confirm dialogs, toasts, quota editor
-  lib/        formatting (sizes, times), snippet highlighting, theme, cn()
+  i18n/       message catalogues (en, ru, kk), plurals and interpolation (core),
+              markup in messages (rich), the current language (index)
+  lib/        formatting (sizes, times) per language, snippet highlighting, theme, cn()
   pages/      one file per screen
 ```
