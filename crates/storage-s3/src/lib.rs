@@ -17,6 +17,8 @@ mod access;
 mod auth;
 mod cors;
 mod error;
+#[cfg(feature = "fuzzing")]
+pub mod fuzzing;
 mod handlers;
 mod headers;
 mod request;

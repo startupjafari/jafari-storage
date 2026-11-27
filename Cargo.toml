@@ -12,6 +12,8 @@ members = [
     "tests/s3-compatibility",
 ]
 default-members = ["services/storage-server"]
+# Fuzz targets build with nightly + sanitizers in their own workspace.
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"
@@ -93,6 +95,7 @@ clap = { version = "4.6", features = ["derive", "env"] }
 
 # Testing
 tempfile = "3.27"
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support", "async_tokio"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 
 [workspace.lints.rust]

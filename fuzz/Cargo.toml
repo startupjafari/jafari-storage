@@ -1,0 +1,68 @@
+[package]
+name = "jafari-storage-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Own workspace: built with nightly and sanitizers, never with the main one.
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+futures = "0.3"
+http = "1"
+storage-auth = { path = "../crates/storage-auth" }
+storage-core = { path = "../crates/storage-core" }
+storage-s3 = { path = "../crates/storage-s3", features = ["fuzzing"] }
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "sigv4_parse"
+path = "fuzz_targets/sigv4_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "aws_chunked"
+path = "fuzz_targets/aws_chunked.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xml_bodies"
+path = "fuzz_targets/xml_bodies.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "request_headers"
+path = "fuzz_targets/request_headers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bucket_policy"
+path = "fuzz_targets/bucket_policy.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "post_policy"
+path = "fuzz_targets/post_policy.rs"
+test = false
+doc = false
+bench = false

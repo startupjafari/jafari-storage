@@ -21,8 +21,13 @@ tokio.workspace = true
 metrics.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
+
+[[bench]]
+name = "metadata"
+harness = false
 
 [lints]
 workspace = true

@@ -1,0 +1,5 @@
+GET /bucket/key?versionId=abc&partNumber=1
+range: bytes=0-99
+if-match: "abc", "def"
+if-none-match: *
+if-modified-since: Wed, 21 Oct 2015 07:28:00 GMT

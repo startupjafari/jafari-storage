@@ -1,0 +1,7 @@
+/b/k
+host: h
+x-amz-date: 20260101T000000Z
+x-amz-content-sha256: STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER
+x-amz-trailer: x-amz-checksum-crc32
+x-amz-decoded-content-length: 5
+authorization: AWS4-HMAC-SHA256 Credential=K/20260101/us-east-1/s3/aws4_request,SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-decoded-content-length;x-amz-trailer,Signature=00

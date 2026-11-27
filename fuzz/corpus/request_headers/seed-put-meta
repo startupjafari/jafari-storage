@@ -1,0 +1,8 @@
+PUT /bucket/dir/file.txt?tagging
+x-amz-meta-name: value
+content-type: text/plain
+cache-control: max-age=60
+x-amz-tagging: a=1&b=2
+x-amz-copy-source: /src/key?versionId=1
+x-amz-copy-source-range: bytes=5-
+x-amz-server-side-encryption: AES256

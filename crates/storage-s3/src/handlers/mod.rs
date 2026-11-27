@@ -2,7 +2,7 @@
 
 mod bucket;
 mod cors;
-mod lifecycle;
+pub(crate) mod lifecycle;
 mod list;
 mod multipart;
 mod object;

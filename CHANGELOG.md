@@ -86,6 +86,15 @@ All notable changes are documented here. The format follows
   listeners. Metrics `jafari_tls_handshake_failures_total`,
   `jafari_tls_reloads_total{result}`.
 
+- Fuzzing (`fuzz/`, cargo-fuzz): `sigv4_parse`, `aws_chunked`,
+  `xml_bodies`, `request_headers`, `bucket_policy`, `post_policy`, with seed
+  corpora and a CI smoke job; `storage-s3` feature `fuzzing` exposes the
+  parser entry points.
+- Benchmarks: criterion suites for checksums, authentication, the blob store
+  and the metadata write path; k6 scenarios (`benchmarks/k6`: upload,
+  download, multipart, mixed) with `scripts/bench-k6.sh`; reference results
+  in `docs/benchmarks.md`.
+
 ### Changed
 
 - Store statistics (`jafari_object_versions`, `jafari_blobs`,

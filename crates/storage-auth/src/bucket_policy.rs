@@ -252,12 +252,15 @@ fn parse_principal(value: &Value) -> Result<Principals, PolicyError> {
 fn parse_actions(value: &Value, negated: bool) -> Result<Patterns, PolicyError> {
     let patterns = strings(value, "Action")?;
     for action in &patterns {
+        // Byte-wise prefix check: slicing the string at byte 3 would panic
+        // inside a multi-byte character (found by the `bucket_policy` fuzz
+        // target).
         let valid = action == "*"
             || action.len() > 3
-                && action[..3].eq_ignore_ascii_case("s3:")
-                && action[3..]
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'*' || b == b'?');
+                && action.as_bytes()[..3].eq_ignore_ascii_case(b"s3:")
+                && action.as_bytes()[3..]
+                    .iter()
+                    .all(|&b| b.is_ascii_alphanumeric() || b == b'*' || b == b'?');
         if !valid {
             return Err(err(format!("Policy has invalid action: {action}")));
         }
@@ -824,6 +827,23 @@ mod tests {
             " ".repeat(MAX_POLICY_BYTES + 1),
         ] {
             assert!(BucketPolicy::parse("b", &bad).is_err(), "must reject: {bad}");
+        }
+    }
+
+    /// Regression (fuzzing): a multi-byte character where `s3:` ends used to
+    /// panic instead of being rejected.
+    #[test]
+    fn non_ascii_actions_are_rejected_not_panicking() {
+        for action in [
+            "s3\u{1ba}etObject",
+            "\u{1ba}3:GetObject",
+            "s3:Get\u{e9}",
+            "\u{e9}\u{e9}",
+        ] {
+            let doc = format!(
+                r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow","Principal":"*","Action":"{action}","Resource":"arn:aws:s3:::b/*"}}]}}"#
+            );
+            assert!(BucketPolicy::parse("b", &doc).is_err(), "{action}");
         }
     }
 }

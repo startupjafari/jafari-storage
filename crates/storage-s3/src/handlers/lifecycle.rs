@@ -23,7 +23,7 @@ fn tag(t: xml::TagXml) -> Tag {
     }
 }
 
-fn convert_rule(rule: LifecycleRuleXml) -> Result<LifecycleRule, S3Error> {
+pub(crate) fn convert_rule(rule: LifecycleRuleXml) -> Result<LifecycleRule, S3Error> {
     if !rule.transitions.is_empty() || !rule.noncurrent_transitions.is_empty() {
         return Err(S3Error::not_implemented(
             "lifecycle transitions between storage classes",
