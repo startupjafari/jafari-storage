@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type ReactNode } from 'react';
 import { Button } from './ui/button';
-import { Input, Label } from './ui/input';
+import { Input } from './ui/input';
+import { Label } from './ui/label';
 import {
   AlertDialogCancel,
   AlertDialogContent,
@@ -11,8 +12,6 @@ import {
   DialogFooter,
   DialogRoot,
 } from './ui/dialog';
-import { buttonVariants } from './ui/button';
-import { cn } from '../lib/utils';
 import { useI18n } from '../i18n';
 
 interface ModalProps {
@@ -85,7 +84,7 @@ export function ConfirmDialog({
         </AlertDialogDescription>
         {typeToConfirm !== undefined && (
           <div className="flex flex-col gap-2">
-            <Label htmlFor={inputId} className="leading-snug">
+            <Label htmlFor={inputId} className="block leading-snug">
               {rich('common.typeToConfirm', {
                 text: typeToConfirm,
                 code: (chunks) => <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs break-all">{chunks}</code>,
@@ -102,8 +101,10 @@ export function ConfirmDialog({
           </div>
         )}
         <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:items-center sm:justify-between">
-          <AlertDialogCancel className={cn(buttonVariants({ variant: 'outline' }))} disabled={busy}>
-            {t('common.cancel')}
+          <AlertDialogCancel asChild>
+            <Button variant="outline" disabled={busy}>
+              {t('common.cancel')}
+            </Button>
           </AlertDialogCancel>
           <Button
             ref={confirmRef}

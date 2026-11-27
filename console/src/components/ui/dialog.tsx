@@ -18,6 +18,7 @@ export function DialogContent({
   title,
   description,
   size = 'md',
+  onEscapeKeyDown,
   ...props
 }: Omit<ComponentProps<typeof DialogPrimitive.Content>, 'title'> & {
   title: ReactNode;
@@ -38,6 +39,12 @@ export function DialogContent({
           className,
         )}
         {...(description ? {} : { 'aria-describedby': undefined })}
+        onEscapeKeyDown={(event) => {
+          // A popover of the dialog's own (SegmentedTabs' collapsed list, `data-overlay`)
+          // takes Escape first: it closes, the dialog stays.
+          if (document.querySelector('[data-overlay]')) event.preventDefault();
+          onEscapeKeyDown?.(event);
+        }}
         {...props}
       >
         <div className="flex items-start gap-3 border-b border-border px-5 py-4">

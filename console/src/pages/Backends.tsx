@@ -1,6 +1,6 @@
 import { useId, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BarChart3, Cloud, Plug, Plus, Power, PowerOff, Trash2 } from 'lucide-react';
+import { BarChart3, Cloud, Plug, Plus, Trash2 } from 'lucide-react';
 import { api, keys } from '../api/endpoints';
 import { ApiError, errorMessage, isNotConfigured } from '../api/client';
 import type { Backend, BackendKind, NewBackend } from '../api/types';
@@ -8,8 +8,12 @@ import { Page, PageHeader } from '../components/ui/page-header';
 import { SectionPanel } from '../components/ui/section-panel';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
-import { Checkbox, Input, NativeSelect } from '../components/ui/input';
-import { ChoiceRow, Field } from '../components/ui/field';
+import { Input } from '../components/ui/input';
+import { Field } from '../components/ui/field';
+import { Checkbox } from '../components/ui/checkbox';
+import { Label } from '../components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
+import { ToggleSwitch } from '../components/ui/toggle-switch';
 import { Alert } from '../components/ui/alert';
 import { EmptyState } from '../components/ui/empty-state';
 import {
@@ -214,10 +218,15 @@ function BackendRow({ b, placementOff }: { b: Backend; placementOff: boolean }) 
             <BarChart3 aria-hidden />
             <ActionLabel>{t('backends.usage')}</ActionLabel>
           </Button>
-          <Button variant="ghost" size="sm" onClick={() => toggle.mutate()} loading={toggle.isPending}>
-            {b.enabled ? <PowerOff aria-hidden /> : <Power aria-hidden />}
-            <ActionLabel>{b.enabled ? t('common.disable') : t('common.enable')}</ActionLabel>
-          </Button>
+          {/* The switch keeps clear of the buttons beside it. */}
+          <span className="inline-flex px-2">
+            <ToggleSwitch
+              checked={b.enabled}
+              onChange={() => toggle.mutate()}
+              disabled={toggle.isPending}
+              label={t('common.enabledFor', { name: b.name })}
+            />
+          </span>
           <Button
             variant="destructive"
             size="sm"
@@ -297,15 +306,24 @@ const EMPTY: NewBackend = {
   skipCheck: false,
 };
 
-/** Client-side checks mirroring the server's; returns the first problem. */
-export function validateBackend(b: NewBackend): string | null {
-  if (!LABEL.test(b.name)) return translate('backends.errors.name');
-  if (!b.endpoint.trim()) return translate('backends.errors.endpointRequired');
-  if (!/^https?:\/\//.test(b.endpoint.trim())) return translate('backends.errors.endpointScheme');
-  if (!b.bucket.trim()) return translate('backends.errors.bucket');
-  if (!LABEL.test(b.jurisdiction)) return translate('backends.errors.jurisdiction');
-  if (!b.accessKey.trim() || !b.secretKey) return translate('backends.errors.credentials');
+type BackendField = 'name' | 'endpoint' | 'bucket' | 'jurisdiction' | 'accessKey' | 'secretKey';
+
+/** Client-side checks mirroring the server's: the first problem and the field it belongs to. */
+export function backendProblem(b: NewBackend): { field: BackendField; message: string } | null {
+  if (!LABEL.test(b.name)) return { field: 'name', message: translate('backends.errors.name') };
+  if (!b.endpoint.trim()) return { field: 'endpoint', message: translate('backends.errors.endpointRequired') };
+  if (!/^https?:\/\//.test(b.endpoint.trim()))
+    return { field: 'endpoint', message: translate('backends.errors.endpointScheme') };
+  if (!b.bucket.trim()) return { field: 'bucket', message: translate('backends.errors.bucket') };
+  if (!LABEL.test(b.jurisdiction)) return { field: 'jurisdiction', message: translate('backends.errors.jurisdiction') };
+  if (!b.accessKey.trim()) return { field: 'accessKey', message: translate('backends.errors.credentials') };
+  if (!b.secretKey) return { field: 'secretKey', message: translate('backends.errors.credentials') };
   return null;
+}
+
+/** The first problem's message, or null. */
+export function validateBackend(b: NewBackend): string | null {
+  return backendProblem(b)?.message ?? null;
 }
 
 function CreateBackendDialog({ onClose }: { onClose: () => void }) {
@@ -314,9 +332,13 @@ function CreateBackendDialog({ onClose }: { onClose: () => void }) {
   const queryClient = useQueryClient();
   const [form, setForm] = useState<NewBackend>(EMPTY);
   const [error, setError] = useState<string | null>(null);
+  // Field errors show after the first attempt to add and follow the input (StudentHub §10.3).
+  const [submitted, setSubmitted] = useState(false);
   const id = useId();
   const formId = useId();
   const set = <K extends keyof NewBackend>(key: K, value: NewBackend[K]) => setForm((f) => ({ ...f, [key]: value }));
+  const problem = submitted ? backendProblem(form) : null;
+  const fieldError = (key: string) => (problem?.field === key ? problem.message : undefined);
 
   const create = useMutation({
     mutationFn: () =>
@@ -343,9 +365,9 @@ function CreateBackendDialog({ onClose }: { onClose: () => void }) {
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    const problem = validateBackend(form);
-    setError(problem);
-    if (!problem) create.mutate();
+    setSubmitted(true);
+    setError(null);
+    if (!backendProblem(form)) create.mutate();
   }
 
   const field = (
@@ -353,9 +375,17 @@ function CreateBackendDialog({ onClose }: { onClose: () => void }) {
     label: string,
     extra?: { placeholder?: string; hint?: string },
   ) => (
-    <Field id={`${id}-${key}`} label={label} hint={extra?.hint}>
+    <Field
+      id={`${id}-${key}`}
+      label={label}
+      hint={extra?.hint}
+      error={fieldError(key)}
+      errorId={`${id}-${key}-error`}
+    >
       <Input
         id={`${id}-${key}`}
+        aria-invalid={fieldError(key) ? true : undefined}
+        aria-describedby={fieldError(key) ? `${id}-${key}-error` : undefined}
         value={form[key]}
         onChange={(e) => set(key, e.target.value)}
         placeholder={extra?.placeholder}
@@ -383,25 +413,38 @@ function CreateBackendDialog({ onClose }: { onClose: () => void }) {
       }
     >
       <form id={formId} onSubmit={submit} noValidate className="flex flex-col gap-5">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">
           {field('name', t('backends.name'), { placeholder: t('backends.namePlaceholder'), hint: t('backends.nameHint') })}
           <Field id={`${id}-kind`} label={t('backends.kind')}>
-            <NativeSelect id={`${id}-kind`} value={form.kind} onChange={(e) => set('kind', e.target.value as BackendKind)}>
-              {KINDS.map((k) => (
-                <option key={k.value} value={k.value}>
-                  {k.label} ({k.value})
-                </option>
-              ))}
-            </NativeSelect>
+            <Select value={form.kind} onValueChange={(v) => set('kind', v as BackendKind)}>
+              <SelectTrigger id={`${id}-kind`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {KINDS.map((k) => (
+                  <SelectItem key={k.value} value={k.value}>
+                    {k.label} ({k.value})
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </Field>
           {field('endpoint', t('backends.endpoint'), { placeholder: 'https://…' })}
           {field('region', t('backends.region'), { placeholder: 'us-east-1' })}
           {field('bucket', t('backends.bucket'))}
           {field('prefix', t('backends.prefix'), { hint: t('backends.prefixHint') })}
           {field('accessKey', t('backends.accessKey'))}
-          <Field id={`${id}-secret`} label={t('backends.secretKey')} hint={t('backends.secretHint')}>
+          <Field
+            id={`${id}-secret`}
+            label={t('backends.secretKey')}
+            hint={t('backends.secretHint')}
+            error={fieldError('secretKey')}
+            errorId={`${id}-secret-error`}
+          >
             <Input
               id={`${id}-secret`}
+              aria-invalid={fieldError('secretKey') ? true : undefined}
+              aria-describedby={fieldError('secretKey') ? `${id}-secret-error` : undefined}
               type="password"
               value={form.secretKey}
               onChange={(e) => set('secretKey', e.target.value)}
@@ -413,21 +456,21 @@ function CreateBackendDialog({ onClose }: { onClose: () => void }) {
             hint: t('backends.jurisdictionHint'),
           })}
         </div>
-        <div className="flex flex-col gap-2">
-          <ChoiceRow checked={form.pathStyle}>
-            <Checkbox checked={form.pathStyle} onChange={(e) => set('pathStyle', e.target.checked)} />
-            <span>
-              <span className="font-medium">{t('backends.pathStyleLabel')}</span>
-              <span className="block text-xs break-words text-muted-foreground">{t('backends.pathStyleHint')}</span>
-            </span>
-          </ChoiceRow>
-          <ChoiceRow checked={form.skipCheck}>
-            <Checkbox checked={form.skipCheck} onChange={(e) => set('skipCheck', e.target.checked)} />
-            <span>
-              <span className="font-medium">{t('backends.skipCheck')}</span>
-              <span className="block text-xs text-muted-foreground">{t('backends.skipCheckHint')}</span>
-            </span>
-          </ChoiceRow>
+        <div className="flex flex-col gap-4">
+          <CheckboxRow
+            id={`${id}-path-style`}
+            checked={form.pathStyle}
+            onChange={(v) => set('pathStyle', v)}
+            label={t('backends.pathStyleLabel')}
+            hint={t('backends.pathStyleHint')}
+          />
+          <CheckboxRow
+            id={`${id}-skip-check`}
+            checked={form.skipCheck}
+            onChange={(v) => set('skipCheck', v)}
+            label={t('backends.skipCheck')}
+            hint={t('backends.skipCheckHint')}
+          />
         </div>
         {error && (
           <Alert variant="destructive" role="alert">
@@ -436,5 +479,32 @@ function CreateBackendDialog({ onClose }: { onClose: () => void }) {
         )}
       </form>
     </Modal>
+  );
+}
+
+/** A flag with its explanation: StudentHub's `<Label><Checkbox/>text</Label>`, the hint under the text. */
+function CheckboxRow({
+  id,
+  checked,
+  onChange,
+  label,
+  hint,
+}: {
+  id: string;
+  checked: boolean;
+  onChange: (value: boolean) => void;
+  label: string;
+  hint: string;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Label className="gap-2.5 leading-snug">
+        <Checkbox checked={checked} onCheckedChange={(v) => onChange(v === true)} aria-describedby={`${id}-hint`} />
+        {label}
+      </Label>
+      <p id={`${id}-hint`} className="pl-7.5 text-xs break-words text-muted-foreground">
+        {hint}
+      </p>
+    </div>
   );
 }

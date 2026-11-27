@@ -4,7 +4,9 @@ import { api } from '../api/endpoints';
 import { ApiError, errorMessage } from '../api/client';
 import { setToken, signOutReason } from '../api/auth';
 import { Button } from '../components/ui/button';
-import { Input, Label } from '../components/ui/input';
+import { Input } from '../components/ui/input';
+import { Label } from '../components/ui/label';
+import { FieldError } from '../components/ui/field-error';
 import { LanguageSwitch, ThemeSwitch } from './Shell';
 import { useI18n, type Key } from '../i18n';
 
@@ -88,14 +90,15 @@ export function SignIn() {
                     value={token}
                     onChange={(e) => setTokenValue(e.target.value)}
                     aria-invalid={error ? true : undefined}
-                    aria-describedby={error ? `${errorId} ${hintId}` : hintId}
+                    aria-describedby={
+                      error ? `${errorId}${error.detail ? ` ${errorId}-detail` : ''} ${hintId}` : hintId
+                    }
                     autoFocus
                   />
                 </div>
-                {error && (
-                  <p id={errorId} className="flex flex-col gap-0.5 text-sm text-destructive" role="alert">
-                    <span>{t(error.lead)}</span>
-                    {error.detail && <span className="text-xs break-words opacity-80">{error.detail}</span>}
+                {error?.detail && (
+                  <p id={`${errorId}-detail`} className="text-xs break-words text-destructive/80">
+                    {error.detail}
                   </p>
                 )}
                 <p id={hintId} className="text-xs leading-relaxed text-muted-foreground">
@@ -103,6 +106,7 @@ export function SignIn() {
                     code: (chunks) => <code className="font-mono whitespace-nowrap text-foreground">{chunks}</code>,
                   })}
                 </p>
+                <FieldError id={errorId}>{error && t(error.lead)}</FieldError>
               </div>
               <Button type="submit" size="xl" loading={busy} className="w-full">
                 <LogIn aria-hidden />

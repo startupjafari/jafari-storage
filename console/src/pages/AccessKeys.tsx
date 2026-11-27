@@ -1,14 +1,18 @@
 import { useId, useState, type FormEvent, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { KeyRound, Plus, Power, PowerOff, Trash2 } from 'lucide-react';
+import { KeyRound, Plus, Trash2 } from 'lucide-react';
 import { api, keys } from '../api/endpoints';
 import type { AccessKey, CreatedKey, Role } from '../api/types';
 import { Page, PageHeader } from '../components/ui/page-header';
 import { SectionPanel } from '../components/ui/section-panel';
 import { Badge, type BadgeVariant } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
-import { Checkbox, Input, Radio } from '../components/ui/input';
-import { ChoiceRow, Field, Fieldset } from '../components/ui/field';
+import { Input } from '../components/ui/input';
+import { Field } from '../components/ui/field';
+import { Checkbox } from '../components/ui/checkbox';
+import { Label } from '../components/ui/label';
+import { SegmentedTabs } from '../components/ui/segmented-tabs';
+import { ToggleSwitch } from '../components/ui/toggle-switch';
 import { Alert } from '../components/ui/alert';
 import { EmptyState } from '../components/ui/empty-state';
 import {
@@ -161,10 +165,15 @@ function KeyRow({ k }: { k: AccessKey }) {
       </TableCell>
       <TableCell>
         <TableActions>
-          <Button variant="ghost" size="sm" onClick={() => toggle.mutate()} loading={toggle.isPending}>
-            {active ? <PowerOff aria-hidden /> : <Power aria-hidden />}
-            <ActionLabel>{active ? t('common.disable') : t('common.enable')}</ActionLabel>
-          </Button>
+          {/* The switch keeps clear of the buttons beside it. */}
+          <span className="inline-flex px-2">
+            <ToggleSwitch
+              checked={active}
+              onChange={() => toggle.mutate()}
+              disabled={toggle.isPending}
+              label={t('common.enabledFor', { name: k.accessKeyId })}
+            />
+          </span>
           <Button variant="destructive" size="sm" onClick={() => setConfirmDelete(true)} disabled={remove.isPending}>
             <Trash2 aria-hidden />
             <ActionLabel>{t('common.delete')}</ActionLabel>
@@ -196,6 +205,7 @@ function CreateKeyDialog({ onClose, onCreated }: { onClose: () => void; onCreate
   const [description, setDescription] = useState('');
   const [scope, setScope] = useState<string[]>([]);
   const descId = useId();
+  const scopeId = useId();
   const formId = useId();
   const create = useMutation({
     mutationFn: () =>
@@ -234,39 +244,41 @@ function CreateKeyDialog({ onClose, onCreated }: { onClose: () => void; onCreate
       }
     >
       <form id={formId} onSubmit={submit} className="flex flex-col gap-5">
-        <Fieldset legend={t('accessKeys.role')}>
-          {ROLES.map((r) => (
-            <ChoiceRow key={r} checked={role === r}>
-              <Radio name="role" value={r} checked={role === r} onChange={() => setRole(r)} />
-              <span>
-                <span className="font-medium">{t(`accessKeys.roles.${r}.label`)}</span>{' '}
-                <span className="text-muted-foreground">— {t(`accessKeys.roles.${r}.hint`)}</span>
-              </span>
-            </ChoiceRow>
-          ))}
-        </Fieldset>
-        <Fieldset legend={t('accessKeys.scope')} hint={t('accessKeys.scopeHint')}>
+        <Field
+          label={t('accessKeys.role')}
+          hint={<span className="inline-block first-letter:uppercase">{t(`accessKeys.roles.${role}.hint`)}</span>}
+        >
+          <SegmentedTabs
+            items={ROLES.map((r) => ({ value: r, label: t(`accessKeys.roles.${r}.label`) }))}
+            value={role}
+            onChange={setRole}
+            aria-label={t('accessKeys.role')}
+            stretch
+          />
+        </Field>
+        <div role="group" aria-labelledby={`${scopeId}-label`} className="flex min-w-0 flex-col gap-2">
+          <Label id={`${scopeId}-label`}>{t('accessKeys.scope')}</Label>
+          <p className="text-xs text-muted-foreground">{t('accessKeys.scopeHint')}</p>
           {buckets.isPending && <span className="text-xs text-muted-foreground">{t('accessKeys.loadingBuckets')}</span>}
           {buckets.data && buckets.data.buckets.length === 0 && (
             <span className="text-xs text-muted-foreground">{t('accessKeys.noBuckets')}</span>
           )}
-          <div className="flex flex-wrap gap-2">
-            {buckets.data?.buckets.map((b) => (
-              <label
-                key={b.name}
-                className="flex cursor-pointer items-center gap-2 rounded-xl border border-border px-3 py-2 text-sm hover:bg-muted/40 has-[:checked]:border-primary/50 has-[:checked]:bg-primary/5"
-              >
-                <Checkbox
-                  checked={scope.includes(b.name)}
-                  onChange={(e) =>
-                    setScope((s) => (e.target.checked ? [...s, b.name] : s.filter((x) => x !== b.name)))
-                  }
-                />
-                {b.name}
-              </label>
-            ))}
-          </div>
-        </Fieldset>
+          {buckets.data && buckets.data.buckets.length > 0 && (
+            <div className="flex flex-wrap gap-x-5 gap-y-3 pt-1">
+              {buckets.data.buckets.map((b) => (
+                <Label key={b.name} className="gap-2 font-normal">
+                  <Checkbox
+                    checked={scope.includes(b.name)}
+                    onCheckedChange={(v) =>
+                      setScope((s) => (v === true ? [...s, b.name] : s.filter((x) => x !== b.name)))
+                    }
+                  />
+                  {b.name}
+                </Label>
+              ))}
+            </div>
+          )}
+        </div>
         <Field id={descId} label={t('accessKeys.description')} hint={t('accessKeys.descriptionHint')}>
           <Input
             id={descId}

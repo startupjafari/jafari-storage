@@ -8,7 +8,11 @@ import { Page, PageHeader } from '../components/ui/page-header';
 import { SectionPanel } from '../components/ui/section-panel';
 import { Badge, type BadgeVariant } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
-import { Input, NativeSelect, Textarea } from '../components/ui/input';
+import { Input } from '../components/ui/input';
+import { Textarea } from '../components/ui/textarea';
+import { Label } from '../components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 import { Field } from '../components/ui/field';
 import { EmptyState } from '../components/ui/empty-state';
 import {
@@ -157,33 +161,26 @@ function IntentHistoryCard({ name, onEdit }: { name: string; onEdit: (current: R
         (() => {
           const shown = history.data.versions.find((v) => v.version === version) ?? history.data.current;
           return (
-            <>
-              <div className="flex flex-wrap items-center gap-1 rounded-xl border border-border bg-muted/50 p-1" role="group" aria-label={t('intents.versionsLabel')}>
+            <Tabs value={String(shown.version)} onValueChange={(v) => setVersion(Number(v))}>
+              <TabsList aria-label={t('intents.versionsLabel')}>
                 {history.data.versions.map((v) => (
-                  <button
-                    key={v.version}
-                    type="button"
-                    className={cn(
-                      'rounded-lg px-3 py-1.5 text-xs font-medium outline-none focus-visible:ring-4 focus-visible:ring-ring/20',
-                      v.version === shown.version
-                        ? 'bg-background text-foreground shadow-sm'
-                        : 'text-muted-foreground hover:text-foreground',
-                    )}
-                    aria-pressed={v.version === shown.version}
-                    onClick={() => setVersion(v.version)}
-                  >
+                  <TabsTrigger key={v.version} value={String(v.version)}>
                     {v.builtin ? t('intents.builtin') : `v${v.version}`}
                     {v.version === history.data.current.version && ` ${t('intents.current')}`}
-                  </button>
+                  </TabsTrigger>
                 ))}
-              </div>
-              <p className="text-xs text-muted-foreground">
-                {shown.builtin
-                  ? t('intents.builtinPolicy')
-                  : rich('intents.storedAt', { time: <RelativeTime iso={shown.createdAt} /> })}
-              </p>
-              <JsonBlock value={shown.policy} />
-            </>
+              </TabsList>
+              {history.data.versions.map((v) => (
+                <TabsContent key={v.version} value={String(v.version)} className="flex flex-col gap-3">
+                  <p className="text-xs text-muted-foreground">
+                    {v.builtin
+                      ? t('intents.builtinPolicy')
+                      : rich('intents.storedAt', { time: <RelativeTime iso={v.createdAt} /> })}
+                  </p>
+                  <JsonBlock value={v.policy} />
+                </TabsContent>
+              ))}
+            </Tabs>
           );
         })()
       )}
@@ -209,6 +206,9 @@ function PolicyEditor({
   const queryClient = useQueryClient();
   const [name, setName] = useState(initialName);
   const [text, setText] = useState(initial);
+  // The name's problem and the policy's (client checks or the server's verdict) belong to
+  // their own fields (StudentHub §10.3).
+  const [nameError, setNameError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const nameId = useId();
   const textId = useId();
@@ -233,9 +233,11 @@ function PolicyEditor({
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!INTENT_NAME.test(name)) {
-      setError(t('intents.editor.errorName'));
+      setNameError(t('intents.editor.errorName'));
+      setError(null);
       return;
     }
+    setNameError(null);
     try {
       const parsed: unknown = JSON.parse(text);
       if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
@@ -269,11 +271,22 @@ function PolicyEditor({
     >
       <form id={formId} onSubmit={submit} noValidate className="flex flex-col gap-4">
         {isNew && (
-          <Field id={nameId} label={t('intents.editor.name')} hint={t('intents.editor.nameHint')}>
+          <Field
+            id={nameId}
+            label={t('intents.editor.name')}
+            hint={t('intents.editor.nameHint')}
+            error={nameError}
+            errorId={`${nameId}-error`}
+          >
             <Input
               id={nameId}
               value={name}
-              onChange={(e) => setName(e.target.value.trim())}
+              aria-invalid={nameError ? true : undefined}
+              aria-describedby={nameError ? `${nameId}-error` : undefined}
+              onChange={(e) => {
+                setName(e.target.value.trim());
+                if (nameError) setNameError(null);
+              }}
               placeholder={t('intents.editor.namePlaceholder')}
             />
           </Field>
@@ -287,6 +300,7 @@ function PolicyEditor({
         >
           <Textarea
             id={textId}
+            size="lg"
             className="min-h-72 font-mono text-xs leading-relaxed md:text-xs"
             value={text}
             onChange={(e) => {
@@ -317,6 +331,8 @@ const JOB_PAGE = 50;
 function JobsCard() {
   const { t, e } = useI18n();
   const [state, setState] = useState<JobState | ''>('');
+  // "All states": Radix items cannot have an empty value.
+  const ALL = 'all';
   const stateId = useId();
   const filters = { state: state || undefined };
   const jobs = useInfiniteQuery({
@@ -336,23 +352,22 @@ function JobsCard() {
       subtitle={t('intents.jobs.subtitle')}
       actions={
         <div className="flex items-center gap-2">
-          <label htmlFor={stateId} className="text-xs text-muted-foreground">
+          <Label htmlFor={stateId} className="text-xs font-normal text-muted-foreground">
             {t('intents.jobs.state')}
-          </label>
-          <NativeSelect
-            id={stateId}
-            size="sm"
-            className="w-36"
-            value={state}
-            onChange={(event) => setState(event.target.value as JobState | '')}
-          >
-            <option value="">{t('intents.jobs.all')}</option>
-            {JOB_STATES.map((s) => (
-              <option key={s} value={s}>
-                {e('jobState', s)}
-              </option>
-            ))}
-          </NativeSelect>
+          </Label>
+          <Select value={state || ALL} onValueChange={(v) => setState(v === ALL ? '' : (v as JobState))}>
+            <SelectTrigger id={stateId} size="sm" className="w-36">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL}>{t('intents.jobs.all')}</SelectItem>
+              {JOB_STATES.map((s) => (
+                <SelectItem key={s} value={s}>
+                  {e('jobState', s)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
       }
       flush

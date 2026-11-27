@@ -210,8 +210,12 @@ describe('access keys', () => {
     expect(await screen.findByText('No access keys yet')).toBeInTheDocument();
     await u.click(screen.getByRole('button', { name: 'Create key' }));
     const dialog = await screen.findByRole('dialog', { name: 'Create access key' });
-    await u.click(within(dialog).getByLabelText(/Read-only/));
-    await u.click(await within(dialog).findByLabelText('photos'));
+    const role = within(dialog).getByRole('group', { name: 'Role' });
+    await u.click(within(role).getByRole('button', { name: 'Read-only' }));
+    expect(within(role).getByRole('button', { name: 'Read-only' })).toHaveAttribute('aria-pressed', 'true');
+    const photos = await within(dialog).findByRole('checkbox', { name: 'photos' });
+    await u.click(photos);
+    expect(photos).toBeChecked();
     await u.type(within(dialog).getByLabelText('Description'), 'ci');
     await u.click(within(dialog).getByRole('button', { name: 'Create key' }));
 
@@ -296,7 +300,11 @@ describe('search', () => {
     const { container } = renderAt('/search');
     const box = await screen.findByLabelText('Query');
     await screen.findByText('none (text search only)');
-    await u.selectOptions(screen.getByLabelText('Mode'), 'text');
+    await u.click(screen.getByRole('combobox', { name: 'Mode' }));
+    // Semantic and hybrid need an embedder: the node has none.
+    expect(await screen.findByRole('option', { name: 'Semantic' })).toHaveAttribute('aria-disabled', 'true');
+    await u.click(screen.getByRole('option', { name: 'Text' }));
+    expect(screen.getByRole('combobox', { name: 'Mode' })).toHaveTextContent('Text');
     await u.type(box, 'budget');
     await u.click(screen.getByRole('button', { name: 'Search' }));
     expect(await screen.findByText('docs/reports/q3.txt')).toBeInTheDocument();
@@ -305,5 +313,106 @@ describe('search', () => {
     const query = calls.find((c) => c.path === '/admin/v1/search/query')?.query;
     expect(query?.get('q')).toBe('budget');
     expect(query?.get('mode')).toBe('text');
+  });
+});
+
+const CLUSTER = {
+  enabled: false,
+  node: { id: 'n1', zone: 'a', jurisdiction: 'kz', url: 'http://n1:9100' },
+  replicas: 1,
+  writeQuorum: 1,
+  nodeTimeoutSecs: 30,
+  nodes: [],
+  locations: [],
+};
+
+describe('form controls', () => {
+  it('turns an access key off with its switch', async () => {
+    setToken('t');
+    const { calls } = mockApi({
+      'GET /admin/v1/info': INFO,
+      'GET /admin/v1/access-keys': {
+        accessKeys: [
+          {
+            accessKeyId: 'JSAKONE',
+            role: 'read-write',
+            status: 'active',
+            bucketScope: null,
+            description: null,
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      },
+      'PATCH /admin/v1/access-keys/JSAKONE': () => json({}, 200),
+    });
+    const u = user();
+    renderAt('/access-keys');
+    const toggle = await screen.findByRole('switch', { name: 'Enabled: JSAKONE' });
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await u.click(toggle);
+    await waitFor(() => expect(calls.some((c) => c.method === 'PATCH')).toBe(true));
+    expect(JSON.parse(calls.find((c) => c.method === 'PATCH')?.body ?? '{}')).toEqual({ status: 'disabled' });
+  });
+
+  it('puts a backend form error on its field and moves it as the form is fixed', async () => {
+    setToken('t');
+    const { calls } = mockApi({
+      'GET /admin/v1/info': INFO,
+      'GET /admin/v1/cluster': CLUSTER,
+      'GET /admin/v1/backends': { backends: [] },
+    });
+    const u = user();
+    renderAt('/backends');
+    await u.click(await screen.findByRole('button', { name: 'Add backend' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Add backend' });
+    const name = within(dialog).getByLabelText('Name');
+    expect(name).not.toHaveAttribute('aria-invalid');
+    await u.click(within(dialog).getByRole('button', { name: 'Add backend' }));
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Name: 1-32');
+    expect(name).toHaveAttribute('aria-invalid', 'true');
+    await u.type(name, 'r2-eu');
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Endpoint is required');
+    expect(name).not.toHaveAttribute('aria-invalid');
+    expect(within(dialog).getByLabelText('Endpoint')).toHaveAttribute('aria-invalid', 'true');
+
+    // The kind is a StudentHub select; the flags are checkboxes.
+    await u.click(within(dialog).getByRole('combobox', { name: 'Kind' }));
+    await u.click(await screen.findByRole('option', { name: 'MinIO (minio)' }));
+    expect(within(dialog).getByRole('combobox', { name: 'Kind' })).toHaveTextContent('MinIO');
+    const pathStyle = within(dialog).getByRole('checkbox', { name: 'Path-style addressing' });
+    expect(pathStyle).toBeChecked();
+    await u.click(pathStyle);
+    expect(pathStyle).not.toBeChecked();
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+  });
+
+  it('asks for a bucket and a backend before starting a migration and switches the mode', async () => {
+    setToken('t');
+    const { calls } = mockApi({
+      'GET /admin/v1/info': INFO,
+      'GET /admin/v1/cluster': CLUSTER,
+      'GET /admin/v1/migrations': { migrations: [] },
+      'GET /admin/v1/backends': { backends: [] },
+      'GET /admin/v1/buckets': { buckets: [] },
+    });
+    const u = user();
+    renderAt('/migrations');
+    await u.click(await screen.findByRole('button', { name: 'Start migration' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Start migration' });
+    await u.click(within(dialog).getByRole('button', { name: 'Start' }));
+    const alerts = within(dialog).getAllByRole('alert');
+    expect(alerts.map((a) => a.textContent)).toEqual(['Choose a bucket', 'Choose a backend']);
+    expect(within(dialog).getByRole('combobox', { name: 'Bucket' })).toHaveAttribute('aria-invalid', 'true');
+
+    const mode = within(dialog).getByRole('group', { name: 'Mode' });
+    expect(within(mode).getByRole('button', { name: 'Copy' })).toHaveAttribute('aria-pressed', 'true');
+    await u.click(within(mode).getByRole('button', { name: 'Move' }));
+    expect(within(mode).getByRole('button', { name: 'Move' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(dialog).getByText(/then remove the copies/)).toBeInTheDocument();
+
+    // An empty list says so instead of opening an empty frame.
+    await u.click(within(dialog).getByRole('combobox', { name: 'Bucket' }));
+    expect(await screen.findByText('Empty')).toBeInTheDocument();
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
   });
 });

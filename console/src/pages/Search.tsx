@@ -8,7 +8,8 @@ import { Page, PageHeader } from '../components/ui/page-header';
 import { SectionPanel } from '../components/ui/section-panel';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
-import { Input, NativeSelect } from '../components/ui/input';
+import { Input } from '../components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Field } from '../components/ui/field';
 import { EmptyState } from '../components/ui/empty-state';
 import { QueryView } from '../components/states';
@@ -26,6 +27,8 @@ interface Params {
 }
 
 const MODES: SearchMode[] = ['hybrid', 'text', 'semantic'];
+/** "All buckets" in the bucket filter: Radix items cannot be empty, and no bucket name has a `*`. */
+const ALL = '*';
 
 /** The folder part of a key, for linking to the object browser. */
 function folderOf(key: string): string | undefined {
@@ -107,28 +110,36 @@ export function SearchPage() {
             </Field>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <Field id={ids.mode} label={t('search.mode')}>
-                <NativeSelect
-                  id={ids.mode}
-                  size="md"
-                  value={draft.mode}
-                  onChange={(e) => setDraft({ ...draft, mode: e.target.value as SearchMode })}
-                >
-                  {MODES.map((m) => (
-                    <option key={m} value={m} disabled={m !== 'text' && status.isSuccess && !semanticAvailable}>
-                      {e('searchMode', m)}
-                    </option>
-                  ))}
-                </NativeSelect>
+                <Select value={draft.mode} onValueChange={(v) => setDraft({ ...draft, mode: v as SearchMode })}>
+                  <SelectTrigger id={ids.mode} size="md">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {MODES.map((m) => (
+                      <SelectItem key={m} value={m} disabled={m !== 'text' && status.isSuccess && !semanticAvailable}>
+                        {e('searchMode', m)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </Field>
               <Field id={ids.bucket} label={t('search.bucket')}>
-                <NativeSelect id={ids.bucket} size="md" value={draft.bucket} onChange={(e) => setDraft({ ...draft, bucket: e.target.value })}>
-                  <option value="">{t('search.allBuckets')}</option>
-                  {buckets.data?.buckets.map((b) => (
-                    <option key={b.name} value={b.name}>
-                      {b.name}
-                    </option>
-                  ))}
-                </NativeSelect>
+                <Select
+                  value={draft.bucket || ALL}
+                  onValueChange={(v) => setDraft({ ...draft, bucket: v === ALL ? '' : v })}
+                >
+                  <SelectTrigger id={ids.bucket} size="md">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ALL}>{t('search.allBuckets')}</SelectItem>
+                    {buckets.data?.buckets.map((b) => (
+                      <SelectItem key={b.name} value={b.name}>
+                        {b.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </Field>
               <Field id={ids.prefix} label={t('search.prefix')}>
                 <Input

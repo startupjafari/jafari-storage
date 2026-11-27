@@ -26,7 +26,7 @@ import { api, keys } from '../api/endpoints';
 import { signOut } from '../api/auth';
 import { useTheme, type ThemeChoice } from '../lib/theme';
 import { LOCALE_INFO, useI18n, type Key, type Locale } from '../i18n';
-import { Flag } from '../components/ui/flag';
+import { Flag, type FlagCode } from '../components/ui/flag';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { cn } from '../lib/utils';
 import { formatDateTime } from '../lib/format';
@@ -94,20 +94,22 @@ function Brand() {
 }
 
 
-/** Light / dark / system, as StudentHub's theme select: icon and name. */
+/** Light / dark / system: StudentHub's theme select (account settings), icon and name. */
 export function ThemeSwitch({ className }: { className?: string }) {
   const { choice, setChoice } = useTheme();
   const { t } = useI18n();
   return (
     <Select value={choice} onValueChange={(v) => setChoice(v as ThemeChoice)}>
-      <SelectTrigger aria-label={t('theme.label')} className={cn('w-44', className)}>
+      <SelectTrigger aria-label={t('theme.label')} className={cn('h-10 w-44 gap-1.5', className)}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        {THEMES.map((theme) => (
-          <SelectItem key={theme.value} value={theme.value}>
-            <theme.icon className="size-4 text-muted-foreground" aria-hidden />
-            {t(theme.short)}
+        {THEMES.map(({ value, short, icon: Icon }) => (
+          <SelectItem key={value} value={value}>
+            <span className="flex items-center gap-2">
+              <Icon className="size-4" aria-hidden />
+              {t(short)}
+            </span>
           </SelectItem>
         ))}
       </SelectContent>
@@ -116,21 +118,23 @@ export function ThemeSwitch({ className }: { className?: string }) {
 }
 
 /**
- * The interface language, as StudentHub's language select: a flag and each language's
- * own name (endonyms are never translated). Same order as StudentHub.
+ * The interface language: StudentHub's language select, a flag and each language's own
+ * name (endonyms are never translated). Same order as StudentHub.
  */
 export function LanguageSwitch({ className }: { className?: string }) {
   const { locale, setLocale, t } = useI18n();
   return (
     <Select value={locale} onValueChange={(v) => setLocale(v as Locale)}>
-      <SelectTrigger aria-label={t('language.label')} lang={locale} className={cn('w-44', className)}>
+      <SelectTrigger aria-label={t('language.label')} lang={locale} className={cn('h-10 w-44 gap-1.5', className)}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
         {MENU_LOCALES.map((l) => (
           <SelectItem key={l} value={l} lang={l}>
-            <Flag locale={l} />
-            {LOCALE_INFO[l].name}
+            <span className="flex items-center gap-2">
+              <Flag code={FLAG[l]} />
+              {LOCALE_INFO[l].name}
+            </span>
           </SelectItem>
         ))}
       </SelectContent>
@@ -138,6 +142,8 @@ export function LanguageSwitch({ className }: { className?: string }) {
   );
 }
 
+/** StudentHub's flag codes: Kazakh is the Kazakhstan flag (`kz`). */
+const FLAG: Record<Locale, FlagCode> = { en: 'en', ru: 'ru', kk: 'kz' };
 const MENU_LOCALES: Locale[] = ['ru', 'kk', 'en'];
 
 function NodeChip() {

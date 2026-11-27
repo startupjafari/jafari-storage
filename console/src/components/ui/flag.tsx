@@ -1,16 +1,15 @@
 import { useId } from 'react';
 import { cn } from '../../lib/utils';
-import type { Locale } from '../../i18n';
 
-/**
- * StudentHub's inline SVG flags (emoji flags do not render on Windows): Russia for
- * Russian, Kazakhstan for Kazakh, the United Kingdom for English. A rounded ~4:3 tile.
- */
-export function Flag({ locale, className }: { locale: Locale; className?: string }) {
+export type FlagCode = 'ru' | 'kz' | 'en';
+
+// StudentHub's flags (shared/ui/flag.tsx): inline SVG, because emoji flags do not render
+// on Windows (Chrome draws the letter code). A rounded ~4:3 tile.
+export function Flag({ code, className }: { code: FlagCode; className?: string }) {
   const uid = useId();
   const cls = cn('inline-block h-3.5 w-5 shrink-0 rounded-[3px] ring-1 ring-black/10', className);
 
-  if (locale === 'ru') {
+  if (code === 'ru') {
     return (
       <svg viewBox="0 0 24 18" className={cls} aria-hidden preserveAspectRatio="none">
         <rect width="24" height="6" y="0" fill="#ffffff" />
@@ -20,7 +19,7 @@ export function Flag({ locale, className }: { locale: Locale; className?: string
     );
   }
 
-  if (locale === 'kk') {
+  if (code === 'kz') {
     return (
       <svg viewBox="0 0 24 18" className={cls} aria-hidden preserveAspectRatio="none">
         <rect width="24" height="18" fill="#00afca" />
@@ -35,6 +34,7 @@ export function Flag({ locale, className }: { locale: Locale; className?: string
     );
   }
 
+  // en: the United Kingdom (Union Jack), compact standard layout.
   const s = `s-${uid}`;
   const t = `t-${uid}`;
   return (

@@ -9,8 +9,10 @@ import { Page, PageHeader } from '../components/ui/page-header';
 import { SectionPanel } from '../components/ui/section-panel';
 import { Badge, type BadgeVariant } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
-import { Input, NativeSelect, Radio } from '../components/ui/input';
-import { ChoiceRow, Field, Fieldset } from '../components/ui/field';
+import { Input } from '../components/ui/input';
+import { Field } from '../components/ui/field';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
+import { SegmentedTabs } from '../components/ui/segmented-tabs';
 import { Alert } from '../components/ui/alert';
 import { EmptyState } from '../components/ui/empty-state';
 import {
@@ -295,8 +297,14 @@ function StartDialog({ onClose }: { onClose: () => void }) {
   const [backend, setBackend] = useState('');
   const [mode, setMode] = useState<MigrationMode>('copy');
   const [error, setError] = useState<string | null>(null);
+  // Field errors appear after the first attempt to start (StudentHub §10.3).
+  const [submitted, setSubmitted] = useState(false);
   const id = useId();
   const formId = useId();
+  const fieldErrors = {
+    bucket: submitted && !bucket ? t('migrations.chooseBucket') : undefined,
+    backend: submitted && !backend ? t('migrations.chooseBackend') : undefined,
+  };
   const enabledBackends = (backends.data?.backends ?? []).filter((b) => b.enabled);
 
   const start = useMutation({
@@ -311,11 +319,9 @@ function StartDialog({ onClose }: { onClose: () => void }) {
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!bucket || !backend) {
-      setError(t('migrations.chooseError'));
-      return;
-    }
+    setSubmitted(true);
     setError(null);
+    if (!bucket || !backend) return;
     start.mutate();
   }
 
@@ -336,16 +342,20 @@ function StartDialog({ onClose }: { onClose: () => void }) {
       }
     >
       <form id={formId} onSubmit={submit} noValidate className="flex flex-col gap-4">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Field id={`${id}-bucket`} label={t('migrations.bucket')}>
-            <NativeSelect id={`${id}-bucket`} value={bucket} onChange={(event) => setBucket(event.target.value)}>
-              <option value="">{t('common.choose')}</option>
-              {buckets.data?.buckets.map((b) => (
-                <option key={b.name} value={b.name}>
-                  {b.name}
-                </option>
-              ))}
-            </NativeSelect>
+        <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">
+          <Field id={`${id}-bucket`} label={t('migrations.bucket')} error={fieldErrors.bucket}>
+            <Select value={bucket} onValueChange={setBucket}>
+              <SelectTrigger id={`${id}-bucket`} aria-invalid={fieldErrors.bucket ? true : undefined}>
+                <SelectValue placeholder={t('common.choose')} />
+              </SelectTrigger>
+              <SelectContent>
+                {buckets.data?.buckets.map((b) => (
+                  <SelectItem key={b.name} value={b.name}>
+                    {b.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </Field>
           <Field id={`${id}-prefix`} label={t('migrations.prefix')} hint={t('migrations.prefixHint')}>
             <Input
@@ -360,27 +370,30 @@ function StartDialog({ onClose }: { onClose: () => void }) {
           id={`${id}-backend`}
           label={t('migrations.backend')}
           hint={backends.data && enabledBackends.length === 0 ? t('migrations.noBackend') : undefined}
+          error={fieldErrors.backend}
         >
-          <NativeSelect id={`${id}-backend`} value={backend} onChange={(event) => setBackend(event.target.value)}>
-            <option value="">{t('common.choose')}</option>
-            {enabledBackends.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name} ({b.kind}, {b.jurisdiction})
-              </option>
-            ))}
-          </NativeSelect>
+          <Select value={backend} onValueChange={setBackend}>
+            <SelectTrigger id={`${id}-backend`} aria-invalid={fieldErrors.backend ? true : undefined}>
+              <SelectValue placeholder={t('common.choose')} />
+            </SelectTrigger>
+            <SelectContent>
+              {enabledBackends.map((b) => (
+                <SelectItem key={b.id} value={b.id}>
+                  {b.name} ({b.kind}, {b.jurisdiction})
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </Field>
-        <Fieldset legend={t('migrations.mode')}>
-          {MODES.map((m) => (
-            <ChoiceRow key={m} checked={mode === m}>
-              <Radio name="mode" value={m} checked={mode === m} onChange={() => setMode(m)} />
-              <span>
-                <span className="font-medium">{e('migrationMode', m)}</span>
-                <span className="block text-xs text-muted-foreground">{t(`migrations.modes.${m}`)}</span>
-              </span>
-            </ChoiceRow>
-          ))}
-        </Fieldset>
+        <Field label={t('migrations.mode')} hint={t(`migrations.modes.${mode}`)}>
+          <SegmentedTabs
+            items={MODES.map((m) => ({ value: m, label: e('migrationMode', m) }))}
+            value={mode}
+            onChange={setMode}
+            aria-label={t('migrations.mode')}
+            stretch
+          />
+        </Field>
         {error && (
           <Alert variant="destructive" role="alert">
             {error}

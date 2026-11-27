@@ -5,6 +5,7 @@ import { ConfirmDialog } from './dialog';
 import { Button } from './ui/button';
 import { Field } from './ui/field';
 import { Input } from './ui/input';
+import { FieldError } from './ui/field-error';
 import { Progress, usageTone } from './ui/progress';
 import { None } from './data';
 import { useI18n } from '../i18n';
@@ -58,7 +59,8 @@ export function QuotaEditor({ quota, busy, onSave, onClear, clearMessage }: Prop
   const { t, locale } = useI18n();
   const [bytes, setBytes] = useState(quota?.maxBytes != null ? exactBytes(quota.maxBytes, locale) : '');
   const [objects, setObjects] = useState(quota?.maxObjects != null ? String(quota.maxObjects) : '');
-  const [error, setError] = useState<string | null>(null);
+  // Each problem sits at its field; "nothing set" belongs to the form (StudentHub §10.3).
+  const [error, setError] = useState<{ field: 'bytes' | 'objects' | 'form'; message: string } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const bytesId = useId();
   const objectsId = useId();
@@ -71,19 +73,19 @@ export function QuotaEditor({ quota, busy, onSave, onClear, clearMessage }: Prop
     if (bytes.trim()) {
       maxBytes = parseBytes(bytes);
       if (maxBytes === null) {
-        setError(t('quota.errorSize'));
+        setError({ field: 'bytes', message: t('quota.errorSize') });
         return;
       }
     }
     if (objects.trim()) {
       if (!/^\d+$/.test(objects.trim())) {
-        setError(t('quota.errorObjects'));
+        setError({ field: 'objects', message: t('quota.errorObjects') });
         return;
       }
       maxObjects = Number(objects.trim());
     }
     if (maxBytes === null && maxObjects === null) {
-      setError(t('quota.errorEmpty'));
+      setError({ field: 'form', message: t('quota.errorEmpty') });
       return;
     }
     setError(null);
@@ -92,34 +94,42 @@ export function QuotaEditor({ quota, busy, onSave, onClear, clearMessage }: Prop
 
   return (
     <form className="flex flex-col gap-4" onSubmit={submit} noValidate>
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <Field id={bytesId} label={t('quota.maxSize')} hint={t('quota.maxSizeHint')}>
+      <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">
+        <Field
+          id={bytesId}
+          label={t('quota.maxSize')}
+          hint={t('quota.maxSizeHint')}
+          error={error?.field === 'bytes' ? error.message : undefined}
+          errorId={`${errorId}-bytes`}
+        >
           <Input
             id={bytesId}
             value={bytes}
             onChange={(e) => setBytes(e.target.value)}
             placeholder={t('quota.maxSizePlaceholder')}
-            aria-invalid={error ? true : undefined}
-            aria-describedby={error ? errorId : undefined}
+            aria-invalid={error && error.field !== 'objects' ? true : undefined}
+            aria-describedby={error && error.field !== 'objects' ? `${errorId}-${error.field}` : undefined}
           />
         </Field>
-        <Field id={objectsId} label={t('quota.maxObjects')} hint={t('quota.maxObjectsHint')}>
+        <Field
+          id={objectsId}
+          label={t('quota.maxObjects')}
+          hint={t('quota.maxObjectsHint')}
+          error={error?.field === 'objects' ? error.message : undefined}
+          errorId={`${errorId}-objects`}
+        >
           <Input
             id={objectsId}
             value={objects}
             onChange={(e) => setObjects(e.target.value)}
             placeholder={t('quota.maxObjectsPlaceholder')}
             inputMode="numeric"
-            aria-invalid={error ? true : undefined}
-            aria-describedby={error ? errorId : undefined}
+            aria-invalid={error && error.field !== 'bytes' ? true : undefined}
+            aria-describedby={error && error.field !== 'bytes' ? `${errorId}-${error.field}` : undefined}
           />
         </Field>
       </div>
-      {error && (
-        <p id={errorId} className="text-sm text-destructive" role="alert">
-          {error}
-        </p>
-      )}
+      <FieldError id={`${errorId}-form`}>{error?.field === 'form' && error.message}</FieldError>
       <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
         {quota ? (
           <Button variant="destructive" disabled={busy} onClick={() => setConfirmClear(true)}>

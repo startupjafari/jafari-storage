@@ -7,7 +7,8 @@ import { Page, PageHeader } from '../components/ui/page-header';
 import { SectionPanel } from '../components/ui/section-panel';
 import { Badge, type BadgeVariant } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
-import { Input, NativeSelect } from '../components/ui/input';
+import { Input } from '../components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Field } from '../components/ui/field';
 import { EmptyState } from '../components/ui/empty-state';
 import { Table, TableBody, TableCell, TableContainer, TableHead, TableHeader, TableRow } from '../components/ui/table';
@@ -63,6 +64,9 @@ const WINDOWS = [
 
 type Window = (typeof WINDOWS)[number]['value'];
 
+const OUTCOMES: AuditOutcome[] = ['success', 'failure', 'denied'];
+/** "Any outcome": Radix items cannot have an empty value. */
+const ANY = 'any';
 const OUTCOME_TONE: Record<AuditOutcome, BadgeVariant> = { success: 'success', failure: 'destructive', denied: 'warning' };
 const PAGE = 100;
 
@@ -151,31 +155,36 @@ export function AuditPage() {
             />
           </Field>
           <Field id={ids.outcome} label={t('audit.outcome')}>
-            <NativeSelect
-              id={ids.outcome}
-              size="md"
-              value={draft.outcome}
-              onChange={(event) => setDraft({ ...draft, outcome: event.target.value as AuditOutcome | '' })}
+            <Select
+              value={draft.outcome || ANY}
+              onValueChange={(v) => setDraft({ ...draft, outcome: v === ANY ? '' : (v as AuditOutcome) })}
             >
-              <option value="">{t('audit.any')}</option>
-              <option value="success">{e('outcome', 'success')}</option>
-              <option value="failure">{e('outcome', 'failure')}</option>
-              <option value="denied">{e('outcome', 'denied')}</option>
-            </NativeSelect>
+              <SelectTrigger id={ids.outcome} size="md">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ANY}>{t('audit.any')}</SelectItem>
+                {OUTCOMES.map((o) => (
+                  <SelectItem key={o} value={o}>
+                    {e('outcome', o)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </Field>
           <Field id={ids.window} label={t('audit.time')}>
-            <NativeSelect
-              id={ids.window}
-              size="md"
-              value={draft.window}
-              onChange={(event) => setDraft({ ...draft, window: event.target.value as Window })}
-            >
-              {WINDOWS.map((w) => (
-                <option key={w.value} value={w.value}>
-                  {t(`audit.windows.${w.value}`)}
-                </option>
-              ))}
-            </NativeSelect>
+            <Select value={draft.window} onValueChange={(v) => setDraft({ ...draft, window: v as Window })}>
+              <SelectTrigger id={ids.window} size="md">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {WINDOWS.map((w) => (
+                  <SelectItem key={w.value} value={w.value}>
+                    {t(`audit.windows.${w.value}`)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </Field>
           <div className="flex gap-2 sm:col-span-2 lg:col-span-1">
             <Button type="button" variant="ghost" size="md" onClick={reset}>
