@@ -584,6 +584,7 @@ async fn intent_header_is_recorded() {
         .put_object()
         .bucket("media")
         .key("posts/123/photo.jpg")
+        .content_type("image/jpeg")
         .body(ByteStream::from_static(b"jpeg bytes"))
         .customize()
         .mutate_request(|req| {
@@ -620,4 +621,78 @@ async fn intent_header_is_recorded() {
             .and_then(|v| v.to_str().ok()),
         Some("social-feed")
     );
+}
+
+#[tokio::test]
+async fn adaptive_governor_sheds_uploads_and_pauses_background_work() {
+    use storage_core::governor::{Mode, Priority, Signals};
+    let node = TestNode::start().await;
+    node.bucket("gov").await;
+    let adaptive = node.runtime().governor.adaptive();
+    let snapshot = || async {
+        json_of(
+            reqwest::Client::new()
+                .get(format!("{}/admin/v1/governor", node.admin))
+                .bearer_auth(ADMIN_TOKEN)
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await
+    };
+    assert_eq!(snapshot().await["mode"], "balanced");
+
+    // Sustained overload drives the node into critical mode.
+    for _ in 0..20 {
+        adaptive.observe(Signals {
+            memory: Some(0.99),
+            ..Default::default()
+        });
+    }
+    assert_eq!(adaptive.mode(), Mode::Critical);
+    let view = snapshot().await;
+    assert_eq!(view["mode"], "critical");
+    assert_eq!(view["uploadShare"], 0.25);
+    assert!(!adaptive.allows(Priority::Derived));
+    assert!(!adaptive.allows(Priority::Maintenance));
+
+    // Uploads beyond a quarter of the capacity are shed with SlowDown,
+    // reads keep working.
+    let governor = node.runtime().governor.clone();
+    let quarter = governor.limits().max_concurrent_uploads.div_ceil(4);
+    let mut held = Vec::new();
+    for _ in 0..quarter {
+        held.push(
+            governor
+                .admit(storage_core::governor::TransferClass::Upload)
+                .await
+                .unwrap(),
+        );
+    }
+    let err = node
+        .client
+        .put_object()
+        .bucket("gov")
+        .key("k")
+        .body(ByteStream::from_static(b"x"))
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(code_of(&err), "SlowDown");
+    drop(held);
+    node.client
+        .put_object()
+        .bucket("gov")
+        .key("k")
+        .body(ByteStream::from_static(b"x"))
+        .send()
+        .await
+        .unwrap();
+    node.client
+        .get_object()
+        .bucket("gov")
+        .key("k")
+        .send()
+        .await
+        .unwrap();
 }

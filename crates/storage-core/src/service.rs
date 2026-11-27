@@ -39,6 +39,8 @@ pub struct StorageCore {
     pub(crate) blobs: Arc<dyn BlobStore>,
     pub(crate) limits: CoreLimits,
     pub(crate) region: String,
+    /// Runs one job inline (instant renditions); set by the server.
+    pub(crate) renderer: std::sync::OnceLock<Arc<dyn crate::intent::Renderer>>,
 }
 
 /// Result of the ingest pipeline: a durable, placed, *pending* blob (or none
@@ -63,7 +65,13 @@ impl StorageCore {
             blobs,
             limits,
             region: region.into(),
+            renderer: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Install the job executor used for instant renditions.
+    pub fn set_renderer(&self, renderer: Arc<dyn crate::intent::Renderer>) {
+        let _ = self.renderer.set(renderer);
     }
 
     pub fn metadata(&self) -> &Arc<dyn MetadataStore> {

@@ -706,6 +706,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "blurhash"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e79769241dcd44edf79a732545e8b5cec84c247ac060f5252cd51885d093a8fc"
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2932,10 +2938,12 @@ version = "0.1.0"
 dependencies = [
  "aws-credential-types",
  "aws-sdk-s3",
+ "aws-sigv4",
  "aws-smithy-http-client",
  "base64 0.23.1",
  "chrono",
  "hex",
+ "http 1.5.0",
  "md-5",
  "rcgen",
  "reqwest",
@@ -3442,6 +3450,7 @@ dependencies = [
  "sha2",
  "storage-auth",
  "storage-core",
+ "storage-jtp",
  "storage-s3",
  "subtle",
  "tokio",
@@ -3511,6 +3520,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "storage-media",
  "thiserror",
  "tokio",
  "tokio-util",
@@ -3533,6 +3543,42 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "storage-jtp"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "chrono",
+ "futures",
+ "http 1.5.0",
+ "http-body-util",
+ "metrics",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "storage-auth",
+ "storage-core",
+ "storage-s3",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "storage-media"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "blurhash",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "thumbhash",
+ "tokio",
  "tracing",
 ]
 
@@ -3583,10 +3629,12 @@ name = "storage-server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "base64 0.23.1",
  "chrono",
  "clap",
  "figment",
+ "futures",
  "metrics",
  "serde",
  "serde_json",
@@ -3594,6 +3642,7 @@ dependencies = [
  "storage-auth",
  "storage-core",
  "storage-engine",
+ "storage-media",
  "storage-metadata",
  "storage-s3",
  "tempfile",
@@ -3601,6 +3650,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -3720,6 +3770,12 @@ checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
 ]
+
+[[package]]
+name = "thumbhash"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b7726e0245a7331bd0c9a1fb4fd99fd695bcd478ca569f0eda2ff2cb14e7a00"
 
 [[package]]
 name = "time"

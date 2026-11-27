@@ -162,6 +162,9 @@ impl StorageCore {
         validate_attributes(&input.attributes)?;
         validate_tags(&input.tags)?;
         let bucket = self.bucket_for(ctx, &input.bucket).await?;
+        let intent_max = self
+            .admit_intent(&ctx.tenant_id, &input.attributes, input.content_length)
+            .await?;
         self.precheck_quota(
             &bucket,
             input.content_length,
@@ -174,7 +177,9 @@ impl StorageCore {
                 &ctx.tenant_id,
                 input.body,
                 input.content_length,
-                self.limits.max_object_size,
+                intent_max.map_or(self.limits.max_object_size, |m| {
+                    m.min(self.limits.max_object_size)
+                }),
                 &input.integrity,
             )
             .await?;
@@ -473,6 +478,8 @@ impl StorageCore {
                 tags
             }
         };
+        self.admit_intent(&ctx.tenant_id, &attributes, Some(source.size))
+            .await?;
         // A zero-copy copy would spread known damage to a new key.
         if let Some(segment) = source.segments.iter().find(|s| s.health.is_damaged()) {
             return Err(damaged(&source, segment));

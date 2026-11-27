@@ -44,7 +44,8 @@ pub fn data_router(s3: Arc<S3State>, node: Arc<NodeInfo>) -> Router {
             get(|| async { Json(json!({"status": "ok"})) }),
         )
         .route("/jtp/{*rest}", any(jtp_not_found))
-        .with_state(state);
+        .with_state(state)
+        .merge(storage_jtp::router(s3.clone()));
     jtp.merge(storage_s3::router(s3))
         .layer(middleware::from_fn(access_log))
         .layer(middleware::from_fn(catch_panic))
@@ -67,11 +68,11 @@ async fn capabilities(State(state): State<DataState>) -> Json<serde_json::Value>
             "s3": true,
             "resumableUpload": false,
             "deltaTransfer": false,
-            "adaptiveDelivery": false,
-            "intentPolicies": false,
+            "adaptiveDelivery": true,
+            "intentPolicies": true,
             "intentMetadata": true,
-            "objectGraph": false,
-            "mediaManifest": false,
+            "objectGraph": true,
+            "mediaManifest": true,
             "semanticSearch": false,
             "objectHealth": false,
             "http3": false

@@ -714,6 +714,12 @@ fn describe_reference(reference: &BlobReference) -> String {
             upload_id,
             part_number,
         } => format!("{bucket}/{key} upload {upload_id} part {part_number}"),
+        BlobReference::Variant {
+            bucket,
+            key,
+            version_id,
+            name,
+        } => format!("{bucket}/{key} version {version_id} rendition {name}"),
     }
 }
 

@@ -19,6 +19,7 @@ mod cors;
 mod error;
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing;
+pub mod gateway;
 mod handlers;
 mod headers;
 mod request;
@@ -52,6 +53,8 @@ pub struct S3Config {
     pub max_xml_body: usize,
     /// See `server.trust_forwarded_for`.
     pub trust_forwarded_for: bool,
+    /// JTP delivery: how long to wait for an instant rendition (ms; 0 = off).
+    pub instant_render_ms: u64,
 }
 
 impl Default for S3Config {
@@ -61,6 +64,7 @@ impl Default for S3Config {
             max_clock_skew: chrono::Duration::minutes(15),
             max_xml_body: 4 * 1024 * 1024,
             trust_forwarded_for: false,
+            instant_render_ms: 5000,
         }
     }
 }
@@ -169,7 +173,11 @@ pub async fn handle(State(state): State<Arc<S3State>>, request: Request<Body>) -
     let status = response.status().as_u16().to_string();
     metrics::counter!("jafari_s3_requests_total", "operation" => operation, "status" => status)
         .increment(1);
+    let elapsed = started.elapsed();
     metrics::histogram!("jafari_s3_request_duration_seconds", "operation" => operation)
-        .record(started.elapsed().as_secs_f64());
+        .record(elapsed.as_secs_f64());
+    // Time to the response head (bodies stream afterwards): the latency
+    // signal of the adaptive governor.
+    state.governor.adaptive().record_latency(elapsed);
     response
 }

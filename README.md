@@ -33,6 +33,16 @@ delivery, delta transfer), within the limits of the hardware it runs on
 * **Efficiency:** bodies stream with back-pressure (no whole-object
   buffering), multipart completion and CopyObject are metadata-only
   (reference-counted blobs), and indexed cursor pagination is used everywhere.
+* **Intelligence (JTP):** intent policies (`x-jafari-intent`: avatar,
+  social-feed, story, video, … or your own, versioned) admit writes and
+  drive outbox jobs; a sandboxed Media Engine (libvips, FFmpeg) renders
+  thumbnails, WebP/AVIF, video posters and H.264/VP9 renditions, plus
+  BlurHash/ThumbHash placeholders. Media manifests, adaptive delivery
+  (DPR, formats, Save-Data, byte budgets) with instant on-demand
+  renditions, and an object graph with safe deletion plans.
+* **Adaptive governor:** cgroup-aware load sampling, operating modes with
+  hysteresis and priority classes keep background work out of the way of
+  clients.
 * **Operations:** Prometheus metrics, health probes, an admin API, GC with a
   grace period, expiry of abandoned uploads, online metadata backup, graceful
   shutdown, a data-directory lock, Docker and systemd units.

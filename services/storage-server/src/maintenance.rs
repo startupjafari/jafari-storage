@@ -12,6 +12,7 @@ use chrono::Utc;
 use storage_core::audit::{Actor, AuditEvent, actions};
 use storage_core::bucket::lifecycle::LifecycleReport;
 use storage_core::events::{EventSubscriber, LoggingSubscriber};
+use storage_core::governor::Priority;
 use storage_core::integrity::{ScrubOptions, ScrubReport};
 use storage_core::ports::{BlobStore, MetadataStore};
 use tokio_util::sync::CancellationToken;
@@ -99,7 +100,17 @@ pub async fn lifecycle_pass(runtime: &Runtime) -> anyhow::Result<Vec<LifecycleRe
         .max(1);
     let now = Utc::now();
     let mut reports = Vec::new();
+    let never = tokio_util::sync::CancellationToken::new();
     for bucket in runtime.metadata.list_buckets(None).await? {
+        // Maintenance work waits while the node is under pressure.
+        let Some(_slot) = runtime
+            .governor
+            .adaptive()
+            .background(Priority::Maintenance, &never)
+            .await
+        else {
+            break;
+        };
         let report = match runtime.core.run_lifecycle(&bucket, now, false, max).await {
             Ok(report) => report,
             Err(err) => {
@@ -206,8 +217,32 @@ async fn every(
 }
 
 /// Spawn all background loops on `tracker`.
-pub fn spawn(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: CancellationToken) {
+pub fn spawn(
+    runtime: Arc<Runtime>,
+    tracker: &TaskTracker,
+    shutdown: CancellationToken,
+    runner: Arc<crate::jobs::JobRunner>,
+) {
     let maintenance = runtime.config.maintenance.clone();
+
+    // Intent jobs (media renditions, expiry), plus hourly pruning of
+    // finished ones.
+    let rt = runtime.clone();
+    let stop = shutdown.clone();
+    let mut last_prune: Option<std::time::Instant> = None;
+    tracker.spawn(every(
+        Duration::from_millis(runtime.config.jobs.poll_interval_ms.max(50)),
+        shutdown.clone(),
+        "jobs",
+        async move || {
+            runner.pass(&stop).await?;
+            if last_prune.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
+                last_prune = Some(std::time::Instant::now());
+                crate::jobs::prune(rt.metadata.as_ref(), rt.config.jobs.retention_hours).await?;
+            }
+            Ok(())
+        },
+    ));
 
     let rt = runtime.clone();
     tracker.spawn(every(
@@ -218,7 +253,12 @@ pub fn spawn(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cancellatio
     ));
 
     let rt = runtime.clone();
-    let subscribers: Vec<Arc<dyn EventSubscriber>> = vec![Arc::new(LoggingSubscriber)];
+    let subscribers: Vec<Arc<dyn EventSubscriber>> = vec![
+        Arc::new(LoggingSubscriber),
+        Arc::new(storage_core::intent::IntentScheduler {
+            core: runtime.core.clone(),
+        }),
+    ];
     let retention = maintenance.outbox_retention_hours;
     let mut last_prune = std::time::Instant::now();
     tracker.spawn(every(
@@ -268,6 +308,47 @@ pub fn spawn(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cancellatio
             shutdown.clone(),
             "lifecycle",
             async move || lifecycle_pass(&rt).await.map(|_| ()),
+        ));
+    }
+
+    // Object graph: drop edges whose source object is gone (hourly).
+    let rt = runtime.clone();
+    let stop = shutdown.clone();
+    tracker.spawn(every(
+        Duration::from_secs(3600),
+        shutdown.clone(),
+        "graph",
+        async move || {
+            let Some(_slot) = rt
+                .governor
+                .adaptive()
+                .background(Priority::Maintenance, &stop)
+                .await
+            else {
+                return Ok(());
+            };
+            let pruned = rt.core.prune_relations(100_000).await?;
+            if pruned > 0 {
+                tracing::info!(pruned, "pruned relations of deleted objects");
+            }
+            Ok(())
+        },
+    ));
+
+    // Adaptive governor: sample resources and update the operating mode.
+    if runtime.config.governor.adaptive.enabled {
+        let rt = runtime.clone();
+        let mut sampler = crate::sampler::Sampler::new();
+        tracing::info!(source = sampler.source(), "adaptive governor sampling");
+        tracker.spawn(every(
+            Duration::from_millis(runtime.config.governor.adaptive.sample_interval_ms.max(100)),
+            shutdown.clone(),
+            "governor",
+            async move || {
+                let signals = sampler.sample(&rt).await;
+                rt.governor.adaptive().observe(signals);
+                Ok(())
+            },
         ));
     }
 

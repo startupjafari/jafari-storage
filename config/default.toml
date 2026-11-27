@@ -79,6 +79,22 @@ max_concurrent_downloads = 256
 # Wait at most this long for a transfer slot, then answer 503 SlowDown.
 admission_timeout_ms = 500
 
+[governor.adaptive]
+# Sample CPU, memory (cgroup v2 limits when present), disk and request
+# latency, and move between modes performance / balanced / protection /
+# critical / recovery with hysteresis. Background work (media jobs,
+# scrubbing, lifecycle) slows down and pauses as pressure rises; in
+# critical mode uploads are limited to a quarter of their capacity.
+enabled = true
+sample_interval_ms = 1000
+ema_alpha = 0.3
+latency_target_ms = 500
+min_dwell_secs = 5
+recovery_hold_secs = 30
+# Concurrent background tasks at low pressure.
+derived_slots = 2
+maintenance_slots = 1
+
 [limits]
 # Sustained S3 requests per second per access key (token bucket); 0 = off.
 # Presigned URLs count against the key that signed them, so size this for
@@ -119,6 +135,34 @@ scrub_bytes_per_sec = 67108864
 scrub_yield_load = 0.5
 # Move corrupted blob files to <data_dir>/quarantine/ (they are never served).
 scrub_quarantine = true
+
+[media]
+# Media Engine for intent policies: thumbnails, WebP/AVIF, BlurHash/ThumbHash
+# (libvips), video posters and H.264/VP9 renditions (FFmpeg). Each tool runs
+# as a separate process under prlimit (memory, CPU, file size), in an empty
+# network namespace when possible, with a timeout. Needs `vips`,
+# `vipsheader`, `ffmpeg`, `ffprobe` and `prlimit` (util-linux).
+enabled = true
+# vips_dir = "/usr/bin"
+# ffmpeg_dir = "/usr/bin"
+max_input_bytes = 2147483648
+max_pixels = 100000000
+max_video_secs = 1800
+memory_limit_mb = 2048
+cpu_limit_secs = 600
+timeout_secs = 900
+threads = 2
+isolate_network = true
+# Never in production: run tools without resource limits if prlimit is missing.
+allow_unsandboxed = false
+
+[jobs]
+poll_interval_ms = 1000
+# Transient failures retry with exponential back-off, then fail for good.
+max_attempts = 5
+retention_hours = 168
+# JTP delivery renders a missing rendition on demand for up to this long.
+instant_timeout_ms = 5000
 
 [logging]
 # tracing filter, e.g. "info" or "info,jafari::access=warn"

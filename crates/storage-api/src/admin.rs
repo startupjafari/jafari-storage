@@ -63,6 +63,14 @@ pub fn admin_router(state: Shared) -> Router {
         .route("/admin/v1/audit", get(audit_events))
         .route("/admin/v1/integrity", get(integrity))
         .route("/admin/v1/usage", get(usage))
+        .route("/admin/v1/governor", get(governor))
+        .route("/admin/v1/intents", get(intents))
+        .route(
+            "/admin/v1/intents/{name}",
+            get(intent_history).put(put_intent),
+        )
+        .route("/admin/v1/jobs", get(jobs))
+        .route("/admin/v1/jobs/{id}/retry", axum::routing::post(retry_job))
         .route(
             "/admin/v1/buckets/{bucket}/quota",
             axum::routing::put(put_bucket_quota).delete(delete_bucket_quota),
@@ -869,4 +877,171 @@ async fn delete_tenant_quota(
         None,
     )
     .await
+}
+
+/// Adaptive governor state: mode, pressure, smoothed signals, background
+/// classes, and transfer slots in use.
+async fn governor(State(state): State<Shared>) -> Response {
+    let snapshot = state.governor.adaptive().snapshot();
+    let limits = state.governor.limits();
+    Json(json!({
+        "mode": snapshot.mode,
+        "pressure": snapshot.pressure,
+        "signals": snapshot.signals,
+        "sinceSecs": snapshot.since_secs,
+        "transitions": snapshot.transitions,
+        "uploadShare": snapshot.upload_share,
+        "background": snapshot.background,
+        "transfers": {
+            "uploadsInFlight": state.governor.in_flight(TransferClass::Upload),
+            "downloadsInFlight": state.governor.in_flight(TransferClass::Download),
+            "maxConcurrentUploads": limits.max_concurrent_uploads,
+            "maxConcurrentDownloads": limits.max_concurrent_downloads,
+        },
+    }))
+    .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct TenantParam {
+    tenant: Option<String>,
+}
+
+impl TenantParam {
+    fn tenant(&self, state: &AdminState) -> TenantId {
+        self.tenant
+            .clone()
+            .map(TenantId::from_raw)
+            .unwrap_or_else(|| state.default_tenant.clone())
+    }
+}
+
+/// Intent registry of a tenant (default: the standalone tenant).
+async fn intents(State(state): State<Shared>, Query(params): Query<TenantParam>) -> Response {
+    match state.core.intent_registry(&params.tenant(&state)).await {
+        Ok(registry) => Json(json!({ "intents": registry })).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+async fn intent_history(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<TenantParam>,
+) -> Response {
+    match state
+        .core
+        .intent_history(&params.tenant(&state), &name)
+        .await
+    {
+        Ok(history) if history.is_empty() => error(
+            StatusCode::NOT_FOUND,
+            "NoSuchIntent",
+            "no policy for this intent",
+        ),
+        Ok(history) => Json(json!({ "current": history[0], "versions": history })).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// Store a new policy version (body: the policy document).
+async fn put_intent(
+    State(state): State<Shared>,
+    caller: Caller,
+    Path(name): Path<String>,
+    Query(params): Query<TenantParam>,
+    body: String,
+) -> Response {
+    let tenant = params.tenant(&state);
+    match state
+        .core
+        .put_intent_policy(&tenant, &name, &body, Some("admin-token"))
+        .await
+    {
+        Ok(resolved) => {
+            state
+                .audit
+                .record(
+                    AuditEvent::success(caller.actor(), actions::INTENT_POLICY_PUT, &name)
+                        .tenant(&tenant)
+                        .detail(json!({ "version": resolved.version })),
+                )
+                .await;
+            Json(resolved).into_response()
+        }
+        Err(storage_core::StorageError::InvalidArgument(message)) => {
+            error(StatusCode::BAD_REQUEST, "InvalidPolicy", message)
+        }
+        Err(e) => internal(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct JobsParams {
+    state: Option<String>,
+    after: Option<i64>,
+    limit: Option<u32>,
+}
+
+/// Intent jobs: counts per state and a page of jobs.
+async fn jobs(State(state): State<Shared>, Query(params): Query<JobsParams>) -> Response {
+    use storage_core::ports::{JobFilter, JobState};
+    let filter_state = match params.state.as_deref().map(JobState::parse) {
+        None => None,
+        Some(Some(s)) => Some(s),
+        Some(None) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "InvalidArgument",
+                "state must be pending, running, done, failed or skipped",
+            );
+        }
+    };
+    let meta = state.core.metadata();
+    let result = async {
+        let counts = meta.job_counts().await?;
+        let page = meta
+            .list_jobs(&JobFilter {
+                state: filter_state,
+                version_seq: None,
+                after_id: params.after.unwrap_or(0),
+                limit: params.limit.unwrap_or(100),
+            })
+            .await?;
+        Ok::<_, storage_core::StorageError>((counts, page))
+    }
+    .await;
+    match result {
+        Ok((counts, page)) => Json(json!({
+            "counts": counts.into_iter().map(|(s, n)| (s.as_str().to_owned(), n)).collect::<std::collections::BTreeMap<_, _>>(),
+            "jobs": page.iter().map(|j| json!({
+                "id": j.id,
+                "intent": j.job.intent,
+                "policyVersion": j.job.policy_version,
+                "action": j.job.action,
+                "key": j.job.key,
+                "versionId": j.job.version_id,
+                "state": j.state.as_str(),
+                "attempts": j.attempts,
+                "notBefore": j.job.not_before.to_rfc3339(),
+                "lastError": j.last_error,
+                "updatedAt": j.updated_at.to_rfc3339(),
+            })).collect::<Vec<_>>(),
+            "next": page.last().map(|j| j.id),
+        }))
+        .into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+async fn retry_job(State(state): State<Shared>, Path(id): Path<i64>) -> Response {
+    match state.core.metadata().retry_job(id).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => error(
+            StatusCode::CONFLICT,
+            "NotRetryable",
+            "only failed or skipped jobs can be retried",
+        ),
+        Err(e) => internal(e),
+    }
 }

@@ -4,9 +4,14 @@
 //! queueing without limit. Permits are held for the *whole* transfer
 //! (including response streaming), not just the handler call.
 //!
-//! The adaptive part of the governor (EMA-smoothed resource sampling, operating
-//! modes with hysteresis, priority classes for background work) builds on this
-//! type; see ROADMAP.md.
+//! The adaptive part ([`adaptive`]: EMA-smoothed resource signals,
+//! operating modes with hysteresis, priority classes for background work)
+//! lives inside the transfer governor, so one shared object answers both
+//! "may this transfer start?" and "may background work run now?".
+
+pub mod adaptive;
+
+pub use adaptive::{AdaptiveConfig, AdaptiveGovernor, Mode, Priority, Signals};
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,6 +49,7 @@ pub struct TransferGovernor {
     limits: GovernorLimits,
     uploads: Arc<Semaphore>,
     downloads: Arc<Semaphore>,
+    adaptive: AdaptiveGovernor,
 }
 
 /// Proof of admission. Dropping it releases capacity.
@@ -54,11 +60,21 @@ pub struct TransferPermit {
 
 impl TransferGovernor {
     pub fn new(limits: GovernorLimits) -> Self {
+        Self::with_adaptive(limits, AdaptiveConfig::default())
+    }
+
+    pub fn with_adaptive(limits: GovernorLimits, adaptive: AdaptiveConfig) -> Self {
         Self {
             uploads: Arc::new(Semaphore::new(limits.max_concurrent_uploads.max(1))),
             downloads: Arc::new(Semaphore::new(limits.max_concurrent_downloads.max(1))),
             limits,
+            adaptive: AdaptiveGovernor::new(adaptive),
         }
+    }
+
+    /// Operating mode, signals and background priority classes.
+    pub fn adaptive(&self) -> &AdaptiveGovernor {
+        &self.adaptive
     }
 
     pub fn limits(&self) -> GovernorLimits {
@@ -71,6 +87,16 @@ impl TransferGovernor {
             TransferClass::Upload => &self.uploads,
             TransferClass::Download => &self.downloads,
         };
+        // Under pressure, uploads only get a share of their capacity so
+        // that reads keep flowing; the rest are shed at once.
+        if class == TransferClass::Upload {
+            let share = self.adaptive.upload_share();
+            let allowed = ((self.limits.max_concurrent_uploads as f64) * share).ceil() as usize;
+            if share < 1.0 && self.in_flight(TransferClass::Upload) >= allowed.max(1) {
+                metrics::counter!("jafari_governor_shed_total", "class" => "upload").increment(1);
+                return Err(StorageError::SlowDown);
+            }
+        }
         let acquire = Arc::clone(semaphore).acquire_owned();
         match tokio::time::timeout(self.limits.admission_timeout, acquire).await {
             Ok(Ok(permit)) => Ok(TransferPermit { _permit: permit }),

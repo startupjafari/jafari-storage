@@ -44,6 +44,8 @@ pub struct Config {
     pub governor: GovernorConfig,
     pub limits: LimitsConfig,
     pub maintenance: MaintenanceConfig,
+    pub media: MediaConfig,
+    pub jobs: JobsConfig,
     pub logging: LoggingConfig,
     pub bootstrap: BootstrapConfig,
 }
@@ -163,6 +165,56 @@ pub struct SecurityConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct GovernorConfig {
     pub transfer: TransferGovernorConfig,
+    pub adaptive: AdaptiveGovernorConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AdaptiveGovernorConfig {
+    /// Sample resources and adapt the mode; off = always Balanced.
+    pub enabled: bool,
+    pub sample_interval_ms: u64,
+    /// EMA weight of a new sample (0 < alpha <= 1).
+    pub ema_alpha: f64,
+    /// Request latency that counts as full pressure.
+    pub latency_target_ms: f64,
+    /// Minimum time in a mode before relaxing.
+    pub min_dwell_secs: u64,
+    /// Time Recovery holds before returning to Balanced.
+    pub recovery_hold_secs: u64,
+    /// Background slots (Performance mode) for derived work (media jobs)
+    /// and maintenance (scrubbing, lifecycle).
+    pub derived_slots: usize,
+    pub maintenance_slots: usize,
+}
+
+impl Default for AdaptiveGovernorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            sample_interval_ms: 1000,
+            ema_alpha: 0.3,
+            latency_target_ms: 500.0,
+            min_dwell_secs: 5,
+            recovery_hold_secs: 30,
+            derived_slots: 2,
+            maintenance_slots: 1,
+        }
+    }
+}
+
+impl AdaptiveGovernorConfig {
+    pub fn to_core(&self) -> storage_core::governor::AdaptiveConfig {
+        storage_core::governor::AdaptiveConfig {
+            ema_alpha: self.ema_alpha,
+            latency_target_ms: self.latency_target_ms.max(1.0),
+            min_dwell: std::time::Duration::from_secs(self.min_dwell_secs),
+            recovery_hold: std::time::Duration::from_secs(self.recovery_hold_secs),
+            derived_slots: self.derived_slots.max(1),
+            maintenance_slots: self.maintenance_slots.max(1),
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -213,6 +265,75 @@ pub struct MaintenanceConfig {
     pub scrub_yield_load: f64,
     /// Move corrupted blob files to `quarantine/`.
     pub scrub_quarantine: bool,
+}
+
+/// Media Engine: sandboxed libvips/FFmpeg workers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MediaConfig {
+    pub enabled: bool,
+    /// Directories holding `vips`/`vipsheader` and `ffmpeg`/`ffprobe`
+    /// (default: `PATH`).
+    pub vips_dir: Option<PathBuf>,
+    pub ffmpeg_dir: Option<PathBuf>,
+    /// Largest original the engine downloads for processing.
+    pub max_input_bytes: u64,
+    /// Largest width x height x frames decoded.
+    pub max_pixels: u64,
+    pub max_video_secs: u64,
+    /// Per tool process.
+    pub memory_limit_mb: u64,
+    pub cpu_limit_secs: u64,
+    pub timeout_secs: u64,
+    pub threads: u32,
+    /// Run tools in an empty network namespace when user namespaces work.
+    pub isolate_network: bool,
+    /// Run tools without `prlimit` (development only).
+    pub allow_unsandboxed: bool,
+}
+
+impl Default for MediaConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            vips_dir: None,
+            ffmpeg_dir: None,
+            max_input_bytes: 2 << 30,
+            max_pixels: 100_000_000,
+            max_video_secs: 1800,
+            memory_limit_mb: 2048,
+            cpu_limit_secs: 600,
+            timeout_secs: 900,
+            threads: 2,
+            isolate_network: true,
+            allow_unsandboxed: false,
+        }
+    }
+}
+
+/// Intent jobs (outbox-driven, idempotent).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct JobsConfig {
+    pub poll_interval_ms: u64,
+    /// Attempts before a job fails for good (transient errors back off).
+    pub max_attempts: u32,
+    /// Finished jobs are forgotten after this long.
+    pub retention_hours: u64,
+    /// How long delivery waits for an instant rendition before falling
+    /// back to the best available one.
+    pub instant_timeout_ms: u64,
+}
+
+impl Default for JobsConfig {
+    fn default() -> Self {
+        Self {
+            poll_interval_ms: 1000,
+            max_attempts: 5,
+            retention_hours: 168,
+            instant_timeout_ms: 5000,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -279,6 +400,7 @@ impl Default for Config {
                     max_concurrent_downloads: 256,
                     admission_timeout_ms: 500,
                 },
+                adaptive: AdaptiveGovernorConfig::default(),
             },
             limits: LimitsConfig {
                 per_key_requests_per_second: 0,
@@ -302,6 +424,8 @@ impl Default for Config {
                 scrub_yield_load: 0.5,
                 scrub_quarantine: true,
             },
+            media: MediaConfig::default(),
+            jobs: JobsConfig::default(),
             logging: LoggingConfig {
                 level: "info".into(),
                 format: "pretty".into(),
@@ -430,6 +554,10 @@ impl Config {
         }
         self.server.tls.settings().context("server.tls")?;
         self.admin.tls.settings().context("admin.tls")?;
+        let adaptive = &self.governor.adaptive;
+        if !(adaptive.ema_alpha > 0.0 && adaptive.ema_alpha <= 1.0) {
+            bail!("governor.adaptive.ema_alpha must be in (0, 1]");
+        }
         if !(self.maintenance.scrub_yield_load > 0.0
             && self.maintenance.scrub_yield_load.is_finite())
         {

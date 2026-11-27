@@ -6,6 +6,47 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Added (Stage 3)
+
+- Resource Governor v2: cgroup-aware CPU/memory, disk and latency signals
+  smoothed with an EMA; modes performance / balanced / protection /
+  critical / recovery with hysteresis; priority classes 0–4. Background
+  work (scrubbing, lifecycle, media jobs) takes per-class slots that shrink
+  with pressure; critical mode sheds uploads beyond 25 % of capacity.
+  `[governor.adaptive]`, `GET /admin/v1/governor`, metrics.
+- Object graph (migration `0006`): typed relations (`derived_from`,
+  `thumbnail_of`, `variant_of`, `part_of`, `attachment_of`, `references`,
+  `related_to`) over JTP `/jtp/v1/relations`, bounded traversal
+  (`/jtp/v1/graph`), dependency-cycle checks, and safe deletion planning
+  with dry run (`/jtp/v1/delete-plan`). Hourly pruning of edges whose
+  source is gone. Capability `objectGraph: true`.
+- Jafari Intent (migration `0007`): versioned policies per tenant
+  (`intent_policies`; built-in defaults for the 14 reserved intents) with
+  accept rules (content types, size cap) enforced on PutObject, multipart
+  and copy; outbox-driven idempotent jobs (`media`, `image:<n>`, `poster`,
+  `video:<n>`, `expire`) with leases, back-off and permanent failures.
+  JTP `/jtp/v1/intents[/{name}]`; admin `GET/PUT /admin/v1/intents[/{name}]`
+  (audited `intent.policy.put`), `GET /admin/v1/jobs`,
+  `POST /admin/v1/jobs/{id}/retry`. Config `[jobs]`.
+- Media Engine (`storage-media`): libvips and FFmpeg run as sandboxed
+  processes (prlimit memory/CPU/file-size limits, empty network namespace,
+  timeouts, pixel and duration limits, untrusted loaders blocked); image
+  renditions (WebP, AVIF, JPEG, PNG; cover/inside, never upscaled), video
+  posters and H.264/AAC or VP9/Opus renditions, BlurHash and ThumbHash.
+  Renditions are ref-counted blobs released with their version. Config
+  `[media]`; the container image ships the tools.
+- Media manifests (`/jtp/v1/manifests`) and adaptive delivery
+  (`/jtp/v1/delivery`): scoring by target pixels × DPR, accepted formats,
+  byte budgets (`maxBytes`, `Save-Data`, `Downlink`/`ECT`), `explain=true`,
+  ETag/Range/`If-None-Match`; Instant Media renders an owed rendition inline
+  (`jobs.instant_timeout_ms`). Capabilities `intentPolicies`,
+  `mediaManifest`, `adaptiveDelivery` are now `true`.
+- Scrubber damage reports include renditions.
+- JTP authentication: every JTP resource authenticates and authorizes like
+  S3 (SigV4 or policy-allowed anonymous access); JSON errors with
+  `requestId` and `retryable`, `x-request-id` on responses. New crate
+  `storage-jtp`.
+
 ### Added
 
 - Bucket CORS: `GetBucketCors`, `PutBucketCors`, `DeleteBucketCors` (owner role

@@ -56,6 +56,16 @@ impact you observed. We aim to acknowledge reports within 3 working days.
   terminate TLS at a proxy and set `server.trust_forwarded_for`. Keep the
   admin port private either way.
 * **Quotas:** per-bucket and per-tenant byte and object limits.
+* **Media processing:** untrusted uploads are decoded only by libvips and
+  FFmpeg in separate processes with prlimit limits (address space, CPU
+  time, written file size, open files, no core dumps), in an empty network
+  namespace where user namespaces are available, with a timeout, a cleared
+  environment and a private directory; inputs above the pixel or duration
+  limits are refused before decoding, libvips untrusted loaders (SVG, PDF,
+  …) are blocked and FFmpeg may only read local files. Keep libvips and
+  FFmpeg patched. The `confidential` intent never produces renditions.
+* **JTP:** every resource authenticates and authorizes like S3; traversals
+  omit objects the caller may not read.
 
 **Not yet implemented — plan deployments accordingly**
 

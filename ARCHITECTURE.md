@@ -16,7 +16,7 @@ processes later without changing the core.
                                  │
         ┌──── data plane :9000 ──┴───────────┐     ┌── control plane :9001 ─┐
         │ storage-s3  (S3 API, SigV4)        │     │ storage-api admin      │
-        │ storage-api (JTP capabilities)     │     │ /admin/v1  /metrics    │
+        │ storage-jtp (JTP resources)        │     │ /admin/v1  /metrics    │
         └─────────────────┬──────────────────┘     │ /health/*              │
                           │                        └───────────┬────────────┘
                  ┌────────▼────────────────────────────────────▼───┐
@@ -35,13 +35,15 @@ processes later without changing the core.
 
 | Crate | Responsibility | Depends on |
 |---|---|---|
-| `storage-core` | Domain model, invariants, **ports** (`MetadataStore`, `BlobStore`), services (`StorageCore`), listing algorithm, governor, events | — |
+| `storage-core` | Domain model, invariants, **ports** (`MetadataStore`, `BlobStore`), services (`StorageCore`), listing algorithm, governor, events, intents, object graph, delivery selection | media (profile types) |
 | `storage-checksum` | S3 checksums (CRC32/CRC32C/CRC64NVME/SHA1/SHA256), BLAKE3/MD5/SHA-256 helpers | core |
 | `storage-engine` | `FsBlobStore`: streaming staged writes, atomic placement, verified reads, recovery | core, checksum |
 | `storage-metadata` | `SqliteMetadataStore`: schema, migrations, transactional operations | core |
 | `storage-auth` | SigV4 (header, presigned, `aws-chunked`), sealed secrets, credential cache, policies | core |
 | `storage-s3` | S3 routing, operation handlers, XML, error mapping | core, auth, checksum |
-| `storage-api` | Gateway: data/admin routers, connection loop, metrics exporter | core, auth, s3 |
+| `storage-media` | Media Engine: sandboxed libvips/FFmpeg processes (prlimit, network namespace, timeouts, pixel limits), bounded image/video profiles, BlurHash/ThumbHash | — |
+| `storage-jtp` | JTP resources (relations, graph, deletion plans, intents, manifests, delivery) authenticated through the S3 gateway | core, auth, s3 |
+| `storage-api` | Gateway: data/admin routers, connection loop, TLS, metrics exporter | core, auth, s3, jtp |
 | `storage-server` | Config, bootstrap, recovery, maintenance loops, `jafari-storage` binary | all |
 
 **Deviation from the target tree (spec §8):** the `MetadataStore` trait lives
@@ -130,8 +132,12 @@ tenants ─┬─ users ── access_keys (sealed secret, role, bucket scope)
          └─ buckets ── objects (stable object id per key)
                          └─ object_versions (seq, version_id, is_latest,
                               │               is_delete_marker, etag, attrs…)
-                              └─ version_segments (ordinal) ──► blobs (ref_count, state)
+                              ├─ version_segments (ordinal) ──► blobs (ref_count, state, health)
+                              ├─ object_variants (name) ──────► blobs   (intent renditions)
+                              └─ object_media (kind, size, placeholders)
             multipart_uploads ── multipart_parts ──────────────► blobs
+            object_relations (typed edges between keys)
+            intent_policies (versions) · jobs (idempotent intent work)
             outbox_events (transactional outbox)
 ```
 
@@ -273,14 +279,39 @@ Actors are access keys, the admin token, the local CLI (`$SUDO_USER` /
 Read them with `GET /admin/v1/audit` or `jafari-storage audit`; entries older
 than `maintenance.audit_retention_days` (90) are pruned hourly.
 
-## 8. Resource governor (first iteration)
+## 8. Resource governor
 
-Separate semaphores bound concurrent uploads and downloads. Admission waits at
-most `admission_timeout_ms`, then the request is shed with `503 SlowDown`
-instead of queueing without limit. Connection counts are capped per listener.
-The adaptive governor (EMA-smoothed CPU, memory, disk and latency signals,
-modes with hysteresis, priority classes for background work) builds on this
-type; see the roadmap.
+**Transfer admission.** Separate semaphores bound concurrent uploads and
+downloads. Admission waits at most `admission_timeout_ms`, then the request
+is shed with `503 SlowDown` instead of queueing without limit. Connection
+counts are capped per listener.
+
+**Adaptive modes (v2).** A sampler reads CPU and memory every
+`sample_interval_ms` — against cgroup v2 limits (`cpu.max`, `cpu.stat`,
+`memory.max`) when the node runs in a container, otherwise against the
+machine — plus disk usage and the mean request latency (time to response
+head). Each signal is smoothed with an EMA; *pressure* is the worst of them
+(CPU and memory as utilisation, disk from 85 % to 98 % used, latency
+against `latency_target_ms`). Modes change with hysteresis and a minimum
+dwell time, so noise cannot make them flap:
+
+| Mode | Enter | Leave | Derived slots | Maintenance slots | Uploads |
+|---|---|---|---|---|---|
+| performance | pressure < 0.30 | ≥ 0.40 | `derived_slots` | `maintenance_slots` | 100 % |
+| balanced | default | | `derived_slots` | half | 100 % |
+| protection | ≥ 0.75 | < 0.65 | 1 | 0 (paused) | 75 % |
+| critical | ≥ 0.90 (immediately) | < 0.80 → recovery | 0 | 0 | 25 % |
+| recovery | after critical | held `recovery_hold_secs`, then < 0.65 | 0 | 0 | 75 % |
+
+**Priority classes.** 0 system (health, admin), 1 interactive reads,
+2 writes, 3 derived work (intent jobs, media variants), 4 maintenance
+(scrubbing, lifecycle). Classes 0–2 are never paused by mode; uploads only
+lose capacity share in the heavier modes. Background work takes a slot from
+its class before each unit of work and waits (woken on every mode change)
+when none is free. `GET /admin/v1/governor` shows the mode, pressure,
+smoothed signals and slots; metrics `jafari_governor_mode`,
+`jafari_governor_pressure`, `jafari_governor_transitions_total{from,to}`,
+`jafari_governor_shed_total`.
 
 ### Lifecycle
 
@@ -322,6 +353,75 @@ damage cannot spread by reference. Each transition to a damaged state is
 audited once (`integrity.damage`, with the affected versions and parts).
 Operators repair by restoring the file (the next pass marks it healthy) or
 by deleting or overwriting the affected objects; GC then removes the blob.
+
+### Object graph
+
+`object_relations` stores directed, typed edges between keys of one tenant
+(owned by the source; unique per source, type and target). Dependency
+relations (`derived_from`, `thumbnail_of`, `variant_of`, `part_of`,
+`attachment_of`) must stay acyclic: before inserting `A → B` the core walks
+dependency edges from `B` (bounded at 10 000 nodes; an unverifiable graph
+is treated as cyclic) and refuses if it reaches `A`. Traversals are
+breadth-first with depth and node bounds and report truncation. A deletion
+plan collects the root's dependents transitively over incoming dependency
+edges and orders them leaves first; incoming `references` from objects
+outside the plan block it. Executing re-plans, requires `s3:DeleteObject`
+on every member, deletes the latest versions (delete markers in versioned
+buckets) and drops the members' edges. Plain S3 deletes never cascade.
+
+### Intents, jobs and the Media Engine
+
+```text
+ PUT (x-jafari-intent) ─► accept rules (type, size) ─► commit ─► ObjectCreated (outbox)
+                                                                     │
+                     IntentScheduler (outbox subscriber, idempotent) ▼
+     jobs: media ──► probe + placeholders ──► schedules image:<n>, poster, video:<n>
+           expire (not_before = write + expireAfterDays)
+                                                                     │
+     JobRunner (derived priority class) ── lease ── MediaEngine (sandboxed process)
+                                                                     │
+                      rendition file ─► ingest (journal, fsync) ─► commit_variant
+```
+
+* **Policies** are versioned per tenant (`intent_policies`); the built-in
+  defaults of the reserved intents are version 0 in code. Jobs record the
+  policy version they were compiled from, so changing a policy affects new
+  writes only.
+* **Jobs** are unique per (version, action, policy version): at-least-once
+  outbox delivery cannot schedule work twice. Workers lease jobs
+  (`lease_until`); an expired lease makes a job claimable again after a
+  crash. Transient failures retry with exponential back-off (30 s × 2ⁿ,
+  ≤ 1 h) up to `jobs.max_attempts`; rejected inputs fail at once. The worker
+  takes a *derived* slot of the adaptive governor for every job, so media
+  work slows down and stops under pressure.
+* **Sandbox.** Each tool invocation is its own process:
+  `prlimit --as --cpu --fsize --nofile --core=0 -- unshare -rn -- vips …`,
+  an empty environment, a private working directory under
+  `<data_dir>/work/`, no stdin, a wall-clock timeout (`kill_on_drop`),
+  libvips untrusted loaders blocked, FFmpeg limited to the `file`
+  protocol. Inputs are probed before decoding and refused above
+  `media.max_pixels` / `max_video_secs`. Without `prlimit` the engine does
+  not run (unless `allow_unsandboxed` for development).
+* **Renditions** are ordinary blobs referenced by `object_variants`
+  (ref-counted, scrubbed, verified on read). Removing a version releases
+  its renditions and media facts in the same transaction, so GC reclaims
+  them like any blob. A rendition replaced by a re-run releases the old
+  blob. Renditions do not count towards usage or quotas.
+
+### Delivery
+
+Manifests combine the version, `object_media`, `object_variants` and the
+jobs of the version (status, and renditions still owed with estimated
+dimensions). Selection is a pure function (`delivery::select`) scoring the
+original and each rendition — fit to the target pixels (upscaling costs
+more than oversizing), accepted formats (AVIF > WebP > baseline), byte
+budget from `maxBytes`, `Save-Data` or downlink × latency — so it is unit
+tested without I/O. If the winner is owed but not rendered, delivery claims
+that exact job (`claim_job`) and runs it inline through the server's
+`Renderer` (held weakly by the core), bounded by
+`jobs.instant_timeout_ms`; otherwise it serves the best existing rendition.
+Delivered bytes hold a download permit of the transfer governor for the
+whole stream.
 
 ## 9. Events
 

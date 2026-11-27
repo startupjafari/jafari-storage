@@ -192,11 +192,14 @@ impl Runtime {
             Duration::from_secs(config.security.credential_cache_ttl_secs),
         ));
         let transfer = &config.governor.transfer;
-        let governor = Arc::new(TransferGovernor::new(GovernorLimits {
-            max_concurrent_uploads: transfer.max_concurrent_uploads,
-            max_concurrent_downloads: transfer.max_concurrent_downloads,
-            admission_timeout: Duration::from_millis(transfer.admission_timeout_ms),
-        }));
+        let governor = Arc::new(TransferGovernor::with_adaptive(
+            GovernorLimits {
+                max_concurrent_uploads: transfer.max_concurrent_uploads,
+                max_concurrent_downloads: transfer.max_concurrent_downloads,
+                admission_timeout: Duration::from_millis(transfer.admission_timeout_ms),
+            },
+            config.governor.adaptive.to_core(),
+        ));
         let audit = Arc::new(AuditLog::new(metadata.clone() as Arc<dyn MetadataStore>));
         Ok(Self {
             config,
