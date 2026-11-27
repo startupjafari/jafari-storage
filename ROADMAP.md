@@ -22,7 +22,7 @@ Section numbers (§) refer to the product specification. Status:
 | Docker, Compose, systemd, CI (§5.7) | ✅ | Helm/Kubernetes ⬜ |
 | JTP capabilities endpoint, JTP-SPEC draft (§24) | 🟡 | |
 
-## Stage 2 — Production hardening for StudentHub
+## Stage 2 — Production hardening for StudentHub — ✅ complete
 
 - ✅ Native TLS 1.2/1.3 via rustls, certificate hot reload (a TLS-terminating proxy remains an option).
 - ✅ Audit log (`audit_events`) for key and bucket administration, and aggregated authentication failures and denials (§28).
@@ -35,7 +35,7 @@ Section numbers (§) refer to the product specification. Status:
 - ✅ Rate limiting per access key; failed-auth throttling per client address.
 - ✅ `cargo-fuzz` targets: SigV4 parser, `aws-chunked` decoder, XML bodies, range and header parsing (plus bucket and POST policies); CI smoke runs.
 - ✅ Criterion and k6 benchmarks (upload, download, multipart, mixed workload); see [docs/benchmarks.md](docs/benchmarks.md).
-- S3 compatibility runs with the Ceph `s3-tests` suite, plus AWS CLI, rclone and MinIO client smoke tests.
+- ✅ S3 compatibility runs with the Ceph `s3-tests` suite, plus AWS CLI, rclone and MinIO client smoke tests (see [compatibility](docs/api/s3-compatibility.md#test-suites)).
 
 ## Stage 3 — Intelligence layer v1
 

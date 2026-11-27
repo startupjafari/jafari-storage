@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use storage_auth::bucket_policy::{BucketPolicy, Decision, RequestFacts, resource_arn};
 use storage_auth::policy::role_allows;
 use storage_auth::{Principal, S3Action};
+use storage_core::StorageError;
 use storage_core::types::Bucket;
 
 use crate::error::S3Error;
@@ -135,6 +136,17 @@ pub async fn authorize(
         Some(bucket) => Some(bucket_access(ctx, principal, bucket).await?),
         None => None,
     };
+    // A missing bucket answers NoSuchBucket for everyone, as in S3 (there
+    // is no policy that could grant anything on it).
+    if principal.is_none()
+        && let (Some(name), Some(access)) = (bucket, &access)
+        && access.bucket.is_none()
+    {
+        return Err(StorageError::NoSuchBucket {
+            bucket: name.to_owned(),
+        }
+        .into());
+    }
     let role_grants = principal.is_some_and(|p| role_allows(p.role, action));
     if action.is_policy_management() {
         return if role_grants {

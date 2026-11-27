@@ -34,6 +34,7 @@ pub(crate) fn convert_rule(rule: LifecycleRuleXml) -> Result<LifecycleRule, S3Er
         "Disabled" => false,
         _ => return Err(S3Error::malformed_xml("Status must be Enabled or Disabled")),
     };
+    let legacy_prefix = rule.prefix.is_some();
     let filter = match (rule.prefix, rule.filter) {
         (Some(_), Some(_)) => {
             return Err(S3Error::malformed_xml(
@@ -75,9 +76,15 @@ pub(crate) fn convert_rule(rule: LifecycleRuleXml) -> Result<LifecycleRule, S3Er
         }),
     };
     Ok(LifecycleRule {
-        id: rule.id.filter(|id| !id.is_empty()),
+        // S3 assigns an ID to rules that have none.
+        id: Some(
+            rule.id
+                .filter(|id| !id.is_empty())
+                .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()),
+        ),
         enabled,
         filter,
+        legacy_prefix,
         expiration,
         noncurrent_expiration: rule.noncurrent.map(|n| NoncurrentExpiration {
             days: n.noncurrent_days,
@@ -105,6 +112,33 @@ pub async fn put_bucket_lifecycle(call: Call<'_>, body: Body) -> Result<Response
     Ok(empty_response(StatusCode::OK))
 }
 
+fn write_filter(out: &mut XmlWriter, f: &LifecycleFilter) {
+    let criteria = usize::from(!f.prefix.is_empty())
+        + f.tags.len()
+        + usize::from(f.size_greater_than.is_some())
+        + usize::from(f.size_less_than.is_some());
+    out.open("Filter");
+    if criteria > 1 {
+        out.open("And");
+    }
+    if !f.prefix.is_empty() || criteria == 0 {
+        out.element("Prefix", &f.prefix);
+    }
+    for t in &f.tags {
+        write_tag(out, t);
+    }
+    if let Some(gt) = f.size_greater_than {
+        out.element("ObjectSizeGreaterThan", &gt.to_string());
+    }
+    if let Some(lt) = f.size_less_than {
+        out.element("ObjectSizeLessThan", &lt.to_string());
+    }
+    if criteria > 1 {
+        out.close("And");
+    }
+    out.close("Filter");
+}
+
 fn write_tag(out: &mut XmlWriter, tag: &Tag) {
     out.open("Tag");
     out.element("Key", &tag.key);
@@ -130,31 +164,11 @@ pub async fn get_bucket_lifecycle(call: Call<'_>) -> Result<Response, S3Error> {
     for rule in &config.rules {
         out.open("Rule");
         out.element_opt("ID", rule.id.as_deref());
-        let f = &rule.filter;
-        let criteria = usize::from(!f.prefix.is_empty())
-            + f.tags.len()
-            + usize::from(f.size_greater_than.is_some())
-            + usize::from(f.size_less_than.is_some());
-        out.open("Filter");
-        if criteria > 1 {
-            out.open("And");
+        if rule.legacy_prefix {
+            out.element("Prefix", &rule.filter.prefix);
+        } else {
+            write_filter(&mut out, &rule.filter);
         }
-        if !f.prefix.is_empty() || criteria == 0 {
-            out.element("Prefix", &f.prefix);
-        }
-        for t in &f.tags {
-            write_tag(&mut out, t);
-        }
-        if let Some(gt) = f.size_greater_than {
-            out.element("ObjectSizeGreaterThan", &gt.to_string());
-        }
-        if let Some(lt) = f.size_less_than {
-            out.element("ObjectSizeLessThan", &lt.to_string());
-        }
-        if criteria > 1 {
-            out.close("And");
-        }
-        out.close("Filter");
         out.element("Status", if rule.enabled { "Enabled" } else { "Disabled" });
         match &rule.expiration {
             Some(Expiration::Days(days)) => {

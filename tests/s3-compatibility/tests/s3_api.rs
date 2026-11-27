@@ -310,6 +310,27 @@ async fn conditional_requests() {
         .send()
         .await
         .unwrap();
+    // If-None-Match with ETags: refused only when the current ETag matches.
+    let err = node
+        .client
+        .put_object()
+        .bucket("data")
+        .key("doc")
+        .if_none_match(&etag)
+        .body(ByteStream::from_static(b"v3"))
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(http_status(&err), 412);
+    node.client
+        .put_object()
+        .bucket("data")
+        .key("doc")
+        .if_none_match("\"0000\"")
+        .body(ByteStream::from_static(b"v3"))
+        .send()
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -1152,4 +1173,108 @@ async fn unconfigured_subresources_answer_like_s3() {
         .await
         .unwrap_err();
     assert_eq!(code_of(&err), "NoSuchCORSConfiguration");
+}
+
+#[tokio::test]
+async fn multipart_composite_checksums() {
+    use aws_sdk_s3::types::{ChecksumAlgorithm as Algo, CompletedMultipartUpload as Done};
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use sha2::Digest;
+
+    let node = TestNode::start().await;
+    node.bucket("cksum").await;
+    let c = &node.client;
+    let parts: [Vec<u8>; 2] = [vec![b'A'; 5 * 1024 * 1024], vec![b'B'; 1024]];
+    let start = |key: &'static str| async move {
+        c.create_multipart_upload()
+            .bucket("cksum")
+            .key(key)
+            .checksum_algorithm(Algo::Sha256)
+            .send()
+            .await
+            .unwrap()
+            .upload_id()
+            .unwrap()
+            .to_owned()
+    };
+    let upload = |key: &'static str, id: String| {
+        let parts = parts.clone();
+        async move {
+            let mut done = Vec::new();
+            for (i, body) in parts.into_iter().enumerate() {
+                let out = c
+                    .upload_part()
+                    .bucket("cksum")
+                    .key(key)
+                    .upload_id(&id)
+                    .part_number(i as i32 + 1)
+                    .checksum_algorithm(Algo::Sha256)
+                    .body(ByteStream::from(body))
+                    .send()
+                    .await
+                    .unwrap();
+                done.push(
+                    CompletedPart::builder()
+                        .part_number(i as i32 + 1)
+                        .e_tag(out.e_tag().unwrap())
+                        .checksum_sha256(out.checksum_sha256().unwrap())
+                        .build(),
+                );
+            }
+            done
+        }
+    };
+    // Expected: SHA-256 over the concatenated binary part digests, plus -2.
+    let mut concat = Vec::new();
+    for body in &parts {
+        concat.extend_from_slice(&sha2::Sha256::digest(body));
+    }
+    let composite = format!("{}-2", STANDARD.encode(sha2::Sha256::digest(&concat)));
+
+    let id = start("good").await;
+    let done = upload("good", id.clone()).await;
+    let out = c
+        .complete_multipart_upload()
+        .bucket("cksum")
+        .key("good")
+        .upload_id(&id)
+        .checksum_sha256(&composite)
+        .multipart_upload(Done::builder().set_parts(Some(done)).build())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(out.checksum_sha256(), Some(composite.as_str()));
+    let head = c
+        .head_object()
+        .bucket("cksum")
+        .key("good")
+        .checksum_mode(aws_sdk_s3::types::ChecksumMode::Enabled)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(head.checksum_sha256(), Some(composite.as_str()));
+
+    // A wrong whole-object claim is refused and the upload stays open.
+    let id = start("bad").await;
+    let done = upload("bad", id.clone()).await;
+    let err = c
+        .complete_multipart_upload()
+        .bucket("cksum")
+        .key("bad")
+        .upload_id(&id)
+        .checksum_sha256(STANDARD.encode([0u8; 32]))
+        .multipart_upload(Done::builder().set_parts(Some(done.clone())).build())
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(code_of(&err), "BadDigest");
+    c.complete_multipart_upload()
+        .bucket("cksum")
+        .key("bad")
+        .upload_id(&id)
+        .multipart_upload(Done::builder().set_parts(Some(done)).build())
+        .send()
+        .await
+        .unwrap();
 }

@@ -56,6 +56,9 @@ pub struct CompleteUploadInput {
     pub upload_id: String,
     pub parts: Vec<CompletedPart>,
     pub precondition: WritePrecondition,
+    /// Whole-object checksum the client claims (`x-amz-checksum-*` on the
+    /// completion request), checked against the composite of the parts.
+    pub expected_checksum: Option<ObjectChecksum>,
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +67,8 @@ pub struct CompleteUploadOutput {
     pub etag: String,
     pub size: u64,
     pub version_id: Option<String>,
+    /// Composite checksum (`<base64>-<parts>`) when the parts carry one.
+    pub checksum: Option<ObjectChecksum>,
 }
 
 #[derive(Debug, Clone)]
@@ -106,6 +111,36 @@ pub fn multipart_etag(part_etags: &[&str]) -> Result<String> {
         hex::encode(hasher.finalize()),
         part_etags.len()
     ))
+}
+
+/// S3 composite checksum: the algorithm applied to the concatenated binary
+/// part checksums, base64, plus `-N`. CRC64NVME has no composite form (S3
+/// only offers full-object CRC64NVME), so it yields `None`.
+pub fn composite_checksum(
+    algorithm: ChecksumAlgorithm,
+    part_checksums: &[&str],
+) -> Result<Option<String>> {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    let mut raw = Vec::with_capacity(part_checksums.len() * algorithm.digest_len());
+    for value in part_checksums {
+        let decoded = STANDARD
+            .decode(value)
+            .map_err(|_| StorageError::internal("stored part checksum is not base64"))?;
+        raw.extend_from_slice(&decoded);
+    }
+    let digest: Vec<u8> = match algorithm {
+        ChecksumAlgorithm::Crc32 => crc32fast::hash(&raw).to_be_bytes().to_vec(),
+        ChecksumAlgorithm::Crc32c => crc32c::crc32c(&raw).to_be_bytes().to_vec(),
+        ChecksumAlgorithm::Sha1 => sha1::Sha1::digest(&raw).to_vec(),
+        ChecksumAlgorithm::Sha256 => sha2::Sha256::digest(&raw).to_vec(),
+        ChecksumAlgorithm::Crc64Nvme => return Ok(None),
+    };
+    Ok(Some(format!(
+        "{}-{}",
+        STANDARD.encode(digest),
+        part_checksums.len()
+    )))
 }
 
 impl StorageCore {
@@ -263,6 +298,60 @@ impl StorageCore {
         let etags: Vec<&str> = chosen.iter().map(|p| p.etag.as_str()).collect();
         let etag = multipart_etag(&etags)?;
 
+        // Composite checksum over the parts' checksums, when the upload
+        // declared an algorithm and every chosen part carries it.
+        let checksum = match upload.checksum_algorithm {
+            Some(algorithm) => {
+                let values: Option<Vec<&str>> = chosen
+                    .iter()
+                    .map(|p| {
+                        p.checksum
+                            .as_ref()
+                            .filter(|c| c.algorithm == algorithm)
+                            .map(|c| c.value.as_str())
+                    })
+                    .collect();
+                match values {
+                    Some(values) => composite_checksum(algorithm, &values)?
+                        .map(|value| ObjectChecksum { algorithm, value }),
+                    None => None,
+                }
+            }
+            None => None,
+        };
+        if let Some(expected) = &input.expected_checksum {
+            match &checksum {
+                Some(computed) if computed.algorithm != expected.algorithm => {
+                    return Err(StorageError::InvalidRequest(format!(
+                        "the upload uses {} checksums, not {}",
+                        computed.algorithm.as_str(),
+                        expected.algorithm.as_str()
+                    )));
+                }
+                // Clients may send the composite with or without `-N`.
+                Some(computed)
+                    if computed.value != expected.value
+                        && computed.value.split('-').next() != Some(expected.value.as_str()) =>
+                {
+                    return Err(StorageError::ChecksumMismatch {
+                        algorithm: expected.algorithm.as_str(),
+                    });
+                }
+                Some(_) => {}
+                // Parts without checksums (or full-object CRC64NVME): a claim
+                // we cannot check against stored data.
+                None if upload
+                    .checksum_algorithm
+                    .is_some_and(|a| a != ChecksumAlgorithm::Crc64Nvme) =>
+                {
+                    return Err(StorageError::ChecksumMismatch {
+                        algorithm: expected.algorithm.as_str(),
+                    });
+                }
+                None => {}
+            }
+        }
+
         let committed = self
             .meta
             .commit_version(CommitVersion {
@@ -273,7 +362,7 @@ impl StorageCore {
                 size,
                 etag: etag.clone(),
                 content_hash: None,
-                checksum: None,
+                checksum: checksum.clone(),
                 attributes: upload.attributes,
                 tags: upload.tags,
                 segments: chosen
@@ -293,6 +382,7 @@ impl StorageCore {
                 committed.version_id,
             ),
             bucket,
+            checksum,
         })
     }
 
@@ -424,6 +514,24 @@ impl StorageCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composite_checksums_match_s3() {
+        // Vectors from Ceph s3-tests (three 5 MiB parts of 'A', 'B', 'C').
+        let parts = [
+            "275VF5loJr1YYawit0XSHREhkFXYkkPKGuoK0x9VKxI=",
+            "mrHwOfjTL5Zwfj74F05HOQGLdUb7E5szdCbxgUSq6NM=",
+            "Vw7oB/nKQ5xWb3hNgbyfkvDiivl+U+/Dft48nfJfDow=",
+        ];
+        assert_eq!(
+            composite_checksum(ChecksumAlgorithm::Sha256, &parts).unwrap(),
+            Some("uWBwpe1dxI4Vw8Gf0X9ynOdw/SS6VBzfWm9giiv1sf4=-3".to_owned())
+        );
+        assert_eq!(
+            composite_checksum(ChecksumAlgorithm::Crc64Nvme, &["AAAAAAAAAAA="]).unwrap(),
+            None
+        );
+    }
 
     #[test]
     fn multipart_etag_matches_s3_algorithm() {

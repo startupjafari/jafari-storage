@@ -66,6 +66,9 @@ pub struct WritePrecondition {
     pub if_match: Option<Vec<String>>,
     /// `If-None-Match: *`: the key must not currently exist.
     pub if_none_match_any: bool,
+    /// `If-None-Match: <etags>`: the current object (if any) must not have
+    /// one of these ETags.
+    pub if_none_match: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone)]

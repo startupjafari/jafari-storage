@@ -70,6 +70,10 @@ pub struct LifecycleRule {
     pub enabled: bool,
     #[serde(default)]
     pub filter: LifecycleFilter,
+    /// The rule used the legacy `<Prefix>` element instead of `<Filter>`;
+    /// it is returned in the same form.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy_prefix: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expiration: Option<Expiration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

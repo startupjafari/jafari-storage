@@ -70,7 +70,10 @@ pub async fn put_object(call: Call<'_>, body: Body) -> Result<Response, S3Error>
     if let Some(checksum) = &output.checksum {
         response = response
             .header(checksum.algorithm.header_name(), &checksum.value)
-            .header("x-amz-checksum-type", "FULL_OBJECT");
+            .header(
+                "x-amz-checksum-type",
+                crate::headers::checksum_type(checksum),
+            );
     }
     Ok(response.body(Body::empty()).expect("valid response"))
 }

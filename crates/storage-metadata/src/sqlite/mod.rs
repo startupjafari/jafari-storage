@@ -1241,6 +1241,11 @@ impl MetadataStore for SqliteMetadataStore {
         if commit.precondition.if_none_match_any && live_etag.is_some() {
             return Err(StorageError::PreconditionFailed);
         }
+        if let (Some(candidates), Some(etag)) = (&commit.precondition.if_none_match, &live_etag)
+            && storage_core::object::etag_matches(candidates, etag)
+        {
+            return Err(StorageError::PreconditionFailed);
+        }
         if let Some(candidates) = &commit.precondition.if_match {
             match &live_etag {
                 None => {

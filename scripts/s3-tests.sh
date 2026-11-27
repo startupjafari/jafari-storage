@@ -66,7 +66,8 @@ bucket prefix = jafari-{random}-
 display_name = main
 user_id = usr_root
 email = main@example.com
-api_name = us-east-1
+# us-east-1 answers GetBucketLocation with an empty LocationConstraint.
+api_name =
 access_key = $main_id
 secret_key = $main_secret
 
@@ -128,3 +129,10 @@ docker run --rm --network host -u "$(id -u):$(id -g)" -e HOME=/tmp \
     pip install -q --user --no-warn-script-location -r requirements.txt >/dev/null 2>&1 &&
     python -m pytest -q -p no:cacheprovider -o junit_family=xunit2 \
       --junitxml=/out/report.xml "$@" | tail -n 400' -- "${args[@]}" | tee "$out/summary.txt" || true
+
+# Regression guard: fail when fewer tests pass than MIN_PASSED (known gaps,
+# such as ACLs or SigV2, fail by design and are listed in
+# docs/api/s3-compatibility.md).
+passed=$(grep -oE '[0-9]+ passed' "$out/summary.txt" | tail -1 | grep -oE '[0-9]+' || echo 0)
+echo "s3-tests: $passed passed (minimum ${MIN_PASSED:-0})"
+[ "$passed" -ge "${MIN_PASSED:-0}" ]

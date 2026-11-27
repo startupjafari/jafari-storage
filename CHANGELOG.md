@@ -95,6 +95,31 @@ All notable changes are documented here. The format follows
   download, multipart, mixed) with `scripts/bench-k6.sh`; reference results
   in `docs/benchmarks.md`.
 
+- Compatibility runs: `scripts/s3-tests.sh` (Ceph s3-tests in a container,
+  JUnit report, `MIN_PASSED` regression guard) and
+  `scripts/smoke-clients.sh` (AWS CLI, rclone, MinIO client: multipart,
+  sync/mirror with checksum comparison, presign, tagging); workflow
+  `compat.yml` on main, weekly and on demand.
+- Multipart composite checksums: CompleteMultipartUpload computes the S3
+  composite (`<digest of part digests>-N`) for CRC32, CRC32C, SHA-1 and
+  SHA-256 uploads, checks a claimed `x-amz-checksum-*` against it
+  (`BadDigest`), stores it and returns it (`ChecksumType: COMPOSITE`).
+- Conditional writes accept `If-None-Match: <etag>` (412 when the current
+  object matches) in addition to `*`.
+
+### Fixed
+
+- CompleteMultipartUpload no longer checks `x-amz-checksum-*` (which
+  describes the object) against the XML request body.
+- Anonymous requests to a missing bucket answer `404 NoSuchBucket`, not 403.
+- `ListObjectsV2` accepts an empty `continuation-token`; `ListObjects` (v1)
+  returns the request `Prefix` without URL encoding, as clients expect.
+- `Content-Encoding` keeps the `, ` separator when `aws-chunked` is removed.
+- Lifecycle: rules given with the legacy `<Prefix>` element are returned in
+  that form, and rules without an `ID` get a generated one, as in S3.
+- A bucket policy whose `Action` has a multi-byte character at byte 3 caused
+  a panic instead of `MalformedPolicy` (found by fuzzing).
+
 ### Changed
 
 - Store statistics (`jafari_object_versions`, `jafari_blobs`,

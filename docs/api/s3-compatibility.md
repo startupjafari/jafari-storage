@@ -3,8 +3,9 @@
 Jafari Storage does **not** claim full Amazon S3 compatibility. This table
 lists what is implemented, how it is verified, and what is missing.
 
-**Verified with:** AWS SDK for Rust (`aws-sdk-s3` 1.162, `tests/s3-compatibility`)
-and boto3/botocore 1.44 (manual scenario). Addressing is **path-style only**
+**Verified with:** AWS SDK for Rust (`aws-sdk-s3` 1.162, `tests/s3-compatibility`),
+the Ceph s3-tests suite (boto3), AWS CLI, rclone, the MinIO client and
+StudentHub's `minio` 8.0.7 (see [Test suites](#test-suites)). Addressing is **path-style only**
 (`http://host:9000/bucket/key`).
 
 Legend: ✅ implemented and covered by automated tests · 🟡 implemented with
@@ -49,7 +50,7 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 | Operation | Status | Notes |
 |---|---|---|
 | PutObject | ✅ | Streaming, size-checked, `Content-MD5`, `x-amz-checksum-*`, `x-amz-meta-*`, `x-amz-tagging`, storage class |
-| Conditional PutObject (`If-None-Match: *`, `If-Match`) | ✅ | Evaluated atomically in the metadata transaction |
+| Conditional PutObject (`If-None-Match: *` or ETags, `If-Match`) | ✅ | Evaluated atomically in the metadata transaction |
 | PostObject (HTML form upload, presigned POST) | ✅ | Policy conditions `eq`, `starts-with`, `content-length-range` (enforced while streaming); every field must be covered; `${filename}`; `success_action_status` 200/201/204, `success_action_redirect`; `Content-Type`/`Cache-Control`/… , `x-amz-meta-*`, `tagging`, `x-amz-checksum-*`, `x-jafari-intent`. ACLs other than `private` ⛔; anonymous POST ⛔ |
 | GetObject | ✅ | Streaming with back-pressure; end-to-end BLAKE3 verification |
 | Range requests | ✅ | Single range (`a-b`, `a-`, `-n`); multi-range ignored as in S3 |
@@ -63,7 +64,7 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 | ListObjects (V1) | ✅ | `marker`, `delimiter`, `encoding-type=url` |
 | ListObjectsV2 | ✅ | `continuation-token`, `start-after`, `fetch-owner`, `encoding-type=url` |
 | Get/Put/DeleteObjectTagging | ✅ | Up to 10 tags |
-| Object checksums (`x-amz-checksum-mode`) | 🟡 | CRC32, CRC32C, CRC64NVME, SHA1, SHA256 stored and returned for single-part objects; not computed for multipart objects |
+| Object checksums (`x-amz-checksum-mode`) | 🟡 | CRC32, CRC32C, CRC64NVME, SHA1, SHA256 stored and returned for single-part objects; multipart objects get the S3 composite checksum (`ChecksumType: COMPOSITE`) except CRC64NVME, which S3 defines as full-object only |
 | Server-side encryption headers (SSE-S3/KMS/C) | ⛔ | Rejected rather than ignored, so nothing claims encryption that does not exist |
 | Object Lock / Legal Hold / Retention | ⛔ | |
 | SelectObjectContent, RestoreObject, GetObjectAttributes, ACLs | ⛔ | |
@@ -75,7 +76,7 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 | CreateMultipartUpload | ✅ | Metadata, tags, checksum algorithm |
 | UploadPart | ✅ | Re-uploading a part number replaces it |
 | UploadPartCopy | ⛔ | |
-| CompleteMultipartUpload | ✅ | Validates order, ETags, 5 MiB minimum; S3-style `md5-of-md5s-N` ETag; metadata-only (no data copy) |
+| CompleteMultipartUpload | ✅ | Validates order, ETags, 5 MiB minimum; S3-style `md5-of-md5s-N` ETag; composite checksum computed, checked against `x-amz-checksum-*` (`BadDigest`) and returned; `If-Match` / `If-None-Match`; metadata-only (no data copy) |
 | AbortMultipartUpload | ✅ | |
 | ListParts | ✅ | Pagination |
 | ListMultipartUploads | ✅ | `prefix`, `delimiter`, markers |
@@ -148,6 +149,39 @@ markers do not.
 |---|---|---|
 | `QuotaExceeded` | 403 | the write would exceed `maxBytes` or `maxObjects` |
 | `InternalError` | 500 | the object uses a blob the integrity scrubber found damaged |
+
+## Test suites
+
+**Ceph s3-tests** (`scripts/s3-tests.sh`, commit `5b39871`, `test_s3.py` and
+`test_headers.py`; features outside the implemented subset are deselected by
+marker): **281 passed**, 190 failed, 414 deselected. CI fails if fewer than
+281 pass. The failures, by cause:
+
+| Failures | Cause | Status |
+|---|---|---|
+| 56 | ACLs (`Get/Put{Bucket,Object}Acl`, canned ACL headers) | ⛔ not planned; use bucket policies |
+| 38 | Object Lock, retention, legal hold | ⛔ planned |
+| 24 | Browser POST signed with SigV2 (`AWSAccessKeyId` + HMAC-SHA1) | rejected on purpose; SigV4 POST works |
+| 21 | UploadPartCopy, `partNumber` reads, GetObjectAttributes, bucket tagging, torrent | ⛔ planned |
+| 9 | Public access block, policy status | ⛔ |
+| 9 | Cross-account and tenant scenarios | standalone mode has one tenant, so the "alt" user owns everything too |
+| 8 | Policy conditions we do not evaluate (`s3:ExistingObjectTag`, `s3:x-amz-acl`, …), cross-bucket resources, IAM ARN principals | rejected with `MalformedPolicy` instead of being ignored |
+| 6 | Full-object CRC checksums for multipart (`ChecksumType: FULL_OBJECT`) | composite checksums work; full-object CRC combination is planned |
+| 19 | Smaller differences (below) | |
+
+Smaller differences: repeating a CompleteMultipartUpload after success
+answers `NoSuchUpload`; `Transfer-Encoding: chunked` without
+`Content-Length` is refused (`411`, as in S3); out-of-range or negative
+`X-Amz-Expires` is `400` (RGW answers `403`); `PUT` in a suspended bucket
+returns `x-amz-version-id: null`; tags are returned in the order given;
+`HEAD` of a missing key answers `403` when the caller may not list the
+bucket; transitions answer `501` before date validation; a few tests rely on
+public-read ACLs.
+
+**Client smoke tests** (`scripts/smoke-clients.sh`): AWS CLI 2.27, rclone
+1.70 and the MinIO client (2025-04) all pass: bucket create/delete,
+multipart upload (24 MiB), recursive sync/copy/mirror up and down with
+SHA-256 comparison, listing, `head-object`/`stat`, tagging, presigned GET.
 
 ## Error format
 

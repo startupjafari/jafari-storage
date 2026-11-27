@@ -7,7 +7,7 @@ use storage_core::governor::TransferClass;
 use storage_core::multipart::{
     CompleteUploadInput, CompletedPart, CreateUploadInput, UploadPartInput,
 };
-use storage_core::types::ChecksumAlgorithm;
+use storage_core::types::{ChecksumAlgorithm, ObjectChecksum};
 
 use super::{Call, empty_response, xml_response};
 use crate::auth::{prepare_payload, read_small_body};
@@ -113,7 +113,27 @@ pub async fn complete(call: Call<'_>, body: Body) -> Result<Response, S3Error> {
     let upload_id = upload_id(&call)?;
     let headers = call.ctx.headers();
     let precondition = write_precondition(headers)?;
-    let payload = prepare_payload(body, headers, call.auth)?;
+    // `x-amz-checksum-*` on a completion describes the resulting object (a
+    // composite of the part checksums), not the XML body.
+    let mut expected_checksum = None;
+    let mut body_headers = headers.clone();
+    for algorithm in ChecksumAlgorithm::ALL {
+        if let Some(value) = body_headers.remove(algorithm.header_name()) {
+            let value = value
+                .to_str()
+                .map_err(|_| S3Error::invalid_argument("invalid checksum header"))?;
+            if expected_checksum.is_some() {
+                return Err(S3Error::invalid_request(
+                    "Expecting a single x-amz-checksum- header.",
+                ));
+            }
+            expected_checksum = Some(ObjectChecksum {
+                algorithm,
+                value: value.trim().to_owned(),
+            });
+        }
+    }
+    let payload = prepare_payload(body, &body_headers, call.auth)?;
     let body = read_small_body(payload, call.ctx.state.config.max_xml_body).await?;
     let document: CompleteMultipartUpload = xml::parse(&body)?;
     let output = call
@@ -134,6 +154,7 @@ pub async fn complete(call: Call<'_>, body: Body) -> Result<Response, S3Error> {
                     })
                     .collect(),
                 precondition,
+                expected_checksum,
             },
         )
         .await?;
@@ -144,6 +165,10 @@ pub async fn complete(call: Call<'_>, body: Body) -> Result<Response, S3Error> {
     out.element("Bucket", &output.bucket.name);
     out.element("Key", key);
     out.element("ETag", &quoted_etag(&output.etag));
+    if let Some(checksum) = &output.checksum {
+        out.element(checksum_element(checksum.algorithm), &checksum.value);
+        out.element("ChecksumType", "COMPOSITE");
+    }
     out.close("CompleteMultipartUploadResult");
     let mut response = xml_response(StatusCode::OK, out.finish());
     if let Some(version) = &output.version_id
@@ -219,17 +244,21 @@ pub async fn list_parts(call: Call<'_>) -> Result<Response, S3Error> {
         out.element("ETag", &quoted_etag(&part.etag));
         out.element("Size", &part.size.to_string());
         if let Some(checksum) = &part.checksum {
-            let element = match checksum.algorithm {
-                ChecksumAlgorithm::Crc32 => "ChecksumCRC32",
-                ChecksumAlgorithm::Crc32c => "ChecksumCRC32C",
-                ChecksumAlgorithm::Crc64Nvme => "ChecksumCRC64NVME",
-                ChecksumAlgorithm::Sha1 => "ChecksumSHA1",
-                ChecksumAlgorithm::Sha256 => "ChecksumSHA256",
-            };
+            let element = checksum_element(checksum.algorithm);
             out.element(element, &checksum.value);
         }
         out.close("Part");
     }
     out.close("ListPartsResult");
     Ok(xml_response(StatusCode::OK, out.finish()))
+}
+
+fn checksum_element(algorithm: ChecksumAlgorithm) -> &'static str {
+    match algorithm {
+        ChecksumAlgorithm::Crc32 => "ChecksumCRC32",
+        ChecksumAlgorithm::Crc32c => "ChecksumCRC32C",
+        ChecksumAlgorithm::Crc64Nvme => "ChecksumCRC64NVME",
+        ChecksumAlgorithm::Sha1 => "ChecksumSHA1",
+        ChecksumAlgorithm::Sha256 => "ChecksumSHA256",
+    }
 }
