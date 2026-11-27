@@ -69,6 +69,10 @@ All notable changes are documented here. The format follows
 
 ### Changed
 
+- Group commit in the SQLite writer: concurrent write-journal (`pending`
+  blob) inserts share one transaction and one fsync, up to
+  `metadata.journal_batch` (64) per commit, without added latency. Metric
+  `jafari_metadata_journal_batch_size`.
 - `jafari-storage verify` records verdicts and quarantines corrupted files
   (`--read-only` for the old report-only behaviour, `--max-age-hours`,
   `--damaged` to list damaged blobs and the objects they affect). New blobs

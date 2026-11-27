@@ -1,5 +1,6 @@
 //! SQLite implementation of the metadata store.
 
+mod journal;
 mod rows;
 
 use std::path::{Path, PathBuf};
@@ -46,6 +47,8 @@ pub struct SqliteConfig {
     pub sync: SqliteSync,
     pub max_readers: u32,
     pub busy_timeout: Duration,
+    /// Most `pending` journal inserts committed together (group commit).
+    pub journal_batch: usize,
 }
 
 impl SqliteConfig {
@@ -55,6 +58,7 @@ impl SqliteConfig {
             sync: SqliteSync::Full,
             max_readers: 8,
             busy_timeout: Duration::from_secs(10),
+            journal_batch: 64,
         }
     }
 }
@@ -67,6 +71,7 @@ impl SqliteConfig {
 pub struct SqliteMetadataStore {
     writer: SqlitePool,
     reader: SqlitePool,
+    journal: journal::JournalBatcher,
 }
 
 fn db(err: sqlx::Error) -> StorageError {
@@ -111,7 +116,12 @@ impl SqliteMetadataStore {
             .connect_with(options)
             .await
             .map_err(db)?;
-        Ok(Self { writer, reader })
+        let journal = journal::JournalBatcher::spawn(writer.clone(), config.journal_batch);
+        Ok(Self {
+            writer,
+            reader,
+            journal,
+        })
     }
 
     pub async fn close(&self) {
@@ -711,23 +721,7 @@ impl MetadataStore for SqliteMetadataStore {
     // ---- blobs ------------------------------------------------------------
 
     async fn insert_pending_blob(&self, blob: &NewBlob) -> Result<()> {
-        let now = now_ms();
-        sqlx::query(
-            "INSERT INTO blobs (id, tenant_id, size, blake3, state, ref_count, created_at, updated_at,
-                                health, verified_at)
-             VALUES (?, ?, ?, ?, 'pending', 0, ?, ?, 'healthy', ?)",
-        )
-        .bind(blob.id.as_str())
-        .bind(blob.tenant_id.as_str())
-        .bind(blob.size as i64)
-        .bind(&blob.blake3)
-        .bind(now)
-        .bind(now)
-        .bind(now)
-        .execute(&self.writer)
-        .await
-        .map_err(db)?;
-        Ok(())
+        self.journal.insert(blob).await
     }
 
     async fn delete_pending_blob(&self, id: &BlobId) -> Result<()> {

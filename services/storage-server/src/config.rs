@@ -96,6 +96,9 @@ pub struct MetadataConfig {
     /// Defaults to `<data_dir>/metadata/jafari.db`.
     pub sqlite_path: Option<PathBuf>,
     pub max_readers: u32,
+    /// Group commit: most write-journal inserts sharing one transaction
+    /// (and one fsync). 1 disables batching.
+    pub journal_batch: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -213,6 +216,7 @@ impl Default for Config {
                 backend: "sqlite".into(),
                 sqlite_path: None,
                 max_readers: 8,
+                journal_batch: 64,
             },
             security: SecurityConfig {
                 master_key: None,

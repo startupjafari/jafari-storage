@@ -148,6 +148,7 @@ impl Runtime {
                 },
                 max_readers: config.metadata.max_readers,
                 busy_timeout: Duration::from_secs(10),
+                journal_batch: config.metadata.journal_batch,
             })
             .await
             .context("cannot open metadata store")?,

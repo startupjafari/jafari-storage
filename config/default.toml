@@ -47,6 +47,9 @@ write_queue_depth = 8
 backend = "sqlite"
 # sqlite_path = "./data/metadata/jafari.db"   # default: <data_dir>/metadata/jafari.db
 max_readers = 8
+# Group commit: concurrent uploads journal their blobs in shared transactions
+# (one fsync for up to this many); 1 = one transaction each.
+journal_batch = 64
 
 [security]
 # master_key = ""       # base64 32 bytes; prefer JAFARI_SECURITY__MASTER_KEY

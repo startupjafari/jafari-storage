@@ -715,3 +715,42 @@ async fn health_passports_drive_the_scrub_order() {
         }]
     );
 }
+
+#[tokio::test]
+async fn journal_inserts_are_group_committed_and_isolated() {
+    let f = fixture().await;
+    let store = std::sync::Arc::new(f.store);
+    let tenant = f.tenant.clone();
+    let blob = |id: BlobId| NewBlob {
+        id,
+        tenant_id: tenant.clone(),
+        size: 1,
+        blake3: "00".into(),
+    };
+    // A burst of concurrent inserts, one of them a duplicate: it fails
+    // alone, every other row is durable.
+    let duplicate = BlobId::generate();
+    store
+        .insert_pending_blob(&blob(duplicate.clone()))
+        .await
+        .unwrap();
+    let mut tasks = Vec::new();
+    for i in 0..200 {
+        let store = store.clone();
+        let id = if i == 100 {
+            duplicate.clone()
+        } else {
+            BlobId::generate()
+        };
+        let request = blob(id);
+        tasks.push(tokio::spawn(async move {
+            store.insert_pending_blob(&request).await
+        }));
+    }
+    let mut failures = 0;
+    for task in tasks {
+        failures += usize::from(task.await.unwrap().is_err());
+    }
+    assert_eq!(failures, 1);
+    assert_eq!(store.scan_blobs(None, 1000).await.unwrap().len(), 200);
+}

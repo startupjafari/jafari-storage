@@ -179,6 +179,13 @@ next scan position. All scans use composite or partial indexes, never
 * WAL journal; `synchronous=FULL` in strict mode.
 * **One writer connection** serializes all mutations. This is the "controlled
   write queue": no `SQLITE_BUSY` storms, and transactions are short.
+* **Group commit** for the write journal: `pending` blob inserts (step 4 of
+  the write path) go through one task that takes everything queued while the
+  previous transaction was syncing, up to `metadata.journal_batch` (64), and
+  commits it as one transaction — one WAL fsync acknowledges many uploads.
+  There is no added latency (a lone insert commits at once), every caller is
+  answered only after its row is durable, and if a batch fails its rows are
+  retried one by one so that a bad row fails alone.
 * A separate reader pool serves concurrent reads.
 * Every domain mutation is one transaction behind a domain-level trait
   method (`commit_version`, `attach_part`, `delete_object`, …), so a
