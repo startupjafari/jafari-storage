@@ -410,7 +410,7 @@ pub struct BlobHealthSummary {
 }
 
 #[async_trait]
-pub trait MetadataStore: Send + Sync + 'static {
+pub trait MetadataStore: crate::ports::PlacementStore + Send + Sync + 'static {
     fn backend_name(&self) -> &'static str;
 
     async fn ping(&self) -> Result<()>;
