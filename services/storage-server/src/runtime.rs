@@ -20,7 +20,7 @@ use storage_core::ports::{BlobStore, KeyProvider, MetadataStore};
 use storage_core::types::{Role, TenantId, UserId};
 use storage_core::{CoreLimits, StorageCore};
 use storage_engine::{Durability, FsBlobStore, FsBlobStoreConfig};
-use storage_metadata::{SqliteConfig, SqliteMetadataStore, SqliteSync};
+use storage_metadata::{PgConfig, PgMetadataStore, SqliteConfig, SqliteMetadataStore, SqliteSync};
 
 use crate::config::Config;
 
@@ -28,10 +28,72 @@ use crate::config::Config;
 pub const DEFAULT_TENANT: &str = "ten_default";
 pub const DEFAULT_USER: &str = "usr_root";
 
+/// The concrete metadata backend, for the few operations outside the
+/// `MetadataStore` contract (backup, shutdown).
+pub enum MetadataBackend {
+    Sqlite(Arc<SqliteMetadataStore>),
+    Postgres(Arc<PgMetadataStore>),
+}
+
+impl MetadataBackend {
+    async fn open(config: &Config) -> anyhow::Result<Self> {
+        Ok(match config.metadata.backend.as_str() {
+            "postgres" => {
+                let url = config
+                    .metadata
+                    .postgres_url
+                    .as_ref()
+                    .context("metadata.postgres_url is not set")?;
+                let mut pg = PgConfig::new(url.expose());
+                pg.max_connections = config.metadata.postgres_max_connections;
+                Self::Postgres(Arc::new(PgMetadataStore::open(pg).await?))
+            }
+            _ => Self::Sqlite(Arc::new(
+                SqliteMetadataStore::open(SqliteConfig {
+                    path: config.sqlite_path(),
+                    sync: if config.storage.durability == "strict" {
+                        SqliteSync::Full
+                    } else {
+                        SqliteSync::Normal
+                    },
+                    max_readers: config.metadata.max_readers,
+                    busy_timeout: Duration::from_secs(10),
+                    journal_batch: config.metadata.journal_batch,
+                })
+                .await?,
+            )),
+        })
+    }
+
+    pub fn store(&self) -> Arc<dyn MetadataStore> {
+        match self {
+            Self::Sqlite(store) => store.clone(),
+            Self::Postgres(store) => store.clone(),
+        }
+    }
+
+    /// Consistent online copy of the metadata (SQLite only; PostgreSQL is
+    /// backed up with its own tooling).
+    pub async fn backup_to(&self, target: &Path) -> storage_core::errors::Result<()> {
+        match self {
+            Self::Sqlite(store) => store.backup_to(target).await,
+            Self::Postgres(store) => store.backup_to(target).await,
+        }
+    }
+
+    pub async fn close(&self) {
+        match self {
+            Self::Sqlite(store) => store.close().await,
+            Self::Postgres(store) => store.close().await,
+        }
+    }
+}
+
 pub struct Runtime {
     pub config: Config,
     pub core: Arc<StorageCore>,
-    pub metadata: Arc<SqliteMetadataStore>,
+    pub metadata: Arc<dyn MetadataStore>,
+    pub metadata_backend: MetadataBackend,
     pub blobs: Arc<FsBlobStore>,
     pub credentials: Arc<CredentialStore>,
     pub governor: Arc<TransferGovernor>,
@@ -182,21 +244,10 @@ impl Runtime {
         let master_key = load_master_key(&config)?;
         let strict = config.storage.durability == "strict";
 
-        let metadata = Arc::new(
-            SqliteMetadataStore::open(SqliteConfig {
-                path: config.sqlite_path(),
-                sync: if strict {
-                    SqliteSync::Full
-                } else {
-                    SqliteSync::Normal
-                },
-                max_readers: config.metadata.max_readers,
-                busy_timeout: Duration::from_secs(10),
-                journal_batch: config.metadata.journal_batch,
-            })
+        let metadata_backend = MetadataBackend::open(&config)
             .await
-            .context("cannot open metadata store")?,
-        );
+            .context("cannot open metadata store")?;
+        let metadata = metadata_backend.store();
         let keys = key_provider(&config, &master_key).await?;
         let blobs = Arc::new(
             FsBlobStore::open(FsBlobStoreConfig {
@@ -229,7 +280,7 @@ impl Runtime {
         metadata.ensure_user(&user, &tenant, "root").await?;
 
         let core = Arc::new(StorageCore::new(
-            metadata.clone() as Arc<dyn MetadataStore>,
+            metadata.clone(),
             blobs.clone() as Arc<dyn BlobStore>,
             CoreLimits {
                 max_object_size: config.storage.max_object_size,
@@ -242,7 +293,7 @@ impl Runtime {
             config.server.region.clone(),
         ));
         let credentials = Arc::new(CredentialStore::new(
-            metadata.clone() as Arc<dyn MetadataStore>,
+            metadata.clone(),
             SecretSealer::new(&master_key),
             Duration::from_secs(config.security.credential_cache_ttl_secs),
         ));
@@ -255,11 +306,12 @@ impl Runtime {
             },
             config.governor.adaptive.to_core(),
         ));
-        let audit = Arc::new(AuditLog::new(metadata.clone() as Arc<dyn MetadataStore>));
+        let audit = Arc::new(AuditLog::new(metadata.clone()));
         Ok(Self {
             config,
             core,
             metadata,
+            metadata_backend,
             blobs,
             credentials,
             governor,
@@ -351,6 +403,6 @@ impl Runtime {
         if let Err(err) = self.audit.flush().await {
             tracing::warn!(error = %err, "could not write pending audit failures");
         }
-        self.metadata.close().await;
+        self.metadata_backend.close().await;
     }
 }

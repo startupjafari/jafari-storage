@@ -16,7 +16,6 @@ use std::time::Duration;
 use anyhow::Context;
 use storage_api::{AdminState, NodeInfo, ServeOptions};
 use storage_auth::throttle::{AuthFailureThrottle, FailureThrottleConfig, KeyRateLimiter};
-use storage_core::ports::MetadataStore;
 use storage_s3::{RequestLimits, S3Config, S3State};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;

@@ -6,7 +6,6 @@ mod common;
 use common::*;
 use jafari_sdk::{Client, Config, Profile, WriteOptions, cdc};
 use serde_json::json;
-use storage_core::ports::MetadataStore;
 
 const SMALL: Profile = Profile {
     min: 4096,
