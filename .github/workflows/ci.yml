@@ -27,6 +27,16 @@ jobs:
   test:
     name: tests amd64 (unit + S3 compatibility)
     runs-on: ubuntu-latest
+    services:
+      # Encryption-at-rest tests against a real Vault Transit.
+      vault:
+        image: hashicorp/vault:1.20.4
+        env:
+          VAULT_DEV_ROOT_TOKEN_ID: dev-root-token
+        ports: ["18200:8200"]
+    env:
+      JAFARI_TEST_VAULT_ADDR: http://127.0.0.1:18200
+      JAFARI_TEST_VAULT_TOKEN: dev-root-token
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned toolchain (rust-toolchain.toml)
@@ -34,7 +44,52 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Media Engine tools (libvips, FFmpeg) for the intent tests
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvips-tools ffmpeg
+      - name: Enable Vault Transit
+        run: |
+          for _ in $(seq 30); do curl -sf http://127.0.0.1:18200/v1/sys/health && break; sleep 1; done
+          curl -sf -X POST -H "X-Vault-Token: dev-root-token" \
+            -d '{"type":"transit"}' http://127.0.0.1:18200/v1/sys/mounts/transit
       - run: cargo test --workspace --locked
+
+  sdks:
+    name: SDKs (CDC vectors, SigV4, end-to-end)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.24", cache-dependency-path: sdks/go/go.sum }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.14" }
+      - name: Start a node for the end-to-end tests
+        # The node keeps running for the following steps; the exports
+        # become environment variables of the job.
+        run: sdks/e2e-server.sh start | sed 's/^export //' >> "$GITHUB_ENV"
+      - name: Rust
+        run: cargo test -p jafari-sdk --locked
+      - name: JavaScript
+        working-directory: sdks/js
+        run: npm ci && npm test
+      - name: Python
+        working-directory: sdks/python
+        run: pip install blake3 && python -m unittest discover -s tests -v
+      - name: Go
+        working-directory: sdks/go
+        run: go test ./...
+      - name: Kotlin
+        working-directory: sdks/kotlin
+        run: gradle test --no-daemon
+      - name: Swift
+        working-directory: sdks/swift
+        run: swift test
 
   test-arm64:
     name: tests arm64
