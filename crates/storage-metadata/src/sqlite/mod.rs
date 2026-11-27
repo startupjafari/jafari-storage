@@ -15,15 +15,15 @@ use storage_core::audit::{Actor, ActorKind, AuditEvent, AuditOutcome, AuditQuery
 use storage_core::errors::{Result, StorageError};
 use storage_core::events::{OutboxEvent, StorageEvent};
 use storage_core::ports::{
-    AttachPart, BucketConfigKind, CommitVersion, CommittedVersion, DeleteObjectOutcome,
-    DeleteObjectRequest, DeletePrecondition, KeyStart, MetadataStore, NewBlob, SegmentSource,
-    StoreStats, VersionStart,
+    AttachPart, BlobHealthSummary, BucketConfigKind, CommitVersion, CommittedVersion,
+    DeleteObjectOutcome, DeleteObjectRequest, DeletePrecondition, KeyStart, MetadataStore, NewBlob,
+    SegmentSource, StoreStats, VersionStart,
 };
 use storage_core::types::ids::{NULL_VERSION_ID, new_version_id};
 use storage_core::types::{
-    AccessKey, BlobId, BlobRecord, Bucket, BucketId, KeyStatus, MultipartPart, MultipartUpload,
-    ObjectId, ObjectSummary, ObjectVersion, Segment, Tag, TenantId, UserId, VersionSummary,
-    VersioningState,
+    AccessKey, BlobHealthState, BlobId, BlobRecord, BlobReference, Bucket, BucketId, KeyStatus,
+    MultipartPart, MultipartUpload, ObjectId, ObjectSummary, ObjectVersion, Segment, Tag, TenantId,
+    UserId, VersionSummary, VersioningState,
 };
 
 use rows::*;
@@ -713,13 +713,15 @@ impl MetadataStore for SqliteMetadataStore {
     async fn insert_pending_blob(&self, blob: &NewBlob) -> Result<()> {
         let now = now_ms();
         sqlx::query(
-            "INSERT INTO blobs (id, tenant_id, size, blake3, state, ref_count, created_at, updated_at)
-             VALUES (?, ?, ?, ?, 'pending', 0, ?, ?)",
+            "INSERT INTO blobs (id, tenant_id, size, blake3, state, ref_count, created_at, updated_at,
+                                health, verified_at)
+             VALUES (?, ?, ?, ?, 'pending', 0, ?, ?, 'healthy', ?)",
         )
         .bind(blob.id.as_str())
         .bind(blob.tenant_id.as_str())
         .bind(blob.size as i64)
         .bind(&blob.blake3)
+        .bind(now)
         .bind(now)
         .bind(now)
         .execute(&self.writer)
@@ -820,6 +822,141 @@ impl MetadataStore for SqliteMetadataStore {
         .iter()
         .map(blob_from_row)
         .collect()
+    }
+
+    // ---- integrity --------------------------------------------------------
+
+    async fn scrub_candidates(
+        &self,
+        verified_before: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<BlobRecord>> {
+        sqlx::query(AssertSqlSafe(format!(
+            "SELECT {BLOB_COLUMNS} FROM blobs
+             WHERE state = 'active' AND (verified_at IS NULL OR verified_at < ?)
+             ORDER BY verified_at LIMIT ?"
+        )))
+        .bind(verified_before.timestamp_millis())
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(blob_from_row)
+        .collect()
+    }
+
+    async fn set_blob_health(
+        &self,
+        id: &BlobId,
+        health: BlobHealthState,
+        verified_at: DateTime<Utc>,
+    ) -> Result<()> {
+        sqlx::query("UPDATE blobs SET health = ?, verified_at = ? WHERE id = ?")
+            .bind(health.as_str())
+            .bind(verified_at.timestamp_millis())
+            .bind(id.as_str())
+            .execute(&self.writer)
+            .await
+            .map_err(db)?;
+        Ok(())
+    }
+
+    async fn list_damaged_blobs(
+        &self,
+        after: Option<&BlobId>,
+        limit: u32,
+    ) -> Result<Vec<BlobRecord>> {
+        sqlx::query(AssertSqlSafe(format!(
+            "SELECT {BLOB_COLUMNS} FROM blobs
+             WHERE health IN ('corrupted', 'missing') AND state = 'active' AND id > ?
+             ORDER BY id LIMIT ?"
+        )))
+        .bind(after.map_or("", |b| b.as_str()))
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(blob_from_row)
+        .collect()
+    }
+
+    async fn blob_references(&self, id: &BlobId, limit: u32) -> Result<Vec<BlobReference>> {
+        let versions = sqlx::query(
+            "SELECT b.name, v.object_key, v.version_id, v.is_latest
+             FROM version_segments s
+             JOIN object_versions v ON v.seq = s.version_seq
+             JOIN buckets b ON b.id = v.bucket_id
+             WHERE s.blob_id = ? ORDER BY v.seq LIMIT ?",
+        )
+        .bind(id.as_str())
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?;
+        let parts = sqlx::query(
+            "SELECT b.name, u.object_key, u.upload_id, p.part_number
+             FROM multipart_parts p
+             JOIN multipart_uploads u ON u.upload_id = p.upload_id
+             JOIN buckets b ON b.id = u.bucket_id
+             WHERE p.blob_id = ? ORDER BY u.upload_id, p.part_number LIMIT ?",
+        )
+        .bind(id.as_str())
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?;
+        let mut references = Vec::with_capacity(versions.len() + parts.len());
+        for row in &versions {
+            references.push(BlobReference::Version {
+                bucket: row.try_get(0).map_err(db)?,
+                key: row.try_get(1).map_err(db)?,
+                version_id: row.try_get(2).map_err(db)?,
+                is_latest: row.try_get::<i64, _>(3).map_err(db)? == 1,
+            });
+        }
+        for row in &parts {
+            references.push(BlobReference::Part {
+                bucket: row.try_get(0).map_err(db)?,
+                key: row.try_get(1).map_err(db)?,
+                upload_id: row.try_get(2).map_err(db)?,
+                part_number: row.try_get::<i64, _>(3).map_err(db)? as u32,
+            });
+        }
+        references.truncate(limit as usize);
+        Ok(references)
+    }
+
+    async fn blob_health_summary(&self) -> Result<BlobHealthSummary> {
+        let rows = sqlx::query(
+            "SELECT health, COUNT(*), MIN(verified_at) FROM blobs
+             WHERE state = 'active' GROUP BY health",
+        )
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?;
+        let mut summary = BlobHealthSummary::default();
+        for row in &rows {
+            let health: String = row.try_get(0).map_err(db)?;
+            let count = row.try_get::<i64, _>(1).map_err(db)? as u64;
+            let oldest: Option<i64> = row.try_get(2).map_err(db)?;
+            match BlobHealthState::parse(&health) {
+                Some(BlobHealthState::Unverified) => summary.unverified = count,
+                Some(BlobHealthState::Healthy) => summary.healthy = count,
+                Some(BlobHealthState::Corrupted) => summary.corrupted = count,
+                Some(BlobHealthState::Missing) => summary.missing = count,
+                None => return Err(StorageError::internal("invalid blob health in metadata")),
+            }
+            if let Some(oldest) = oldest.map(ts) {
+                summary.oldest_verification = Some(
+                    summary
+                        .oldest_verification
+                        .map_or(oldest, |current| current.min(oldest)),
+                );
+            }
+        }
+        Ok(summary)
     }
 
     // ---- objects ----------------------------------------------------------
@@ -1025,7 +1162,7 @@ impl MetadataStore for SqliteMetadataStore {
         };
         let mut version = version_from_row(&row)?;
         let segments = sqlx::query(
-            "SELECT s.blob_id, b.size, b.blake3 FROM version_segments s
+            "SELECT s.blob_id, b.size, b.blake3, b.health FROM version_segments s
              JOIN blobs b ON b.id = s.blob_id
              WHERE s.version_seq = ? ORDER BY s.ordinal",
         )
@@ -1043,6 +1180,8 @@ impl MetadataStore for SqliteMetadataStore {
                         .ok_or_else(|| StorageError::internal("invalid blob id in metadata"))?,
                     size: r.try_get::<i64, _>(1).map_err(db)? as u64,
                     blake3: r.try_get(2).map_err(db)?,
+                    health: BlobHealthState::parse(&r.try_get::<String, _>(3).map_err(db)?)
+                        .ok_or_else(|| StorageError::internal("invalid blob health in metadata"))?,
                 })
             })
             .collect::<Result<_>>()?;

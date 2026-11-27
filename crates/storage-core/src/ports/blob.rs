@@ -97,6 +97,10 @@ pub trait BlobStore: Send + Sync + 'static {
         expected_blake3: &str,
     ) -> Result<BlobHealth>;
 
+    /// Move a damaged blob out of the serving tree into quarantine, keeping
+    /// the bytes for investigation. Returns false if there was no file.
+    async fn quarantine(&self, blob_id: &BlobId) -> Result<bool>;
+
     /// Remove every leftover staging file. Only safe while no writes are in
     /// flight (i.e. during start-up recovery). Returns the number removed.
     async fn recover_staging(&self) -> Result<u64>;

@@ -148,3 +148,16 @@ pub fn http_status<E>(
         _ => 0,
     }
 }
+
+pub async fn json_of(response: reqwest::Response) -> serde_json::Value {
+    serde_json::from_str(&response.text().await.unwrap()).unwrap()
+}
+
+pub fn with_json(
+    request: reqwest::RequestBuilder,
+    body: serde_json::Value,
+) -> reqwest::RequestBuilder {
+    request
+        .header("content-type", "application/json")
+        .body(body.to_string())
+}

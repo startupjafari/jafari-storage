@@ -1,5 +1,5 @@
 //! Background maintenance: garbage collection, multipart expiry, outbox
-//! delivery, integrity verification and metrics gauges.
+//! delivery, lifecycle rules, integrity scrubbing and metrics gauges.
 //!
 //! All loops work in small batches and stop promptly on shutdown. They run
 //! in-process for standalone mode; the same functions back the separate
@@ -12,8 +12,8 @@ use chrono::Utc;
 use storage_core::audit::{Actor, AuditEvent, actions};
 use storage_core::bucket::lifecycle::LifecycleReport;
 use storage_core::events::{EventSubscriber, LoggingSubscriber};
-use storage_core::ports::{BlobHealth, BlobStore, MetadataStore};
-use storage_core::types::BlobState;
+use storage_core::integrity::{ScrubOptions, ScrubReport};
+use storage_core::ports::{BlobStore, MetadataStore};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -155,48 +155,34 @@ pub async fn outbox_pass(
     Ok(done.len())
 }
 
-#[derive(Debug, Default, Clone, Copy)]
-pub struct VerifyReport {
-    pub checked: u64,
-    pub healthy: u64,
-    pub missing: u64,
-    pub corrupted: u64,
-    pub bytes_read: u64,
+/// Scrubber options from the configuration (background pass).
+pub fn scrub_options(runtime: &Runtime) -> ScrubOptions {
+    let maintenance = &runtime.config.maintenance;
+    ScrubOptions {
+        max_age: Duration::from_secs(maintenance.scrub_interval_hours.saturating_mul(3600)),
+        bytes_per_sec: maintenance.scrub_bytes_per_sec,
+        yield_load: maintenance.scrub_yield_load,
+        quarantine: maintenance.scrub_quarantine,
+        record: true,
+        max_blobs: None,
+    }
 }
 
-/// Integrity scrub: re-read every active blob and compare its BLAKE3.
-pub async fn verify_all(
-    meta: &dyn MetadataStore,
-    blobs: &dyn BlobStore,
-    mut on_problem: impl FnMut(&str, &BlobHealth),
-) -> anyhow::Result<VerifyReport> {
-    let mut report = VerifyReport::default();
-    let mut after = None;
-    loop {
-        let page = meta.scan_blobs(after.as_ref(), 500).await?;
-        let Some(last) = page.last() else {
-            break;
-        };
-        after = Some(last.id.clone());
-        for blob in page.iter().filter(|b| b.state == BlobState::Active) {
-            report.checked += 1;
-            let health = blobs.verify(&blob.id, blob.size, &blob.blake3).await?;
-            match &health {
-                BlobHealth::Healthy => {
-                    report.healthy += 1;
-                    report.bytes_read += blob.size;
-                }
-                BlobHealth::Missing => report.missing += 1,
-                BlobHealth::SizeMismatch { .. } | BlobHealth::Corrupted { .. } => {
-                    report.corrupted += 1;
-                }
-            }
-            if health != BlobHealth::Healthy {
-                metrics::counter!("jafari_blob_integrity_failures_total").increment(1);
-                on_problem(blob.id.as_str(), &health);
-            }
-        }
-    }
+/// One background scrub pass over the blobs that are due.
+pub async fn scrub_pass(
+    runtime: &Runtime,
+    shutdown: &CancellationToken,
+) -> anyhow::Result<ScrubReport> {
+    let report = runtime
+        .core
+        .scrub(
+            &scrub_options(runtime),
+            Some(&runtime.governor),
+            Some(&runtime.audit),
+            shutdown,
+            |_, _| {},
+        )
+        .await?;
     Ok(report)
 }
 
@@ -285,6 +271,19 @@ pub fn spawn(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cancellatio
         ));
     }
 
+    // The scrubber wakes every few minutes and verifies whatever is due;
+    // pacing and load-yielding happen inside the pass.
+    if maintenance.scrub_interval_hours > 0 {
+        let rt = runtime.clone();
+        let stop = shutdown.clone();
+        tracker.spawn(every(
+            Duration::from_secs(300),
+            shutdown.clone(),
+            "scrub",
+            async move || scrub_pass(&rt, &stop).await.map(|_| ()),
+        ));
+    }
+
     // Store statistics use aggregate queries (O(n) in SQLite), so they are
     // sampled sparingly; incremental counters are on the roadmap.
     let rt = runtime;
@@ -304,6 +303,15 @@ pub fn spawn(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cancellatio
             metrics::gauge!("jafari_garbage_blobs").set(stats.garbage_blobs as f64);
             metrics::gauge!("jafari_multipart_uploads").set(stats.multipart_uploads as f64);
             metrics::gauge!("jafari_outbox_backlog").set(stats.outbox_backlog as f64);
+            let health = rt.metadata.blob_health_summary().await?;
+            for (state, count) in [
+                ("unverified", health.unverified),
+                ("healthy", health.healthy),
+                ("corrupted", health.corrupted),
+                ("missing", health.missing),
+            ] {
+                metrics::gauge!("jafari_blobs_by_health", "health" => state).set(count as f64);
+            }
             if let Ok(capacity) = rt.blobs.capacity().await {
                 metrics::gauge!("jafari_storage_available_bytes")
                     .set(capacity.available_bytes as f64);

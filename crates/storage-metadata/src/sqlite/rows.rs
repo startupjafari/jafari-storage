@@ -6,9 +6,9 @@ use sqlx::sqlite::SqliteRow;
 use storage_core::errors::{Result, StorageError};
 use storage_core::events::OutboxEvent;
 use storage_core::types::{
-    AccessKey, BlobId, BlobRecord, BlobState, Bucket, BucketId, ChecksumAlgorithm, KeyStatus,
-    MultipartPart, MultipartUpload, ObjectAttributes, ObjectChecksum, ObjectId, ObjectSummary,
-    ObjectVersion, Role, Tag, TenantId, UserId, VersionSummary, VersioningState,
+    AccessKey, BlobHealthState, BlobId, BlobRecord, BlobState, Bucket, BucketId, ChecksumAlgorithm,
+    KeyStatus, MultipartPart, MultipartUpload, ObjectAttributes, ObjectChecksum, ObjectId,
+    ObjectSummary, ObjectVersion, Role, Tag, TenantId, UserId, VersionSummary, VersioningState,
 };
 
 use super::db;
@@ -18,7 +18,7 @@ pub(super) const ACCESS_KEY_COLUMNS: &str = "access_key_id, tenant_id, user_id, 
 pub(super) const BUCKET_COLUMNS: &str =
     "id, tenant_id, owner_id, name, region, versioning, created_at";
 pub(super) const BLOB_COLUMNS: &str =
-    "id, tenant_id, size, blake3, state, ref_count, created_at, updated_at";
+    "id, tenant_id, size, blake3, state, ref_count, created_at, updated_at, health, verified_at";
 pub(super) const VERSION_COLUMNS: &str = "seq, object_id, tenant_id, bucket_id, object_key, \
      version_id, is_latest, is_delete_marker, size, etag, content_hash, checksum_algorithm, \
      checksum_value, attributes, tags, parts_count, last_modified";
@@ -104,6 +104,9 @@ pub(super) fn blob_from_row(row: &SqliteRow) -> Result<BlobRecord> {
         ref_count: get(row, "ref_count")?,
         created_at: ts(get(row, "created_at")?),
         updated_at: ts(get(row, "updated_at")?),
+        health: BlobHealthState::parse(&get::<String>(row, "health")?)
+            .ok_or_else(|| corrupt("blob health"))?,
+        verified_at: get::<Option<i64>>(row, "verified_at")?.map(ts),
     })
 }
 

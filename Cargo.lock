@@ -2661,6 +2661,7 @@ dependencies = [
  "storage-server",
  "tempfile",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -3208,6 +3209,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "tokio-util",
  "tracing",
  "uuid",
 ]

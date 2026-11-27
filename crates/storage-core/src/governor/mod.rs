@@ -82,6 +82,16 @@ impl TransferGovernor {
         }
     }
 
+    /// Fraction of transfer capacity in use (0.0–1.0), for the busier
+    /// class. Background work yields above a threshold of this.
+    pub fn load(&self) -> f64 {
+        let up = self.in_flight(TransferClass::Upload) as f64
+            / self.limits.max_concurrent_uploads.max(1) as f64;
+        let down = self.in_flight(TransferClass::Download) as f64
+            / self.limits.max_concurrent_downloads.max(1) as f64;
+        up.max(down)
+    }
+
     pub fn in_flight(&self, class: TransferClass) -> usize {
         match class {
             TransferClass::Upload => {
@@ -110,6 +120,7 @@ mod tests {
             governor.admit(TransferClass::Upload).await,
             Err(StorageError::SlowDown)
         ));
+        assert_eq!(governor.load(), 1.0);
         // Downloads are accounted separately.
         governor.admit(TransferClass::Download).await.unwrap();
         drop(held);

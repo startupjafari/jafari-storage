@@ -17,7 +17,7 @@ Section numbers (§) refer to the product specification. Status:
 | Resource governor — transfer admission & load shedding (§17) | 🟡 | Adaptive modes ⬜ |
 | Transactional outbox + dispatcher (§12.5) | ✅ | |
 | Garbage collection with grace period, multipart expiry (§16.5, §29) | ✅ | Mark-and-sweep reconciliation ⬜ |
-| Integrity scrubber (CLI) (§21) | 🟡 | Periodic, governor-throttled scrubbing and health passports ⬜ |
+| Integrity scrubber (§21) | ✅ | Periodic, governor-throttled scrubbing, health passports, quarantine (Stage 2) |
 | Metrics, health, structured logs (§5.7) | ✅ | OpenTelemetry tracing export ⬜ |
 | Docker, Compose, systemd, CI (§5.7) | ✅ | Helm/Kubernetes ⬜ |
 | JTP capabilities endpoint, JTP-SPEC draft (§24) | 🟡 | |
@@ -29,7 +29,7 @@ Section numbers (§) refer to the product specification. Status:
 - ✅ CORS configuration (`?cors`), preflight and response headers; presigned POST (HTML form uploads with POST policies).
 - ✅ Bucket policies with explicit deny (IAM subset, public read, per-key grants, IP/referer conditions).
 - ✅ Lifecycle rules (expiration, noncurrent version cleanup, expired delete markers, abandoned uploads) with dry run (§29). Legal Hold precedence follows once Object Lock exists.
-- Periodic integrity scrubber throttled by the governor; `quarantine/` handling; object health states (§21).
+- ✅ Periodic integrity scrubber throttled by the governor; `quarantine/` handling; blob health passports (§21).
 - Group commit in the SQLite writer (batching `pending` journal inserts).
 - Incremental store counters (objects, bytes per bucket/tenant) instead of periodic aggregate queries; per-tenant quotas.
 - ✅ Rate limiting per access key; failed-auth throttling per client address.

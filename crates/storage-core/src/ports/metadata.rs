@@ -13,9 +13,9 @@ use crate::audit::{AuditEvent, AuditQuery, AuditRecord};
 use crate::errors::Result;
 use crate::events::OutboxEvent;
 use crate::types::{
-    AccessKey, BlobId, BlobRecord, Bucket, BucketId, KeyStatus, MultipartPart, MultipartUpload,
-    ObjectAttributes, ObjectChecksum, ObjectId, ObjectSummary, ObjectVersion, Tag, TenantId,
-    UserId, VersionSummary, VersioningState,
+    AccessKey, BlobHealthState, BlobId, BlobRecord, BlobReference, Bucket, BucketId, KeyStatus,
+    MultipartPart, MultipartUpload, ObjectAttributes, ObjectChecksum, ObjectId, ObjectSummary,
+    ObjectVersion, Tag, TenantId, UserId, VersionSummary, VersioningState,
 };
 
 /// Kinds of per-bucket configuration documents.
@@ -166,6 +166,18 @@ pub struct StoreStats {
     pub outbox_backlog: u64,
 }
 
+/// Active blobs per health state (integrity overview).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlobHealthSummary {
+    pub unverified: u64,
+    pub healthy: u64,
+    pub corrupted: u64,
+    pub missing: u64,
+    /// Oldest verification among verified blobs (scrub backlog indicator).
+    pub oldest_verification: Option<DateTime<Utc>>,
+}
+
 #[async_trait]
 pub trait MetadataStore: Send + Sync + 'static {
     fn backend_name(&self) -> &'static str;
@@ -238,6 +250,31 @@ pub trait MetadataStore: Send + Sync + 'static {
     async fn purge_blobs(&self, ids: &[BlobId]) -> Result<()>;
     /// Page through every blob (for scrubbing), ordered by id.
     async fn scan_blobs(&self, after: Option<&BlobId>, limit: u32) -> Result<Vec<BlobRecord>>;
+
+    // ---- integrity --------------------------------------------------------
+    /// Active blobs never verified or last verified before `verified_before`,
+    /// never-verified first, then least recently verified.
+    async fn scrub_candidates(
+        &self,
+        verified_before: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<BlobRecord>>;
+    /// Record a scrub verdict. Does not touch `updated_at` (the GC clock).
+    async fn set_blob_health(
+        &self,
+        id: &BlobId,
+        health: BlobHealthState,
+        verified_at: DateTime<Utc>,
+    ) -> Result<()>;
+    /// Active blobs whose health is `corrupted` or `missing`, by id.
+    async fn list_damaged_blobs(
+        &self,
+        after: Option<&BlobId>,
+        limit: u32,
+    ) -> Result<Vec<BlobRecord>>;
+    /// Object versions and multipart parts that use the blob.
+    async fn blob_references(&self, id: &BlobId, limit: u32) -> Result<Vec<BlobReference>>;
+    async fn blob_health_summary(&self) -> Result<BlobHealthSummary>;
 
     // ---- objects ----------------------------------------------------------
     async fn commit_version(&self, commit: CommitVersion) -> Result<CommittedVersion>;

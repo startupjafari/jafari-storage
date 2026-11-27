@@ -7,7 +7,8 @@ use storage_core::ports::{
     NewBlob, SegmentSource, VersionStart, WritePrecondition,
 };
 use storage_core::types::{
-    BlobId, Bucket, BucketId, MultipartUpload, ObjectAttributes, TenantId, UserId, VersioningState,
+    BlobHealthState, BlobId, BlobReference, Bucket, BucketId, MultipartUpload, ObjectAttributes,
+    TenantId, UserId, VersioningState,
 };
 
 use super::{SqliteConfig, SqliteMetadataStore};
@@ -645,4 +646,72 @@ async fn delete_preconditions_are_atomic() {
         .await
         .unwrap();
     assert!(marker.delete_marker);
+}
+
+#[tokio::test]
+async fn health_passports_drive_the_scrub_order() {
+    let f = fixture().await;
+    let old = f.pending_blob().await;
+    let new = f.pending_blob().await;
+    for (key, blob) in [("old", &old), ("new", &new)] {
+        f.store
+            .commit_version(f.commit(key, vec![SegmentSource::Pending(blob.clone())]))
+            .await
+            .unwrap();
+    }
+    let blob = |id: &BlobId| {
+        let id = id.clone();
+        let store = &f.store;
+        async move {
+            store
+                .scan_blobs(None, 10)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|b| b.id == id)
+                .unwrap()
+        }
+    };
+    // New blobs are verified on write.
+    assert_eq!(blob(&new).await.health, BlobHealthState::Healthy);
+    assert!(blob(&new).await.verified_at.is_some());
+    assert!(
+        f.store
+            .scrub_candidates(Utc::now() - Duration::hours(1), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Least recently verified first; verdicts leave the GC clock alone.
+    let updated_at = blob(&old).await.updated_at;
+    let long_ago = Utc::now() - Duration::days(30);
+    f.store
+        .set_blob_health(&old, BlobHealthState::Corrupted, long_ago)
+        .await
+        .unwrap();
+    let due = f
+        .store
+        .scrub_candidates(Utc::now() + Duration::seconds(1), 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        due.iter().map(|b| b.id.clone()).collect::<Vec<_>>(),
+        vec![old.clone(), new.clone()]
+    );
+    assert_eq!(blob(&old).await.updated_at, updated_at);
+
+    let summary = f.store.blob_health_summary().await.unwrap();
+    assert_eq!((summary.healthy, summary.corrupted), (1, 1));
+    let damaged = f.store.list_damaged_blobs(None, 10).await.unwrap();
+    assert_eq!(damaged.len(), 1);
+    assert_eq!(
+        f.store.blob_references(&old, 10).await.unwrap(),
+        vec![BlobReference::Version {
+            bucket: "bucket".into(),
+            key: "old".into(),
+            version_id: "null".into(),
+            is_latest: true,
+        }]
+    );
 }

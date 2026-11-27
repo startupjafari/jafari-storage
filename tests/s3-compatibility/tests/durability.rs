@@ -7,9 +7,35 @@ use std::path::Path;
 
 use aws_sdk_s3::primitives::ByteStream;
 use common::*;
+use storage_core::integrity::{ScrubOptions, ScrubReport};
 use storage_core::ports::{MetadataStore, NewBlob};
 use storage_core::types::BlobId;
 use storage_server::maintenance;
+use tokio_util::sync::CancellationToken;
+
+/// Verify every active blob now, recording verdicts.
+fn all_blobs() -> ScrubOptions {
+    ScrubOptions {
+        max_age: std::time::Duration::ZERO,
+        bytes_per_sec: 0,
+        yield_load: f64::INFINITY,
+        ..ScrubOptions::default()
+    }
+}
+
+async fn scrub_all(node: &TestNode) -> ScrubReport {
+    node.runtime()
+        .core
+        .scrub(
+            &all_blobs(),
+            None,
+            Some(&node.runtime().audit),
+            &CancellationToken::new(),
+            |_, _| {},
+        )
+        .await
+        .unwrap()
+}
 
 fn blob_files(data_dir: &Path) -> Vec<std::path::PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -147,13 +173,7 @@ async fn garbage_collection_reclaims_only_unreferenced_blobs() {
         "shared blob of keep/copy stays"
     );
 
-    let verify = maintenance::verify_all(
-        node.runtime().metadata.as_ref(),
-        node.runtime().blobs.as_ref(),
-        |_, _| {},
-    )
-    .await
-    .unwrap();
+    let verify = scrub_all(&node).await;
     assert_eq!((verify.checked, verify.healthy), (1, 1));
 
     // Both remaining keys still read back.
@@ -205,16 +225,191 @@ async fn corruption_is_detected_and_never_served_silently() {
         "a corrupted blob must fail the transfer"
     );
 
+    // The scrubber records the verdict and moves the file to quarantine.
     let mut problems = Vec::new();
-    let report = maintenance::verify_all(
-        node.runtime().metadata.as_ref(),
-        node.runtime().blobs.as_ref(),
-        |id, health| problems.push((id.to_owned(), health.clone())),
-    )
-    .await
-    .unwrap();
-    assert_eq!(report.corrupted, 1);
+    let report = node
+        .runtime()
+        .core
+        .scrub(
+            &all_blobs(),
+            None,
+            Some(&node.runtime().audit),
+            &CancellationToken::new(),
+            |blob, health| problems.push((blob.id.clone(), health.clone())),
+        )
+        .await
+        .unwrap();
+    assert_eq!((report.corrupted, report.quarantined), (1, 1));
     assert_eq!(problems.len(), 1);
+    let blob_id = problems[0].0.clone();
+    assert!(blob_files(node.dir.path()).is_empty());
+    let quarantined = node.dir.path().join("quarantine").join(blob_id.as_str());
+    assert!(quarantined.exists(), "evidence is kept");
+
+    // Known-bad data is refused up front, and cannot be copied elsewhere.
+    let err = node
+        .client
+        .get_object()
+        .bucket("health")
+        .key("fragile")
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(http_status(&err), 500);
+    let err = node
+        .client
+        .copy_object()
+        .bucket("health")
+        .key("copy")
+        .copy_source("health/fragile")
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(http_status(&err), 500);
+
+    // Operators see the damage and what it affects.
+    let http = reqwest::Client::new();
+    let integrity = json_of(
+        http.get(format!("{}/admin/v1/integrity", node.admin))
+            .bearer_auth(ADMIN_TOKEN)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(integrity["summary"]["corrupted"], 1);
+    let damaged = &integrity["damaged"][0];
+    assert_eq!(damaged["blobId"], blob_id.as_str());
+    assert_eq!(damaged["affects"][0]["bucket"], "health");
+    assert_eq!(damaged["affects"][0]["key"], "fragile");
+    let audit = node
+        .runtime()
+        .audit
+        .query(&storage_core::audit::AuditQuery {
+            action: Some("integrity.damage".into()),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(audit.len(), 1);
+
+    // Re-scrubbing keeps the verdict (the file is in quarantine) without a
+    // second audit entry.
+    let again = scrub_all(&node).await;
+    assert_eq!((again.corrupted, again.quarantined), (1, 0));
+
+    // An operator restores good bytes: the blob recovers and serves again.
+    let mut bytes = std::fs::read(&quarantined).unwrap();
+    bytes[123_456] ^= 0x01;
+    std::fs::write(&files[0], bytes).unwrap();
+    let healed = scrub_all(&node).await;
+    assert_eq!((healed.healthy, healed.recovered), (1, 1));
+    let body = node
+        .client
+        .get_object()
+        .bucket("health")
+        .key("fragile")
+        .send()
+        .await
+        .unwrap()
+        .body
+        .collect()
+        .await
+        .unwrap()
+        .into_bytes();
+    assert_eq!(body.as_ref(), payload(200_000, 11).as_slice());
+}
+
+#[tokio::test]
+async fn missing_blobs_are_reported() {
+    let node = TestNode::start().await;
+    node.bucket("gone").await;
+    put(&node, "gone", "a", b"aaa".to_vec()).await;
+    put(&node, "gone", "b", b"bbb".to_vec()).await;
+    let files = blob_files(node.dir.path());
+    std::fs::remove_file(&files[0]).unwrap();
+
+    // A read-only pass reports without recording.
+    let read_only = node
+        .runtime()
+        .core
+        .scrub(
+            &ScrubOptions {
+                record: false,
+                ..all_blobs()
+            },
+            None,
+            None,
+            &CancellationToken::new(),
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!((read_only.checked, read_only.missing), (2, 1));
+    let summary = node.runtime().metadata.blob_health_summary().await.unwrap();
+    assert_eq!((summary.missing, summary.healthy), (0, 2));
+
+    let report = scrub_all(&node).await;
+    assert_eq!((report.missing, report.healthy), (1, 1));
+    let summary = node.runtime().metadata.blob_health_summary().await.unwrap();
+    assert_eq!((summary.missing, summary.healthy), (1, 1));
+
+    // Only blobs that are due are visited.
+    let due = node
+        .runtime()
+        .core
+        .scrub(
+            &ScrubOptions {
+                max_age: std::time::Duration::from_secs(3600),
+                ..all_blobs()
+            },
+            None,
+            None,
+            &CancellationToken::new(),
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!(due.checked, 0);
+}
+
+#[tokio::test]
+async fn scrubbing_yields_to_client_traffic() {
+    use storage_core::governor::TransferClass;
+    let node = TestNode::start().await;
+    node.bucket("busy").await;
+    put(&node, "busy", "k", b"data".to_vec()).await;
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+
+    let governor = node.runtime().governor.clone();
+    let mut held = Vec::new();
+    while governor.load() < 0.5 {
+        held.push(governor.admit(TransferClass::Upload).await.unwrap());
+    }
+    let options = ScrubOptions {
+        yield_load: 0.5,
+        ..all_blobs()
+    };
+    let stop = CancellationToken::new();
+    let core = node.runtime().core.clone();
+    let pass = {
+        let stop = stop.clone();
+        let governor = governor.clone();
+        tokio::spawn(async move {
+            core.scrub(&options, Some(&governor), None, &stop, |_, _| {})
+                .await
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert!(
+        !pass.is_finished(),
+        "the scrubber waits while clients are busy"
+    );
+    drop(held);
+    let report = pass.await.unwrap().unwrap();
+    assert_eq!(report.checked, 1);
+    assert!(report.yielded_ms >= 500, "{report:?}");
 }
 
 #[tokio::test]

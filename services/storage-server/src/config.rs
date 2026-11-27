@@ -153,6 +153,16 @@ pub struct MaintenanceConfig {
     /// Most changes one lifecycle pass makes per bucket (the rest follows
     /// in the next pass).
     pub lifecycle_max_actions_per_pass: usize,
+    /// Every active blob is re-verified at least this often; 0 disables the
+    /// background scrubber (`jafari-storage verify` still works).
+    pub scrub_interval_hours: u64,
+    /// Read budget of the scrubber (bytes per second; 0 = unlimited).
+    pub scrub_bytes_per_sec: u64,
+    /// The scrubber pauses while client transfers use at least this
+    /// fraction of the governor's capacity.
+    pub scrub_yield_load: f64,
+    /// Move corrupted blob files to `quarantine/`.
+    pub scrub_quarantine: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -234,6 +244,10 @@ impl Default for Config {
                 audit_retention_days: 90,
                 lifecycle_interval_secs: 3600,
                 lifecycle_max_actions_per_pass: 10_000,
+                scrub_interval_hours: 168,
+                scrub_bytes_per_sec: 64 * 1024 * 1024,
+                scrub_yield_load: 0.5,
+                scrub_quarantine: true,
             },
             logging: LoggingConfig {
                 level: "info".into(),
@@ -360,6 +374,11 @@ impl Config {
             && token.expose().len() < 16
         {
             bail!("admin.token must be at least 16 characters");
+        }
+        if !(self.maintenance.scrub_yield_load > 0.0
+            && self.maintenance.scrub_yield_load.is_finite())
+        {
+            bail!("maintenance.scrub_yield_load must be a positive number");
         }
         Ok(())
     }

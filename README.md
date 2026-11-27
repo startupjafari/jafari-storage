@@ -28,8 +28,8 @@ delivery, delta transfer), within the limits of the hardware it runs on
   enforced, the admin plane is separate, and secrets never reach the logs.
 * **Integrity first:** streaming writes are hashed with BLAKE3, fsynced and
   atomically placed behind a journal, with crash recovery on start-up.
-  Verify-on-read refuses to serve corrupted bytes, and `jafari-storage verify`
-  scrubs everything.
+  Verify-on-read refuses to serve corrupted bytes, and a throttled background
+  scrubber keeps a health passport per blob and quarantines damaged files.
 * **Efficiency:** bodies stream with back-pressure (no whole-object
   buffering), multipart completion and CopyObject are metadata-only
   (reference-counted blobs), and indexed cursor pagination is used everywhere.
@@ -101,7 +101,8 @@ jafari-storage serve                      run the server (default)
 jafari-storage init                       initialise and print the first owner key
 jafari-storage keys create --role owner|read-write|read-only [--bucket b]...
 jafari-storage keys list | disable <id> | enable <id> | delete <id>
-jafari-storage verify                     re-read every blob and check BLAKE3
+jafari-storage verify [--read-only] [--max-age-hours n] [--damaged]
+                                          re-read blobs, check BLAKE3, quarantine damage
 jafari-storage gc                         one garbage-collection pass (server stopped)
 jafari-storage backup <file>              consistent metadata backup (safe while running)
 jafari-storage lifecycle <bucket> [--at time] [--json]

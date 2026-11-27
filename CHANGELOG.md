@@ -55,9 +55,24 @@ All notable changes are documented here. The format follows
   and `POST /admin/v1/buckets/{bucket}/lifecycle/run`.
 - Metadata: `DeleteObjectRequest.precondition` (`LatestSeq`, `NotLatest`),
   evaluated in the deleting transaction.
+- Integrity scrubber: a background pass re-verifies every active blob at
+  least every `maintenance.scrub_interval_hours` (168), never-verified and
+  least recently verified first, within `scrub_bytes_per_sec` (64 MiB/s) and
+  pausing while client transfers use `scrub_yield_load` (0.5) of the
+  governor. Health passports (`blobs.health`, `blobs.verified_at`, migration
+  `0004`): `unverified` / `healthy` / `corrupted` / `missing`. Corrupted files
+  move to `quarantine/`; damaged blobs are never streamed or copied (500),
+  are audited once as `integrity.damage` with the affected objects, and
+  recover automatically when good bytes are restored.
+  `GET /admin/v1/integrity` lists them; metrics `jafari_scrub_bytes_total`,
+  `jafari_scrub_blobs_total{health}`, `jafari_blobs_by_health{health}`.
 
 ### Changed
 
+- `jafari-storage verify` records verdicts and quarantines corrupted files
+  (`--read-only` for the old report-only behaviour, `--max-age-hours`,
+  `--damaged` to list damaged blobs and the objects they affect). New blobs
+  start `healthy`, since they are hashed on the way in.
 - quick-xml is built with `overlapped-lists`, so request documents may
   interleave repeated elements (as S3 accepts).
 - New dependency: `multer` 3.1 (streaming `multipart/form-data` parser).

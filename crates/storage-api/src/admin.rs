@@ -24,7 +24,8 @@ use storage_core::audit::{
     actions,
 };
 use storage_core::governor::{TransferClass, TransferGovernor};
-use storage_core::types::{KeyStatus, Role, TenantId, UserId};
+use storage_core::integrity::reference_json;
+use storage_core::types::{BlobId, KeyStatus, Role, TenantId, UserId};
 use storage_s3::{ClientAddr, RequestLimits};
 use subtle::ConstantTimeEq;
 
@@ -59,6 +60,7 @@ pub fn admin_router(state: Shared) -> Router {
         .route("/admin/v1/info", get(info))
         .route("/admin/v1/buckets", get(buckets))
         .route("/admin/v1/audit", get(audit_events))
+        .route("/admin/v1/integrity", get(integrity))
         .route(
             "/admin/v1/buckets/{bucket}/lifecycle/run",
             axum::routing::post(run_lifecycle),
@@ -265,6 +267,57 @@ async fn buckets(State(state): State<Shared>) -> Response {
                 "versioning": b.versioning.as_str(),
                 "createdAt": b.created_at.to_rfc3339(),
             })).collect::<Vec<_>>()
+        }))
+        .into_response(),
+        Err(e) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "InternalError",
+            e.to_string(),
+        ),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct IntegrityParams {
+    /// Continue after this blob id.
+    after: Option<String>,
+    limit: Option<u32>,
+}
+
+/// Health passports overview: counts per state and the damaged blobs with
+/// the objects they affect.
+async fn integrity(State(state): State<Shared>, Query(params): Query<IntegrityParams>) -> Response {
+    let after = match params.after.as_deref().map(BlobId::parse) {
+        None => None,
+        Some(Some(id)) => Some(id),
+        Some(None) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "InvalidArgument",
+                "after must be a blob id",
+            );
+        }
+    };
+    let limit = params.limit.unwrap_or(100).clamp(1, 1000);
+    let result = async {
+        let summary = state.core.metadata().blob_health_summary().await?;
+        let damaged = state.core.damaged_blobs(after.as_ref(), limit).await?;
+        Ok::<_, storage_core::StorageError>((summary, damaged))
+    }
+    .await;
+    match result {
+        Ok((summary, damaged)) => Json(json!({
+            "summary": summary,
+            "damaged": damaged.iter().map(|d| json!({
+                "blobId": d.blob.id.as_str(),
+                "health": d.blob.health.as_str(),
+                "size": d.blob.size,
+                "verifiedAt": d.blob.verified_at.map(|t| t.to_rfc3339()),
+                "affects": d.references.iter().map(reference_json).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+            "next": (damaged.len() == limit as usize)
+                .then(|| damaged.last().map(|d| d.blob.id.as_str().to_owned()))
+                .flatten(),
         }))
         .into_response(),
         Err(e) => error(

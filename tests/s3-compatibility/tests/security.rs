@@ -12,16 +12,6 @@ use aws_sdk_s3::types::{
 use common::*;
 use serde_json::{Value, json};
 
-async fn json_of(response: reqwest::Response) -> Value {
-    serde_json::from_str(&response.text().await.unwrap()).unwrap()
-}
-
-fn with_json(request: reqwest::RequestBuilder, body: Value) -> reqwest::RequestBuilder {
-    request
-        .header("content-type", "application/json")
-        .body(body.to_string())
-}
-
 async fn put_k(node: &TestNode, bucket: &str) {
     node.client
         .put_object()

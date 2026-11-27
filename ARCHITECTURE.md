@@ -98,7 +98,7 @@ blob rolled back by a stale-pending sweep can never be committed later.
 <data_dir>/
 ├── blobs/ab/cd/<32-hex blob id>   immutable blobs, 2-level sharding
 ├── staging/<blob id>.tmp          in-flight writes only
-├── quarantine/                    reserved for scrubber quarantine
+├── quarantine/<blob id>[.<ms>]    corrupted blobs moved aside by the scrubber
 ├── metadata/jafari.db             SQLite (WAL)
 ├── keys/master.key                0600, seals access-key secrets
 └── .lock                          exclusive lock held by the serving process
@@ -260,6 +260,35 @@ that raced with a client write are skipped and re-evaluated next pass. The
 same planner backs dry runs (CLI and admin API), optionally at a future
 `at` time. The scan is O(versions) per pass, which is fine for standalone
 deployments; an index of due dates is planned with the PostgreSQL store.
+
+### Integrity scrubbing
+
+Every blob carries a **health passport**: `health` (`unverified`,
+`healthy`, `corrupted`, `missing`) and `verified_at`, kept apart from the GC
+state and clock. New blobs start `healthy` (they are hashed on the way in);
+`unverified` marks blobs from before health tracking.
+
+A maintenance loop wakes every 5 minutes and verifies the active blobs whose
+last verification is older than `scrub_interval_hours`, never-verified first
+(index `idx_blobs_scrub`). It is background work: reads are paced to
+`scrub_bytes_per_sec`, and before each blob the scrubber waits while the
+transfer governor's load (busier of uploads and downloads) is at or above
+`scrub_yield_load`, so it never competes with clients for the disk. It stops
+between blobs on shutdown.
+
+| Found | Verdict | Action |
+|---|---|---|
+| size and BLAKE3 match | `healthy` | a previously damaged blob recovers |
+| wrong size or digest | `corrupted` | file moved to `quarantine/` (never overwritten) |
+| no file | `missing` (stays `corrupted` if quarantined) | — |
+
+Damaged segments are refused before a response starts (GET answers 500
+instead of streaming bad bytes; ranges that avoid the damaged part of a
+multipart object still work), and CopyObject refuses damaged sources so that
+damage cannot spread by reference. Each transition to a damaged state is
+audited once (`integrity.damage`, with the affected versions and parts).
+Operators repair by restoring the file (the next pass marks it healthy) or
+by deleting or overwriting the affected objects; GC then removes the blob.
 
 ## 9. Events
 

@@ -7,7 +7,9 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use storage_auth::credentials::{IssuedKey, NewKeyRequest};
 use storage_core::audit::{Actor, AuditEvent, AuditOutcome, AuditQuery, actions};
+use storage_core::integrity::ScrubOptions;
 use storage_core::ports::{BlobHealth, MetadataStore};
+use storage_core::types::BlobReference;
 use storage_core::types::{KeyStatus, Role};
 use storage_server::{Config, Runtime, maintenance};
 use tracing_subscriber::EnvFilter;
@@ -38,8 +40,20 @@ enum Command {
         #[command(subcommand)]
         command: KeysCommand,
     },
-    /// Re-read every stored blob and verify its BLAKE3 checksum.
-    Verify,
+    /// Re-read stored blobs and verify their BLAKE3 checksums, recording
+    /// each blob's health and quarantining corrupted files (safe while the
+    /// server runs).
+    Verify {
+        /// Only report; record nothing and move nothing.
+        #[arg(long)]
+        read_only: bool,
+        /// Skip blobs verified within this many hours (0 = verify all).
+        #[arg(long, default_value_t = 0)]
+        max_age_hours: u64,
+        /// List damaged blobs and the objects they affect, without reading.
+        #[arg(long, conflicts_with_all = ["read_only", "max_age_hours"])]
+        damaged: bool,
+    },
     /// Run one garbage-collection pass (server must be stopped).
     Gc,
     /// Write a consistent copy of the metadata database (safe while running).
@@ -323,10 +337,63 @@ async fn execute(command: Command, config: Config) -> anyhow::Result<ExitCode> {
             rt.close().await;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Verify => {
+        Command::Verify {
+            read_only,
+            max_age_hours,
+            damaged,
+        } => {
             let rt = Runtime::open(config, false).await?;
-            let report =
-                maintenance::verify_all(rt.metadata.as_ref(), rt.blobs.as_ref(), |id, health| {
+            if damaged {
+                let mut after = None;
+                let mut total = 0;
+                loop {
+                    let page = rt.core.damaged_blobs(after.as_ref(), 100).await?;
+                    let Some(last) = page.last() else { break };
+                    after = Some(last.blob.id.clone());
+                    for entry in &page {
+                        total += 1;
+                        println!(
+                            "blob {} {} ({} bytes, checked {})",
+                            entry.blob.id,
+                            entry.blob.health.as_str().to_uppercase(),
+                            entry.blob.size,
+                            entry
+                                .blob
+                                .verified_at
+                                .map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
+                                .unwrap_or_else(|| "-".into()),
+                        );
+                        for reference in &entry.references {
+                            println!("    {}", describe_reference(reference));
+                        }
+                    }
+                }
+                println!("{total} damaged blob(s)");
+                rt.close().await;
+                return Ok(if total == 0 {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(3)
+                });
+            }
+            let options = ScrubOptions {
+                max_age: std::time::Duration::from_secs(max_age_hours.saturating_mul(3600)),
+                bytes_per_sec: 0,
+                yield_load: f64::INFINITY,
+                quarantine: !read_only && rt.config.maintenance.scrub_quarantine,
+                record: !read_only,
+                max_blobs: None,
+            };
+            let stop = tokio_util::sync::CancellationToken::new();
+            let cancel = stop.clone();
+            tokio::spawn(async move {
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    cancel.cancel();
+                }
+            });
+            let report = rt
+                .core
+                .scrub(&options, None, Some(&rt.audit), &stop, |blob, health| {
                     let what = match health {
                         BlobHealth::Missing => "MISSING".to_owned(),
                         BlobHealth::SizeMismatch { actual } => {
@@ -335,19 +402,33 @@ async fn execute(command: Command, config: Config) -> anyhow::Result<ExitCode> {
                         BlobHealth::Corrupted { .. } => "CORRUPTED (checksum mismatch)".to_owned(),
                         BlobHealth::Healthy => "ok".to_owned(),
                     };
-                    println!("blob {id}: {what}");
+                    println!("blob {}: {what}", blob.id);
                 })
                 .await?;
             println!(
-                "verified {} blobs ({} bytes): {} healthy, {} missing, {} corrupted",
-                report.checked, report.bytes_read, report.healthy, report.missing, report.corrupted
+                "verified {} blobs ({} bytes): {} healthy, {} missing, {} corrupted ({} quarantined), {} recovered, {} unreadable{}",
+                report.checked,
+                report.bytes_read,
+                report.healthy,
+                report.missing,
+                report.corrupted,
+                report.quarantined,
+                report.recovered,
+                report.errors,
+                if report.interrupted {
+                    " — interrupted"
+                } else {
+                    ""
+                },
             );
             rt.close().await;
-            Ok(if report.missing + report.corrupted == 0 {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(3)
-            })
+            Ok(
+                if report.missing + report.corrupted + report.errors == 0 && !report.interrupted {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(3)
+                },
+            )
         }
         Command::Gc => {
             let rt = Runtime::open(config, true).await?;
@@ -465,5 +546,25 @@ async fn status(rt: &Runtime, id: &str, status: KeyStatus) -> anyhow::Result<Exi
     } else {
         eprintln!("no such access key: {id}");
         Ok(ExitCode::from(4))
+    }
+}
+
+fn describe_reference(reference: &BlobReference) -> String {
+    match reference {
+        BlobReference::Version {
+            bucket,
+            key,
+            version_id,
+            is_latest,
+        } => format!(
+            "{bucket}/{key} version {version_id}{}",
+            if *is_latest { " (latest)" } else { "" }
+        ),
+        BlobReference::Part {
+            bucket,
+            key,
+            upload_id,
+            part_number,
+        } => format!("{bucket}/{key} upload {upload_id} part {part_number}"),
     }
 }

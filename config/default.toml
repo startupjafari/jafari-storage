@@ -91,6 +91,15 @@ audit_retention_days = 90
 lifecycle_interval_secs = 3600
 # Upper bound of changes per bucket and pass; the rest follows next pass.
 lifecycle_max_actions_per_pass = 10000
+# Integrity scrubber: re-read every blob end to end at least this often and
+# compare its BLAKE3 (0 = only on demand with `jafari-storage verify`).
+scrub_interval_hours = 168
+# Read budget (bytes/s, 0 = unlimited). The scrubber also pauses while client
+# transfers use at least `scrub_yield_load` of the governor's capacity.
+scrub_bytes_per_sec = 67108864
+scrub_yield_load = 0.5
+# Move corrupted blob files to <data_dir>/quarantine/ (they are never served).
+scrub_quarantine = true
 
 [logging]
 # tracing filter, e.g. "info" or "info,jafari::access=warn"
