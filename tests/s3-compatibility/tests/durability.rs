@@ -561,10 +561,7 @@ async fn control_plane_and_capabilities() {
     assert_eq!(caps["protocol"], "jtp");
     assert_eq!(caps["features"]["s3"], true);
     assert_eq!(caps["features"]["deltaTransfer"], true);
-    assert_eq!(
-        caps["features"]["semanticSearch"], false,
-        "not implemented yet"
-    );
+    assert_eq!(caps["features"]["semanticSearch"], true);
     let unknown = http
         .get(format!("{}/jtp/v1/nope", node.endpoint))
         .send()

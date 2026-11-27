@@ -1,0 +1,292 @@
+//! Search: the index follows writes, overwrites and deletes through the
+//! outbox; full-text (keys, metadata, tags, text content), semantic and
+//! hybrid queries; results never include buckets the caller cannot list.
+
+mod common;
+
+use std::time::Duration;
+
+use aws_sdk_s3::primitives::ByteStream;
+use common::*;
+use jafari_sdk::{Client, Config, SearchOptions};
+use serde_json::{Value, json};
+
+async fn admin_get(node: &TestNode, path: &str) -> Value {
+    json_of(
+        reqwest::Client::new()
+            .get(format!("{}{path}", node.admin))
+            .bearer_auth(ADMIN_TOKEN)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await
+}
+
+async fn put(node: &TestNode, bucket: &str, key: &str, body: &[u8], ct: &str) {
+    node.client
+        .put_object()
+        .bucket(bucket)
+        .key(key)
+        .content_type(ct)
+        .metadata("description", "")
+        .body(ByteStream::from(body.to_vec()))
+        .send()
+        .await
+        .unwrap();
+}
+
+/// Wait until the index holds `n` documents.
+async fn indexed(node: &TestNode, n: u64) {
+    for _ in 0..200 {
+        let status = admin_get(node, "/admin/v1/search").await;
+        if status["index"]["documents"].as_u64() == Some(n) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!(
+        "index never reached {n} documents: {}",
+        admin_get(node, "/admin/v1/search").await
+    );
+}
+
+fn keys(results: &[jafari_sdk::SearchResult]) -> Vec<String> {
+    results
+        .iter()
+        .map(|r| format!("{}/{}", r.bucket, r.key))
+        .collect()
+}
+
+#[tokio::test]
+async fn search_follows_writes_and_respects_access() {
+    let node = TestNode::start_with(tempfile::tempdir().unwrap(), |c| {
+        c.maintenance.outbox_poll_interval_ms = 20;
+    })
+    .await;
+    node.bucket("work").await;
+    node.bucket("private").await;
+    put(
+        &node,
+        "work",
+        "notes/quarterly-report.md",
+        b"# Q3\nMarketing budget for the third quarter, approved by finance.",
+        "text/markdown",
+    )
+    .await;
+    put(
+        &node,
+        "work",
+        "docs/отчёт.txt",
+        "Отчёт о продажах за квартал".as_bytes(),
+        "text/plain",
+    )
+    .await;
+    put(&node, "work", "site/index.html",
+        b"<html><body><h1>Welcome</h1><p>Holiday schedule</p><script>var budget=1</script></body></html>",
+        "text/html").await;
+    node.client
+        .put_object()
+        .bucket("work")
+        .key("photos/cat.jpg")
+        .content_type("image/jpeg")
+        .metadata("description", "a sleepy ginger cat")
+        .tagging("album=pets")
+        .body(ByteStream::from(payload(10_000, 1)))
+        .send()
+        .await
+        .unwrap();
+    put(
+        &node,
+        "private",
+        "salaries.csv",
+        b"name,salary,budget\nalice,9000,x",
+        "text/csv",
+    )
+    .await;
+    indexed(&node, 5).await;
+
+    let sdk = Client::new(Config::new(&node.endpoint, ACCESS_KEY, SECRET_KEY)).unwrap();
+    let text = |q: &'static str| {
+        let sdk = &sdk;
+        async move {
+            sdk.search(
+                q,
+                &SearchOptions {
+                    mode: Some("text".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let hits = text("budget").await;
+    let mut found = keys(&hits);
+    found.sort();
+    assert_eq!(
+        found,
+        vec!["private/salaries.csv", "work/notes/quarterly-report.md"]
+    );
+    assert_eq!(hits.len(), 2, "scripts are not content: {hits:?}");
+    assert!(
+        hits.iter()
+            .any(|h| h.snippet.as_deref().is_some_and(|s| s.contains("[budget]")))
+    );
+    assert_eq!(
+        keys(&text("ginger").await),
+        vec!["work/photos/cat.jpg"],
+        "metadata"
+    );
+    assert_eq!(
+        keys(&text("pets").await),
+        vec!["work/photos/cat.jpg"],
+        "tags"
+    );
+    assert_eq!(
+        keys(&text("отчет").await),
+        vec!["work/docs/отчёт.txt"],
+        "ё folded, key words"
+    );
+    assert_eq!(
+        keys(&text("holiday").await),
+        vec!["work/site/index.html"],
+        "HTML text"
+    );
+    assert_eq!(
+        keys(&text("quarter rep").await),
+        vec!["work/notes/quarterly-report.md"],
+        "prefixes"
+    );
+
+    // Semantic (hashing embedder): typos still find the report.
+    let semantic = sdk
+        .search(
+            "markting budgte quartr",
+            &SearchOptions {
+                mode: Some("semantic".into()),
+                bucket: Some("work".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(semantic[0].key, "notes/quarterly-report.md", "{semantic:?}");
+    let hybrid = sdk
+        .search("budget", &SearchOptions::default())
+        .await
+        .unwrap();
+    assert!(!hybrid.is_empty());
+
+    // Filters.
+    let scoped = sdk
+        .search(
+            "budget",
+            &SearchOptions {
+                bucket: Some("private".into()),
+                mode: Some("text".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(keys(&scoped), vec!["private/salaries.csv"]);
+
+    // A key scoped to `work` never sees `private`, even without a bucket filter.
+    let created = json_of(
+        with_json(
+            reqwest::Client::new()
+                .post(format!("{}/admin/v1/access-keys", node.admin))
+                .bearer_auth(ADMIN_TOKEN),
+            json!({ "role": "read-only", "bucketScope": ["work"] }),
+        )
+        .send()
+        .await
+        .unwrap(),
+    )
+    .await;
+    let limited = Client::new(Config::new(
+        &node.endpoint,
+        created["accessKeyId"].as_str().unwrap(),
+        created["secretAccessKey"].as_str().unwrap(),
+    ))
+    .unwrap();
+    let seen = limited
+        .search(
+            "budget",
+            &SearchOptions {
+                mode: Some("text".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(keys(&seen), vec!["work/notes/quarterly-report.md"]);
+    assert!(
+        limited
+            .search(
+                "budget",
+                &SearchOptions {
+                    bucket: Some("private".into()),
+                    ..Default::default()
+                }
+            )
+            .await
+            .is_err(),
+        "an explicit foreign bucket is refused"
+    );
+
+    // Overwrite and delete update the index.
+    put(
+        &node,
+        "work",
+        "notes/quarterly-report.md",
+        b"Revised forecast",
+        "text/markdown",
+    )
+    .await;
+    node.client
+        .delete_object()
+        .bucket("private")
+        .key("salaries.csv")
+        .send()
+        .await
+        .unwrap();
+    indexed(&node, 4).await;
+    for _ in 0..100 {
+        if text("budget").await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(text("budget").await.is_empty());
+    assert_eq!(
+        keys(&text("forecast").await),
+        vec!["work/notes/quarterly-report.md"]
+    );
+
+    // Admin: status, query, reindex (nothing changed).
+    let status = admin_get(&node, "/admin/v1/search").await;
+    assert_eq!(status["embedder"], "hashing-384");
+    assert_eq!(status["index"]["embedded"], 4);
+    let found = admin_get(&node, "/admin/v1/search/query?q=ginger&mode=text").await;
+    assert_eq!(found["results"][0]["key"], "photos/cat.jpg");
+    let report = json_of(
+        reqwest::Client::new()
+            .post(format!("{}/admin/v1/search/reindex?wait=true", node.admin))
+            .bearer_auth(ADMIN_TOKEN)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(report["indexed"], 0, "{report}");
+    assert_eq!(report["unchanged"], 4);
+    let caps = json_of(
+        reqwest::get(format!("{}/jtp/v1/capabilities", node.endpoint))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(caps["features"]["semanticSearch"], true);
+}
