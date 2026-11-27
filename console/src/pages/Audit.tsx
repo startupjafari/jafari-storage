@@ -1,8 +1,18 @@
 import { useId, useState, type FormEvent } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
+import { Filter, RotateCcw, ScrollText } from 'lucide-react';
 import { api, keys } from '../api/endpoints';
 import type { AuditEvent, AuditOutcome } from '../api/types';
-import { Badge, Card, Empty, ErrorState, Loading, PageHeader, RelativeTime, TableWrap, type Tone } from '../components/ui';
+import { Page, PageHeader } from '../components/ui/page-header';
+import { SectionPanel } from '../components/ui/section-panel';
+import { Badge, type BadgeVariant } from '../components/ui/badge';
+import { Button } from '../components/ui/button';
+import { Input, NativeSelect } from '../components/ui/input';
+import { Field } from '../components/ui/field';
+import { EmptyState } from '../components/ui/empty-state';
+import { Table, TableBody, TableCell, TableContainer, TableHead, TableHeader, TableRow } from '../components/ui/table';
+import { ErrorState, LoadingState } from '../components/states';
+import { Code, None, RelativeTime } from '../components/data';
 
 /** Actions recorded by the server (storage_core::audit::actions). */
 export const AUDIT_ACTIONS = [
@@ -50,7 +60,7 @@ const WINDOWS: { value: string; label: string; seconds: number | null }[] = [
   { value: '30d', label: 'Last 30 days', seconds: 30 * 86400 },
 ];
 
-const OUTCOME_TONE: Record<AuditOutcome, Tone> = { success: 'good', failure: 'bad', denied: 'warn' };
+const OUTCOME_TONE: Record<AuditOutcome, BadgeVariant> = { success: 'success', failure: 'destructive', denied: 'warning' };
 const PAGE = 100;
 
 interface Filters {
@@ -88,21 +98,34 @@ export function AuditPage() {
     getNextPageParam: (last) => last.nextBefore ?? undefined,
   });
   const events = audit.data?.pages.flatMap((p) => p.events) ?? [];
+  const filtered = applied.action || applied.actorId || applied.outcome || applied.window !== EMPTY.window;
 
   function submit(event: FormEvent) {
     event.preventDefault();
     setApplied({ ...draft, at: Date.now() });
   }
 
+  function reset() {
+    setDraft(EMPTY);
+    setApplied({ ...EMPTY, at: Date.now() });
+  }
+
   return (
-    <>
-      <PageHeader title="Audit log" description="Administrative actions and authentication failures, newest first." />
-      <Card>
-        <form className="filters" onSubmit={submit}>
-          <div className="field">
-            <label htmlFor={ids.action}>Action</label>
-            <input
+    <Page>
+      <PageHeader
+        title="Audit log"
+        subtitle="Who changed what on this node, and every refused sign-in or request. Newest first."
+      />
+      <SectionPanel
+        icon={<Filter aria-hidden />}
+        title="Filters"
+        subtitle="An action ending in “.” matches the whole area, e.g. access-key. matches create, enable, disable and delete."
+      >
+        <form className="grid grid-cols-1 items-end gap-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,0.9fr)_auto]" onSubmit={submit}>
+          <Field id={ids.action} label="Action">
+            <Input
               id={ids.action}
+              size="md"
               list={ids.list}
               value={draft.action}
               onChange={(e) => setDraft({ ...draft, action: e.target.value })}
@@ -113,20 +136,20 @@ export function AuditPage() {
                 <option key={a} value={a} />
               ))}
             </datalist>
-          </div>
-          <div className="field">
-            <label htmlFor={ids.actor}>Actor ID</label>
-            <input
+          </Field>
+          <Field id={ids.actor} label="Actor ID">
+            <Input
               id={ids.actor}
+              size="md"
               value={draft.actorId}
               onChange={(e) => setDraft({ ...draft, actorId: e.target.value })}
               placeholder="access key or user id"
             />
-          </div>
-          <div className="field">
-            <label htmlFor={ids.outcome}>Outcome</label>
-            <select
+          </Field>
+          <Field id={ids.outcome} label="Outcome">
+            <NativeSelect
               id={ids.outcome}
+              size="md"
               value={draft.outcome}
               onChange={(e) => setDraft({ ...draft, outcome: e.target.value as AuditOutcome | '' })}
             >
@@ -134,121 +157,129 @@ export function AuditPage() {
               <option value="success">success</option>
               <option value="failure">failure</option>
               <option value="denied">denied</option>
-            </select>
-          </div>
-          <div className="field">
-            <label htmlFor={ids.window}>Time</label>
-            <select id={ids.window} value={draft.window} onChange={(e) => setDraft({ ...draft, window: e.target.value })}>
+            </NativeSelect>
+          </Field>
+          <Field id={ids.window} label="Time">
+            <NativeSelect id={ids.window} size="md" value={draft.window} onChange={(e) => setDraft({ ...draft, window: e.target.value })}>
               {WINDOWS.map((w) => (
                 <option key={w.value} value={w.value}>
                   {w.label}
                 </option>
               ))}
-            </select>
-          </div>
-          <div className="filters-actions">
-            <button type="submit" className="button button-primary">
-              Apply
-            </button>
-            <button
-              type="button"
-              className="button"
-              onClick={() => {
-                setDraft(EMPTY);
-                setApplied({ ...EMPTY, at: Date.now() });
-              }}
-            >
+            </NativeSelect>
+          </Field>
+          <div className="flex gap-2 sm:col-span-2 lg:col-span-1">
+            <Button type="button" variant="ghost" size="md" onClick={reset}>
               Reset
-            </button>
+            </Button>
+            <Button type="submit" size="md" className="flex-1 lg:flex-none">
+              Apply
+            </Button>
           </div>
         </form>
-        <p className="hint">An action ending in “.” matches the whole area (e.g. <code>access-key.</code>).</p>
-      </Card>
-      <Card>
+      </SectionPanel>
+      <SectionPanel
+        icon={<ScrollText aria-hidden />}
+        title="Events"
+        subtitle="Success, failure (the action broke) or denied (no permission or a bad credential)."
+        flush
+      >
         {audit.isPending ? (
-          <Loading />
+          <LoadingState shape="table" />
         ) : audit.isError ? (
-          <ErrorState error={audit.error} onRetry={() => void audit.refetch()} />
+          <ErrorState className="m-4" error={audit.error} onRetry={() => void audit.refetch()} />
         ) : events.length === 0 ? (
-          <Empty>No events match these filters.</Empty>
+          <EmptyState
+            className="m-4"
+            icon={<ScrollText />}
+            title="No events match these filters"
+            description={filtered ? 'Widen the time window or clear the filters.' : 'Nothing has happened in this time window yet.'}
+            action={
+              filtered ? (
+                <Button variant="outline" size="sm" onClick={reset}>
+                  <RotateCcw aria-hidden />
+                  Reset filters
+                </Button>
+              ) : undefined
+            }
+          />
         ) : (
           <>
-            <TableWrap label="Audit events">
-              <table>
-                <thead>
-                  <tr>
-                    <th scope="col">When</th>
-                    <th scope="col">Action</th>
-                    <th scope="col">Outcome</th>
-                    <th scope="col">Actor</th>
-                    <th scope="col">Resource</th>
-                    <th scope="col">Detail</th>
-                  </tr>
-                </thead>
-                <tbody>
+            <TableContainer label="Audit events">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>When</TableHead>
+                    <TableHead>Action</TableHead>
+                    <TableHead>Outcome</TableHead>
+                    <TableHead className="hidden md:table-cell">Actor</TableHead>
+                    <TableHead className="hidden lg:table-cell">Resource</TableHead>
+                    <TableHead className="hidden sm:table-cell">Detail</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {events.map((e) => (
                     <AuditRow key={e.id} e={e} />
                   ))}
-                </tbody>
-              </table>
-            </TableWrap>
-            <div className="pager">
-              <span className="muted small">{events.length} events</span>
+                </TableBody>
+              </Table>
+            </TableContainer>
+            <div className="flex items-center justify-between gap-2 border-t border-border px-4 py-2.5">
+              <span className="text-xs text-muted-foreground">{events.length} events shown</span>
               {audit.hasNextPage && (
-                <button
-                  type="button"
-                  className="button button-small"
-                  onClick={() => void audit.fetchNextPage()}
-                  disabled={audit.isFetchingNextPage}
-                >
-                  {audit.isFetchingNextPage ? 'Loading…' : 'Load older'}
-                </button>
+                <Button variant="outline" size="sm" onClick={() => void audit.fetchNextPage()} loading={audit.isFetchingNextPage}>
+                  Load older
+                </Button>
               )}
             </div>
           </>
         )}
-      </Card>
-    </>
+      </SectionPanel>
+    </Page>
   );
 }
 
 function AuditRow({ e }: { e: AuditEvent }) {
   const hasDetail = e.detail !== null && e.detail !== undefined;
   return (
-    <tr>
-      <td>
+    <TableRow className="align-top">
+      <TableCell className="whitespace-nowrap text-muted-foreground">
         <RelativeTime iso={e.occurredAt} />
-      </td>
-      <td>
-        <code>{e.action}</code>
-      </td>
-      <td>
-        <Badge tone={OUTCOME_TONE[e.outcome] ?? 'neutral'}>{e.outcome}</Badge>
-      </td>
-      <td>
+      </TableCell>
+      <TableCell>
+        <Code>{e.action}</Code>
+      </TableCell>
+      <TableCell>
+        <Badge variant={OUTCOME_TONE[e.outcome] ?? 'secondary'}>{e.outcome}</Badge>
+      </TableCell>
+      <TableCell className="hidden md:table-cell">
         {e.actor.kind}
         {e.actor.id && (
           <>
             {' '}
-            <code>{e.actor.id}</code>
+            <Code>{e.actor.id}</Code>
           </>
         )}
-        {e.actor.sourceIp && <div className="muted small">{e.actor.sourceIp}</div>}
-      </td>
-      <td className="break">
-        {e.resource ?? <span className="muted">—</span>}
-        {e.tenantId && <div className="muted small">tenant {e.tenantId}</div>}
-      </td>
-      <td>
+        {e.actor.sourceIp && <div className="text-xs text-muted-foreground">{e.actor.sourceIp}</div>}
+      </TableCell>
+      <TableCell className="hidden max-w-64 break-all lg:table-cell">
+        {e.resource ?? <None />}
+        {e.tenantId && <div className="text-xs text-muted-foreground">tenant {e.tenantId}</div>}
+      </TableCell>
+      <TableCell className="hidden sm:table-cell">
         {hasDetail ? (
-          <details>
-            <summary>View</summary>
-            <pre className="json json-small">{JSON.stringify(e.detail, null, 2)}</pre>
+          <details className="group">
+            <summary className="w-fit cursor-pointer rounded-md text-xs font-medium text-primary outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40">
+              View
+            </summary>
+            <pre className="mt-1.5 max-w-96 overflow-auto rounded-lg bg-muted/60 p-2 font-mono text-[0.6875rem] leading-relaxed">
+              {JSON.stringify(e.detail, null, 2)}
+            </pre>
           </details>
         ) : (
-          <span className="muted">—</span>
+          <None />
         )}
-      </td>
-    </tr>
+      </TableCell>
+    </TableRow>
   );
 }

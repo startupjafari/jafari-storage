@@ -1,7 +1,11 @@
 import { useId, useState, type FormEvent } from 'react';
+import { Database, KeyRound, LogIn } from 'lucide-react';
 import { api } from '../api/endpoints';
 import { ApiError, errorMessage } from '../api/client';
 import { setToken, signOutReason } from '../api/auth';
+import { Button } from '../components/ui/button';
+import { Input, Label } from '../components/ui/input';
+import { ThemeSwitch } from './Shell';
 
 export function SignIn() {
   const [token, setTokenValue] = useState('');
@@ -11,6 +15,7 @@ export function SignIn() {
   );
   const inputId = useId();
   const errorId = useId();
+  const hintId = useId();
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -34,39 +39,60 @@ export function SignIn() {
   }
 
   return (
-    <div className="signin">
-      <form className="card signin-card" onSubmit={submit} noValidate>
-        <div className="brand brand-large">
-          <span className="brand-mark" aria-hidden="true" />
-          Jafari Storage
+    <div className="auth-backdrop relative flex min-h-dvh flex-col items-center justify-center overflow-hidden bg-muted/30 px-4 py-10">
+      <div className="absolute top-4 right-4 z-10">
+        <ThemeSwitch />
+      </div>
+      <div className="relative z-10 flex w-full max-w-sm flex-col items-center gap-6 sh-stagger">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <span className="flex size-12 items-center justify-center rounded-2xl bg-primary text-primary-foreground">
+            <Database className="size-6" aria-hidden />
+          </span>
+          <div className="flex flex-col gap-1">
+            <p className="text-lg font-bold">Jafari Storage</p>
+            <h1 className="text-2xl font-semibold tracking-tight">Admin console</h1>
+          </div>
         </div>
-        <h1>Admin console</h1>
-        <p className="muted">
-          Sign in with the node&apos;s admin token (<code>JAFARI_ADMIN__TOKEN</code>). It is kept only in this
-          tab&apos;s session storage.
-        </p>
-        <div className="field">
-          <label htmlFor={inputId}>Admin token</label>
-          <input
-            id={inputId}
-            type="password"
-            autoComplete="current-password"
-            value={token}
-            onChange={(e) => setTokenValue(e.target.value)}
-            aria-invalid={error ? true : undefined}
-            aria-describedby={error ? errorId : undefined}
-            autoFocus
-          />
-        </div>
-        {error && (
-          <p id={errorId} className="form-error" role="alert">
-            {error}
-          </p>
-        )}
-        <button type="submit" className="button button-primary button-block" disabled={busy}>
-          {busy ? 'Checking…' : 'Sign in'}
-        </button>
-      </form>
+        <form
+          className="flex w-full flex-col gap-4 rounded-2xl bg-card p-6 ring-1 ring-foreground/10"
+          onSubmit={submit}
+          noValidate
+        >
+          <div className="flex flex-col gap-2">
+            <Label htmlFor={inputId}>Admin token</Label>
+            <div className="relative">
+              <KeyRound
+                className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground"
+                aria-hidden
+              />
+              <Input
+                id={inputId}
+                type="password"
+                className="pl-10"
+                autoComplete="current-password"
+                value={token}
+                onChange={(e) => setTokenValue(e.target.value)}
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? `${errorId} ${hintId}` : hintId}
+                autoFocus
+              />
+            </div>
+            {error && (
+              <p id={errorId} className="text-sm text-destructive" role="alert">
+                {error}
+              </p>
+            )}
+            <p id={hintId} className="text-xs leading-relaxed text-muted-foreground">
+              The node&apos;s admin token, the value of <code className="font-mono text-foreground">JAFARI_ADMIN__TOKEN</code>.
+              It is kept only in this tab&apos;s session storage and is gone when the tab closes.
+            </p>
+          </div>
+          <Button type="submit" size="xl" loading={busy} className="w-full">
+            <LogIn aria-hidden />
+            Sign in
+          </Button>
+        </form>
+      </div>
     </div>
   );
 }

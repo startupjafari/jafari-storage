@@ -1,24 +1,32 @@
 import { useId, useState, type FormEvent } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { FileCog, ListChecks, Plus, RotateCcw, Workflow } from 'lucide-react';
 import { api, keys } from '../api/endpoints';
 import { ApiError, errorMessage, isNotFound } from '../api/client';
 import type { Job, JobState, ResolvedPolicy } from '../api/types';
+import { Page, PageHeader } from '../components/ui/page-header';
+import { SectionPanel } from '../components/ui/section-panel';
+import { Badge, type BadgeVariant } from '../components/ui/badge';
+import { Button } from '../components/ui/button';
+import { Input, NativeSelect, Textarea } from '../components/ui/input';
+import { Field } from '../components/ui/field';
+import { EmptyState } from '../components/ui/empty-state';
 import {
-  Badge,
-  Card,
-  Empty,
-  ErrorState,
-  JsonBlock,
-  Loading,
-  PageHeader,
-  QueryView,
-  RelativeTime,
-  TableWrap,
-  type Tone,
-} from '../components/ui';
+  Table,
+  TableActions,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '../components/ui/table';
+import { ErrorState, LoadingState, QueryView } from '../components/states';
+import { Hint, JsonBlock, RelativeTime } from '../components/data';
 import { Modal } from '../components/dialog';
 import { useToast } from '../components/toast';
 import { formatNumber } from '../lib/format';
+import { cn } from '../lib/utils';
 
 const INTENT_NAME = /^[a-z0-9-]{1,64}$/;
 
@@ -26,45 +34,62 @@ export function IntentsPage() {
   const intents = useQuery({ queryKey: keys.intents, queryFn: api.intents });
   const [selected, setSelected] = useState<string | null>(null);
   const [editor, setEditor] = useState<{ name: string; initial: string; isNew: boolean } | null>(null);
+  const current = selected ?? intents.data?.intents[0]?.intent ?? null;
 
   return (
-    <>
+    <Page>
       <PageHeader
         title="Intents & jobs"
-        description="Intent policies (built-in and stored versions) and the jobs they schedule."
+        subtitle="What kind of data an object is, and the background work that follows from it."
         actions={
-          <button
-            type="button"
-            className="button button-primary"
-            onClick={() => setEditor({ name: '', initial: '{\n  "description": ""\n}', isNew: true })}
-          >
+          <Button size="md" onClick={() => setEditor({ name: '', initial: '{\n  "description": ""\n}', isNew: true })}>
+            <Plus aria-hidden />
             New intent
-          </button>
+          </Button>
         }
       />
-      <div className="grid grid-2">
-        <Card title="Intents">
-          <QueryView query={intents}>
+      <Hint title="What is an intent?">
+        An upload can name an intent such as <em>avatar</em> or <em>invoice</em>. The intent&apos;s policy says which
+        content types and sizes are accepted, which renditions (thumbnails, previews) to make and when the object
+        expires. The node does that work as background jobs, listed below.
+      </Hint>
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
+        <SectionPanel
+          icon={<Workflow aria-hidden />}
+          title="Intents"
+          subtitle="Built-in ones ship with the node; stored ones are your versions."
+          flush
+        >
+          <QueryView query={intents} skeleton="table">
             {({ intents: list }) =>
               list.length === 0 ? (
-                <Empty>No intents.</Empty>
+                <EmptyState className="m-4" title="No intents" description="Create one with “New intent”." />
               ) : (
-                <ul className="pick-list">
+                <ul className="flex max-h-[32rem] flex-col gap-0.5 overflow-y-auto p-2">
                   {list.map((p) => (
                     <li key={p.intent}>
                       <button
                         type="button"
-                        className={`pick${selected === p.intent ? ' active' : ''}`}
-                        aria-pressed={selected === p.intent}
+                        className={cn(
+                          'flex w-full flex-col gap-1 rounded-lg px-3 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
+                          current === p.intent ? 'bg-primary/10' : 'hover:bg-muted/60',
+                        )}
+                        aria-pressed={current === p.intent}
                         onClick={() => setSelected(p.intent)}
                       >
-                        <span className="strong">{p.intent}</span>
-                        <span className="pick-meta">
-                          {p.builtin ? <Badge>built-in</Badge> : <Badge tone="info">v{p.version}</Badge>}
-                          {typeof p.policy.description === 'string' && p.policy.description && (
-                            <span className="muted small">{p.policy.description}</span>
+                        <span className="flex items-center justify-between gap-2">
+                          <span className={cn('truncate font-medium', current === p.intent && 'text-primary')}>
+                            {p.intent}
+                          </span>
+                          {p.builtin ? (
+                            <Badge variant="secondary">built-in</Badge>
+                          ) : (
+                            <Badge variant="info">v{p.version}</Badge>
                           )}
                         </span>
+                        {typeof p.policy.description === 'string' && p.policy.description && (
+                          <span className="line-clamp-2 text-xs text-muted-foreground">{p.policy.description}</span>
+                        )}
                       </button>
                     </li>
                   ))}
@@ -72,19 +97,17 @@ export function IntentsPage() {
               )
             }
           </QueryView>
-        </Card>
-        {selected ? (
+        </SectionPanel>
+        {current ? (
           <IntentHistoryCard
-            key={selected}
-            name={selected}
-            onEdit={(current) =>
-              setEditor({ name: selected, initial: JSON.stringify(current.policy, null, 2), isNew: false })
-            }
+            key={current}
+            name={current}
+            onEdit={(cur) => setEditor({ name: current, initial: JSON.stringify(cur.policy, null, 2), isNew: false })}
           />
         ) : (
-          <Card title="Policy versions">
-            <p className="muted">Select an intent to see its policy versions.</p>
-          </Card>
+          <SectionPanel title="Policy versions" subtitle="Every stored version is kept; the newest one is in force.">
+            {intents.isPending ? <LoadingState shape="block" /> : <p className="text-sm text-muted-foreground">Select an intent to see its policy.</p>}
+          </SectionPanel>
         )}
       </div>
       <JobsCard />
@@ -98,7 +121,7 @@ export function IntentsPage() {
           }}
         />
       )}
-    </>
+    </Page>
   );
 }
 
@@ -106,36 +129,43 @@ function IntentHistoryCard({ name, onEdit }: { name: string; onEdit: (current: R
   const history = useQuery({ queryKey: keys.intent(name), queryFn: () => api.intentHistory(name) });
   const [version, setVersion] = useState<number | null>(null);
   return (
-    <Card
-      title={`Policy versions: ${name}`}
+    <SectionPanel
+      icon={<FileCog aria-hidden />}
+      title={`Policy: ${name}`}
+      subtitle="Every stored version is kept and never changes; the newest one is in force."
       actions={
         history.data && (
-          <button type="button" className="button button-small button-primary" onClick={() => onEdit(history.data.current)}>
+          <Button variant="outline" size="sm" onClick={() => onEdit(history.data.current)}>
+            <Plus aria-hidden />
             New version
-          </button>
+          </Button>
         )
       }
     >
       {history.isPending ? (
-        <Loading />
+        <LoadingState shape="block" />
       ) : history.isError ? (
         isNotFound(history.error) ? (
-          <Empty>No policy is stored for this intent.</Empty>
+          <EmptyState title="No policy is stored for this intent" description="Store a first version with “New version”." />
         ) : (
           <ErrorState error={history.error} onRetry={() => void history.refetch()} />
         )
       ) : (
         (() => {
-          const shown =
-            history.data.versions.find((v) => v.version === version) ?? history.data.current;
+          const shown = history.data.versions.find((v) => v.version === version) ?? history.data.current;
           return (
             <>
-              <div className="chips" role="group" aria-label="Versions">
+              <div className="flex flex-wrap items-center gap-1 rounded-xl border border-border bg-muted/50 p-1" role="group" aria-label="Versions">
                 {history.data.versions.map((v) => (
                   <button
                     key={v.version}
                     type="button"
-                    className={`chip-button${v.version === shown.version ? ' active' : ''}`}
+                    className={cn(
+                      'rounded-lg px-3 py-1.5 text-xs font-medium outline-none focus-visible:ring-4 focus-visible:ring-ring/20',
+                      v.version === shown.version
+                        ? 'bg-background text-foreground shadow-sm'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
                     aria-pressed={v.version === shown.version}
                     onClick={() => setVersion(v.version)}
                   >
@@ -144,15 +174,15 @@ function IntentHistoryCard({ name, onEdit }: { name: string; onEdit: (current: R
                   </button>
                 ))}
               </div>
-              <p className="muted small">
-                {shown.builtin ? 'Built-in default policy.' : <>Stored <RelativeTime iso={shown.createdAt} />.</>}
+              <p className="text-xs text-muted-foreground">
+                {shown.builtin ? 'The built-in default policy.' : <>Stored <RelativeTime iso={shown.createdAt} />.</>}
               </p>
               <JsonBlock value={shown.policy} />
             </>
           );
         })()
       )}
-    </Card>
+    </SectionPanel>
   );
 }
 
@@ -177,6 +207,7 @@ function PolicyEditor({
   const nameId = useId();
   const textId = useId();
   const errorId = useId();
+  const formId = useId();
   const put = useMutation({
     mutationFn: () => api.putIntent(name, text),
     onSuccess: (r) => {
@@ -209,19 +240,38 @@ function PolicyEditor({
   }
 
   return (
-    <Modal title={isNew ? 'New intent policy' : `New version of ${initialName}`} onClose={onClose} wide>
-      <form onSubmit={submit} noValidate>
+    <Modal
+      title={isNew ? 'New intent policy' : `New version of ${initialName}`}
+      description="Stored versions never change: saving adds a new version that takes effect for new uploads."
+      onClose={onClose}
+      wide
+      footer={
+        <>
+          <Button variant="outline" onClick={onClose} disabled={put.isPending}>
+            Cancel
+          </Button>
+          <Button type="submit" form={formId} loading={put.isPending}>
+            Store version
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={submit} noValidate className="flex flex-col gap-4">
         {isNew && (
-          <div className="field">
-            <label htmlFor={nameId}>Intent name</label>
-            <input id={nameId} value={name} onChange={(e) => setName(e.target.value.trim())} placeholder="e.g. invoices" />
-          </div>
+          <Field id={nameId} label="Intent name" hint="a-z, 0-9 and -, e.g. invoices">
+            <Input id={nameId} value={name} onChange={(e) => setName(e.target.value.trim())} placeholder="e.g. invoices" />
+          </Field>
         )}
-        <div className="field">
-          <label htmlFor={textId}>Policy (JSON)</label>
-          <textarea
+        <Field
+          id={textId}
+          label="Policy (JSON)"
+          hint="Keys: description, accept, image, video, expireAfterDays, cacheControl, noDerivatives. The server checks the document before storing it."
+          error={error}
+          errorId={errorId}
+        >
+          <Textarea
             id={textId}
-            className="code-editor"
+            className="min-h-72 font-mono text-xs leading-relaxed md:text-xs"
             value={text}
             onChange={(e) => {
               setText(e.target.value);
@@ -232,41 +282,25 @@ function PolicyEditor({
             aria-invalid={error ? true : undefined}
             aria-describedby={error ? errorId : undefined}
           />
-          <span className="hint">
-            Keys: description, accept, image, video, expireAfterDays, cacheControl, noDerivatives. The server validates
-            the document; a stored version never changes.
-          </span>
-        </div>
-        {error && (
-          <p id={errorId} className="form-error" role="alert">
-            {error}
-          </p>
-        )}
-        <div className="button-row">
-          <button type="submit" className="button button-primary" disabled={put.isPending}>
-            {put.isPending ? 'Saving…' : 'Store version'}
-          </button>
-          <button type="button" className="button" onClick={onClose} disabled={put.isPending}>
-            Cancel
-          </button>
-        </div>
+        </Field>
       </form>
     </Modal>
   );
 }
 
 const JOB_STATES: JobState[] = ['pending', 'running', 'done', 'failed', 'skipped'];
-const JOB_TONE: Record<JobState, Tone> = {
-  pending: 'neutral',
+const JOB_TONE: Record<JobState, BadgeVariant> = {
+  pending: 'secondary',
   running: 'info',
-  done: 'good',
-  failed: 'bad',
-  skipped: 'warn',
+  done: 'success',
+  failed: 'destructive',
+  skipped: 'warning',
 };
 const JOB_PAGE = 50;
 
 function JobsCard() {
   const [state, setState] = useState<JobState | ''>('');
+  const stateId = useId();
   const filters = { state: state || undefined };
   const jobs = useInfiniteQuery({
     queryKey: keys.jobs(filters),
@@ -279,79 +313,88 @@ function JobsCard() {
   const all = jobs.data?.pages.flatMap((p) => p.jobs) ?? [];
 
   return (
-    <Card
+    <SectionPanel
+      icon={<ListChecks aria-hidden />}
       title="Jobs"
+      subtitle="Background work scheduled by intents: renditions, previews, expiry. Failed and skipped jobs can be retried."
       actions={
-        <label className="inline-field">
-          <span>State</span>
-          <select value={state} onChange={(e) => setState(e.target.value as JobState | '')}>
+        <div className="flex items-center gap-2">
+          <label htmlFor={stateId} className="text-xs text-muted-foreground">
+            State
+          </label>
+          <NativeSelect id={stateId} size="sm" className="w-32" value={state} onChange={(e) => setState(e.target.value as JobState | '')}>
             <option value="">all</option>
             {JOB_STATES.map((s) => (
               <option key={s} value={s}>
                 {s}
               </option>
             ))}
-          </select>
-        </label>
+          </NativeSelect>
+        </div>
       }
+      flush
     >
       {counts && (
-        <div className="chips">
+        <div className="flex flex-wrap gap-1.5 border-b border-border px-4 py-2.5">
           {JOB_STATES.map((s) => (
-            <Badge key={s} tone={JOB_TONE[s]}>
+            <Badge key={s} variant={JOB_TONE[s]}>
               {s}: {formatNumber(counts[s] ?? 0)}
             </Badge>
           ))}
         </div>
       )}
       {jobs.isPending ? (
-        <Loading />
+        <LoadingState shape="table" />
       ) : jobs.isError ? (
-        <ErrorState error={jobs.error} onRetry={() => void jobs.refetch()} />
+        <ErrorState className="m-4" error={jobs.error} onRetry={() => void jobs.refetch()} />
       ) : all.length === 0 ? (
-        <Empty>No jobs{state ? ` in state ${state}` : ''}.</Empty>
+        <EmptyState
+          className="m-4"
+          icon={<ListChecks />}
+          title={state ? `No ${state} jobs` : 'No jobs yet'}
+          description={
+            state
+              ? 'Pick another state, or “all”.'
+              : 'Jobs appear when objects with an intent that needs work (renditions, expiry) are uploaded.'
+          }
+        />
       ) : (
         <>
-          <TableWrap label="Jobs">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">ID</th>
-                  <th scope="col">Intent</th>
-                  <th scope="col">Action</th>
-                  <th scope="col">Object</th>
-                  <th scope="col">State</th>
-                  <th scope="col" className="num">
+          <TableContainer label="Jobs">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="hidden sm:table-cell">ID</TableHead>
+                  <TableHead>Object</TableHead>
+                  <TableHead className="hidden md:table-cell">Intent</TableHead>
+                  <TableHead className="hidden lg:table-cell">Action</TableHead>
+                  <TableHead>State</TableHead>
+                  <TableHead numeric className="hidden lg:table-cell">
                     Attempts
-                  </th>
-                  <th scope="col">Updated</th>
-                  <th scope="col">
+                  </TableHead>
+                  <TableHead className="hidden md:table-cell">Updated</TableHead>
+                  <TableHead>
                     <span className="sr-only">Actions</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {all.map((j) => (
                   <JobRow key={j.id} job={j} />
                 ))}
-              </tbody>
-            </table>
-          </TableWrap>
+              </TableBody>
+            </Table>
+          </TableContainer>
           {jobs.hasNextPage && (
-            <div className="pager">
-              <button
-                type="button"
-                className="button button-small"
-                onClick={() => void jobs.fetchNextPage()}
-                disabled={jobs.isFetchingNextPage}
-              >
-                {jobs.isFetchingNextPage ? 'Loading…' : 'Load more'}
-              </button>
+            <div className="flex justify-center border-t border-border px-4 py-2.5">
+              <Button variant="outline" size="sm" onClick={() => void jobs.fetchNextPage()} loading={jobs.isFetchingNextPage}>
+                Load more
+              </Button>
             </div>
           )}
         </>
       )}
-    </Card>
+    </SectionPanel>
   );
 }
 
@@ -368,32 +411,40 @@ function JobRow({ job }: { job: Job }) {
   });
   const retryable = job.state === 'failed' || job.state === 'skipped';
   return (
-    <tr>
-      <td>{job.id}</td>
-      <td>
-        {job.intent} <span className="muted small">v{job.policyVersion}</span>
-      </td>
-      <td>{job.action}</td>
-      <td className="break">{job.key}</td>
-      <td>
-        <Badge tone={JOB_TONE[job.state]}>{job.state}</Badge>
+    <TableRow>
+      <TableCell className="hidden text-muted-foreground tabular-nums sm:table-cell">{job.id}</TableCell>
+      <TableCell className="break-all">
+        {job.key}
+        <span className="block text-xs text-muted-foreground lg:hidden">{job.action}</span>
+      </TableCell>
+      <TableCell className="hidden whitespace-nowrap md:table-cell">
+        {job.intent} <span className="text-xs text-muted-foreground">v{job.policyVersion}</span>
+      </TableCell>
+      <TableCell className="hidden lg:table-cell">{job.action}</TableCell>
+      <TableCell>
+        <Badge variant={JOB_TONE[job.state]}>{job.state}</Badge>
         {job.lastError && (
-          <div className="small text-bad break" title={job.lastError}>
+          <div className="mt-1 max-w-72 text-xs break-words text-destructive" title={job.lastError}>
             {job.lastError}
           </div>
         )}
-      </td>
-      <td className="num">{job.attempts}</td>
-      <td>
+      </TableCell>
+      <TableCell numeric className="hidden lg:table-cell">
+        {job.attempts}
+      </TableCell>
+      <TableCell className="hidden text-muted-foreground md:table-cell">
         <RelativeTime iso={job.updatedAt} />
-      </td>
-      <td className="actions">
-        {retryable && (
-          <button type="button" className="button button-small" onClick={() => retry.mutate()} disabled={retry.isPending}>
-            {retry.isPending ? 'Retrying…' : 'Retry'}
-          </button>
-        )}
-      </td>
-    </tr>
+      </TableCell>
+      <TableCell>
+        <TableActions>
+          {retryable && (
+            <Button variant="outline" size="sm" onClick={() => retry.mutate()} loading={retry.isPending}>
+              <RotateCcw aria-hidden />
+              Retry
+            </Button>
+          )}
+        </TableActions>
+      </TableCell>
+    </TableRow>
   );
 }

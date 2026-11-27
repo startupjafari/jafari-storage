@@ -43,7 +43,13 @@ export function Snippet({ text }: { text: string }) {
   return (
     <span className="snippet">
       {parseSnippet(text).map((part, index) =>
-        part.match ? <mark key={index}>{part.text}</mark> : <span key={index}>{part.text}</span>,
+        part.match ? (
+          <mark key={index} className="rounded-sm bg-warning/20 px-0.5 font-medium text-foreground">
+            {part.text}
+          </mark>
+        ) : (
+          <span key={index}>{part.text}</span>
+        ),
       )}
     </span>
   );

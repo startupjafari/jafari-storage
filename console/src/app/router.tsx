@@ -9,7 +9,11 @@ import {
 } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { currentToken, subscribe } from '../api/auth';
+import { Compass } from 'lucide-react';
 import { Shell } from './Shell';
+import { Page, PageHeader } from '../components/ui/page-header';
+import { EmptyState } from '../components/ui/empty-state';
+import { buttonVariants } from '../components/ui/button';
 import { SignIn } from './SignIn';
 import { OverviewPage } from '../pages/Overview';
 import { BucketsPage } from '../pages/Buckets';
@@ -45,10 +49,19 @@ function Root() {
 
 function NotFound() {
   return (
-    <div className="state state-empty">
-      <strong>Page not found.</strong>
-      <Link to="/">Back to the overview</Link>
-    </div>
+    <Page>
+      <PageHeader title="Page not found" subtitle="There is no console page at this address." />
+      <EmptyState
+        icon={<Compass aria-hidden />}
+        title="This page does not exist"
+        description="The link may be outdated, or the address was mistyped."
+        action={
+          <Link to="/" className={buttonVariants({ variant: 'outline', size: 'md' })}>
+            Back to the overview
+          </Link>
+        }
+      />
+    </Page>
   );
 }
 

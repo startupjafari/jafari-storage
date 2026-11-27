@@ -1,8 +1,29 @@
 import { useId, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { KeyRound, Plus, Power, PowerOff, Trash2 } from 'lucide-react';
 import { api, keys } from '../api/endpoints';
 import type { AccessKey, CreatedKey, Role } from '../api/types';
-import { Badge, Card, CopyButton, Empty, PageHeader, QueryView, RelativeTime, TableWrap } from '../components/ui';
+import { Page, PageHeader } from '../components/ui/page-header';
+import { SectionPanel } from '../components/ui/section-panel';
+import { Badge, type BadgeVariant } from '../components/ui/badge';
+import { Button } from '../components/ui/button';
+import { Checkbox, Input, Radio } from '../components/ui/input';
+import { ChoiceRow, Field, Fieldset } from '../components/ui/field';
+import { Alert } from '../components/ui/alert';
+import { EmptyState } from '../components/ui/empty-state';
+import {
+  ActionLabel,
+  Table,
+  TableActions,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '../components/ui/table';
+import { QueryView } from '../components/states';
+import { Code, CopyButton, Hint, None, RelativeTime } from '../components/data';
 import { ConfirmDialog, Modal } from '../components/dialog';
 import { useToast } from '../components/toast';
 
@@ -12,54 +33,79 @@ const ROLES: { value: Role; label: string; hint: string }[] = [
   { value: 'owner', label: 'Owner', hint: 'everything, including bucket settings' },
 ];
 
+const ROLE_TONE: Record<Role, BadgeVariant> = { owner: 'default', 'read-write': 'info', 'read-only': 'secondary' };
+
 export function AccessKeysPage() {
   const list = useQuery({ queryKey: keys.accessKeys, queryFn: api.accessKeys });
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<CreatedKey | null>(null);
 
   return (
-    <>
+    <Page>
       <PageHeader
         title="Access keys"
-        description="S3 credentials issued by this node's admin."
+        subtitle="S3 credentials for applications and people. Each key has a role and can be limited to some buckets."
         actions={
-          <button type="button" className="button button-primary" onClick={() => setCreating(true)}>
+          <Button size="md" onClick={() => setCreating(true)}>
+            <Plus aria-hidden />
             Create key
-          </button>
+          </Button>
         }
       />
-      <Card>
-        <QueryView query={list}>
+      <SectionPanel
+        icon={<KeyRound aria-hidden />}
+        title="Keys"
+        subtitle="Disable a key to stop it at once and keep the option to enable it again; delete it when it is no longer needed."
+        flush
+      >
+        <QueryView query={list} skeleton="table">
           {({ accessKeys }) =>
             accessKeys.length === 0 ? (
-              <Empty>No access keys yet.</Empty>
+              <EmptyState
+                className="m-4"
+                icon={<KeyRound />}
+                title="No access keys yet"
+                description="Applications sign their S3 requests with an access key. Create one, then give its ID and secret to the application."
+                action={
+                  <Button variant="outline" size="md" onClick={() => setCreating(true)}>
+                    <Plus aria-hidden />
+                    Create the first key
+                  </Button>
+                }
+              />
             ) : (
-              <TableWrap label="Access keys">
-                <table>
-                  <thead>
-                    <tr>
-                      <th scope="col">Access key ID</th>
-                      <th scope="col">Role</th>
-                      <th scope="col">Status</th>
-                      <th scope="col">Buckets</th>
-                      <th scope="col">Description</th>
-                      <th scope="col">Created</th>
-                      <th scope="col">
+              <TableContainer label="Access keys">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Access key ID</TableHead>
+                      <TableHead>Role</TableHead>
+                      <TableHead className="hidden sm:table-cell">Status</TableHead>
+                      <TableHead className="hidden md:table-cell">Buckets</TableHead>
+                      <TableHead className="hidden lg:table-cell">Description</TableHead>
+                      <TableHead className="hidden xl:table-cell">Created</TableHead>
+                      <TableHead>
                         <span className="sr-only">Actions</span>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
                     {accessKeys.map((k) => (
                       <KeyRow key={k.accessKeyId} k={k} />
                     ))}
-                  </tbody>
-                </table>
-              </TableWrap>
+                  </TableBody>
+                </Table>
+              </TableContainer>
             )
           }
         </QueryView>
-      </Card>
+      </SectionPanel>
+      <Hint title="Roles.">
+        <strong className="font-medium text-foreground">Read-only</strong> keys can list and download objects.{' '}
+        <strong className="font-medium text-foreground">Read-write</strong> keys can also upload and delete them.{' '}
+        <strong className="font-medium text-foreground">Owner</strong> keys can do everything, including changing bucket
+        settings. Give each application the smallest role and only the buckets it needs.
+      </Hint>
       {creating && (
         <CreateKeyDialog
           onClose={() => setCreating(false)}
@@ -70,7 +116,7 @@ export function AccessKeysPage() {
         />
       )}
       {created && <SecretDialog created={created} onClose={() => setCreated(null)} />}
-    </>
+    </Page>
   );
 }
 
@@ -97,31 +143,34 @@ function KeyRow({ k }: { k: AccessKey }) {
     onSettled: () => setConfirmDelete(false),
   });
   return (
-    <tr>
-      <td>
-        <code>{k.accessKeyId}</code>
-      </td>
-      <td>{k.role}</td>
-      <td>
-        <Badge tone={active ? 'good' : 'neutral'}>{k.status}</Badge>
-      </td>
-      <td>{k.bucketScope?.length ? k.bucketScope.join(', ') : <span className="muted">all</span>}</td>
-      <td className="break">{k.description ?? <span className="muted">—</span>}</td>
-      <td>
+    <TableRow className={!active ? 'text-muted-foreground' : undefined}>
+      <TableCell>
+        <Code>{k.accessKeyId}</Code>
+      </TableCell>
+      <TableCell>
+        <Badge variant={ROLE_TONE[k.role] ?? 'secondary'}>{k.role}</Badge>
+      </TableCell>
+      <TableCell className="hidden sm:table-cell">
+        <Badge variant={active ? 'success' : 'secondary'}>{k.status}</Badge>
+      </TableCell>
+      <TableCell className="hidden md:table-cell">
+        {k.bucketScope?.length ? k.bucketScope.join(', ') : <None>all buckets</None>}
+      </TableCell>
+      <TableCell className="hidden max-w-64 break-words lg:table-cell">{k.description ?? <None />}</TableCell>
+      <TableCell className="hidden text-muted-foreground xl:table-cell">
         <RelativeTime iso={k.createdAt} />
-      </td>
-      <td className="actions">
-        <button type="button" className="button button-small" onClick={() => toggle.mutate()} disabled={toggle.isPending}>
-          {toggle.isPending ? '…' : active ? 'Disable' : 'Enable'}
-        </button>
-        <button
-          type="button"
-          className="button button-small button-danger-outline"
-          onClick={() => setConfirmDelete(true)}
-          disabled={remove.isPending}
-        >
-          Delete
-        </button>
+      </TableCell>
+      <TableCell>
+        <TableActions>
+          <Button variant="ghost" size="sm" onClick={() => toggle.mutate()} loading={toggle.isPending}>
+            {active ? <PowerOff aria-hidden /> : <Power aria-hidden />}
+            <ActionLabel>{active ? 'Disable' : 'Enable'}</ActionLabel>
+          </Button>
+          <Button variant="destructive" size="sm" onClick={() => setConfirmDelete(true)} disabled={remove.isPending}>
+            <Trash2 aria-hidden />
+            <ActionLabel>Delete</ActionLabel>
+          </Button>
+        </TableActions>
         {confirmDelete && (
           <ConfirmDialog
             title="Delete access key?"
@@ -131,12 +180,12 @@ function KeyRow({ k }: { k: AccessKey }) {
             onCancel={() => setConfirmDelete(false)}
             onConfirm={() => remove.mutate()}
           >
-            Clients using <code>{k.accessKeyId}</code> stop working immediately. This cannot be undone; disable the key
+            Clients using <Code>{k.accessKeyId}</Code> stop working immediately. This cannot be undone; disable the key
             instead if you may need it again.
           </ConfirmDialog>
         )}
-      </td>
-    </tr>
+      </TableCell>
+    </TableRow>
   );
 }
 
@@ -148,6 +197,7 @@ function CreateKeyDialog({ onClose, onCreated }: { onClose: () => void; onCreate
   const [description, setDescription] = useState('');
   const [scope, setScope] = useState<string[]>([]);
   const descId = useId();
+  const formId = useId();
   const create = useMutation({
     mutationFn: () =>
       api.createAccessKey({
@@ -169,35 +219,44 @@ function CreateKeyDialog({ onClose, onCreated }: { onClose: () => void; onCreate
   }
 
   return (
-    <Modal title="Create access key" onClose={onClose}>
-      <form onSubmit={submit}>
-        <fieldset className="field">
-          <legend>Role</legend>
+    <Modal
+      title="Create access key"
+      description="The secret is shown once, right after creation."
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="outline" onClick={onClose} disabled={create.isPending}>
+            Cancel
+          </Button>
+          <Button type="submit" form={formId} loading={create.isPending}>
+            Create key
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={submit} className="flex flex-col gap-5">
+        <Fieldset legend="Role">
           {ROLES.map((r) => (
-            <label key={r.value} className="radio">
-              <input
-                type="radio"
-                name="role"
-                value={r.value}
-                checked={role === r.value}
-                onChange={() => setRole(r.value)}
-              />
+            <ChoiceRow key={r.value} checked={role === r.value}>
+              <Radio name="role" value={r.value} checked={role === r.value} onChange={() => setRole(r.value)} />
               <span>
-                <strong>{r.label}</strong> <span className="muted">— {r.hint}</span>
+                <span className="font-medium">{r.label}</span> <span className="text-muted-foreground">— {r.hint}</span>
               </span>
-            </label>
+            </ChoiceRow>
           ))}
-        </fieldset>
-        <fieldset className="field">
-          <legend>Bucket scope</legend>
-          <span className="hint">Leave all unchecked to allow every bucket.</span>
-          {buckets.isPending && <span className="muted small">Loading buckets…</span>}
-          {buckets.data && buckets.data.buckets.length === 0 && <span className="muted small">No buckets yet.</span>}
-          <div className="checks">
+        </Fieldset>
+        <Fieldset legend="Bucket scope" hint="Leave all unchecked to allow every bucket.">
+          {buckets.isPending && <span className="text-xs text-muted-foreground">Loading buckets…</span>}
+          {buckets.data && buckets.data.buckets.length === 0 && (
+            <span className="text-xs text-muted-foreground">No buckets yet.</span>
+          )}
+          <div className="flex flex-wrap gap-2">
             {buckets.data?.buckets.map((b) => (
-              <label key={b.name} className="check">
-                <input
-                  type="checkbox"
+              <label
+                key={b.name}
+                className="flex cursor-pointer items-center gap-2 rounded-xl border border-border px-3 py-2 text-sm hover:bg-muted/40 has-[:checked]:border-primary/50 has-[:checked]:bg-primary/5"
+              >
+                <Checkbox
                   checked={scope.includes(b.name)}
                   onChange={(e) =>
                     setScope((s) => (e.target.checked ? [...s, b.name] : s.filter((x) => x !== b.name)))
@@ -207,25 +266,16 @@ function CreateKeyDialog({ onClose, onCreated }: { onClose: () => void; onCreate
               </label>
             ))}
           </div>
-        </fieldset>
-        <div className="field">
-          <label htmlFor={descId}>Description</label>
-          <input
+        </Fieldset>
+        <Field id={descId} label="Description" hint="Who or what uses the key, so you recognise it later.">
+          <Input
             id={descId}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="e.g. backup job on host-7"
             maxLength={256}
           />
-        </div>
-        <div className="button-row">
-          <button type="submit" className="button button-primary" disabled={create.isPending}>
-            {create.isPending ? 'Creating…' : 'Create key'}
-          </button>
-          <button type="button" className="button" onClick={onClose} disabled={create.isPending}>
-            Cancel
-          </button>
-        </div>
+        </Field>
       </form>
     </Modal>
   );
@@ -235,32 +285,32 @@ function SecretDialog({ created, onClose }: { created: CreatedKey; onClose: () =
   return (
     <Modal
       title="New access key"
+      description={`Role: ${created.role}`}
       onClose={onClose}
       footer={
-        <button type="button" className="button button-primary" onClick={onClose}>
-          I have stored the secret
-        </button>
+        <>
+          <span />
+          <Button onClick={onClose}>I have stored the secret</Button>
+        </>
       }
     >
-      <div className="callout callout-warn" role="alert">
-        <strong>Copy the secret now.</strong> It is shown only this once and cannot be retrieved later. If it is lost,
-        delete the key and create a new one.
-      </div>
-      <div className="secret">
-        <span className="secret-label">Access key ID</span>
-        <div className="secret-row">
-          <code>{created.accessKeyId}</code>
-          <CopyButton text={created.accessKeyId} />
-        </div>
-      </div>
-      <div className="secret">
-        <span className="secret-label">Secret access key</span>
-        <div className="secret-row">
-          <code className="break">{created.secretAccessKey}</code>
-          <CopyButton text={created.secretAccessKey} label="Copy secret" />
-        </div>
-      </div>
-      <p className="muted small">Role: {created.role}</p>
+      <Alert variant="warning" role="alert" title="Copy the secret now.">
+        It is shown only this once and cannot be retrieved later. If it is lost, delete the key and create a new one.
+      </Alert>
+      <SecretField label="Access key ID" value={created.accessKeyId} copyLabel="Copy" />
+      <SecretField label="Secret access key" value={created.secretAccessKey} copyLabel="Copy secret" />
     </Modal>
+  );
+}
+
+function SecretField({ label, value, copyLabel }: { label: string; value: string; copyLabel: string }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-xs font-medium text-muted-foreground">{label}</span>
+      <div className="flex items-center gap-2 rounded-xl border border-border bg-muted/40 py-1.5 pr-1.5 pl-3">
+        <code className="min-w-0 flex-1 font-mono text-sm break-all">{value}</code>
+        <CopyButton text={value} label={copyLabel} />
+      </div>
+    </div>
   );
 }

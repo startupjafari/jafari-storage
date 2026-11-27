@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider, type RouterHistory } from '@tanstack/react-router';
 import { ApiError } from '../api/client';
 import { ToastProvider } from '../components/toast';
+import { TooltipProvider } from '../components/ui/tooltip';
 import { createAppRouter } from './router';
 
 export function createQueryClient(): QueryClient {
@@ -29,9 +30,11 @@ export function App({ queryClient, history }: { queryClient?: QueryClient; histo
   const [router] = useState(() => createAppRouter(history));
   return (
     <QueryClientProvider client={client}>
-      <ToastProvider>
-        <RouterProvider router={router} />
-      </ToastProvider>
+      <TooltipProvider delayDuration={300}>
+        <ToastProvider>
+          <RouterProvider router={router} />
+        </ToastProvider>
+      </TooltipProvider>
     </QueryClientProvider>
   );
 }
