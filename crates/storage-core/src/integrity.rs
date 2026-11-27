@@ -30,7 +30,7 @@ use tokio_util::sync::CancellationToken;
 use crate::StorageCore;
 use crate::audit::{Actor, AuditEvent, AuditLog, actions};
 use crate::errors::Result;
-use crate::governor::TransferGovernor;
+use crate::governor::{Priority, TransferGovernor};
 use crate::ports::BlobHealth;
 use crate::types::{BlobHealthState, BlobRecord, BlobReference};
 
@@ -177,9 +177,20 @@ impl StorageCore {
                     report.interrupted = true;
                     break 'pass;
                 }
+                // Background work: wait while clients keep the transfer
+                // slots busy, and hold a maintenance slot of the adaptive
+                // governor (none in protection/critical modes).
+                let mut slot = None;
                 if let Some(governor) = governor {
                     let waited = Instant::now();
-                    while governor.load() >= options.yield_load {
+                    loop {
+                        if governor.load() < options.yield_load
+                            && let Some(permit) =
+                                governor.adaptive().try_background(Priority::Maintenance)
+                        {
+                            slot = Some(permit);
+                            break;
+                        }
                         if !pause(Duration::from_millis(250), shutdown).await {
                             report.interrupted = true;
                             break 'pass;
@@ -190,6 +201,7 @@ impl StorageCore {
                 seen.insert(blob.id.clone());
                 self.scrub_one(&blob, options, audit, &mut report, &mut on_problem)
                     .await;
+                drop(slot);
                 if let Some(delay) = pacer.delay_after(blob.size)
                     && !pause(delay, shutdown).await
                 {
@@ -215,7 +227,7 @@ impl StorageCore {
         report: &mut ScrubReport,
         on_problem: &mut impl FnMut(&BlobRecord, &BlobHealth),
     ) {
-        let verdict = match self.blobs.verify(&blob.id, blob.size, &blob.blake3).await {
+        let verdict = match self.blobs.verify(&blob.segment()).await {
             Ok(verdict) => verdict,
             Err(err) => {
                 tracing::error!(blob_id = %blob.id, error = %err, "scrub could not read blob");
@@ -359,6 +371,18 @@ pub fn reference_json(reference: &BlobReference) -> serde_json::Value {
             "key": key,
             "uploadId": upload_id,
             "partNumber": part_number,
+        }),
+        BlobReference::Variant {
+            bucket,
+            key,
+            version_id,
+            name,
+        } => json!({
+            "type": "variant",
+            "bucket": bucket,
+            "key": key,
+            "versionId": version_id,
+            "variant": name,
         }),
     }
 }

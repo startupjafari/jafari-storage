@@ -1,0 +1,24 @@
+# JafariStorage (Swift)
+
+Swift 5.9+, async/await, `URLSession` (FoundationNetworking on Linux);
+dependency `swift-crypto`. BLAKE3 is a pure-Swift port checked against the
+official test vectors.
+
+```swift
+import JafariStorage
+
+let client = JafariClient(endpoint: "https://storage.example.com", accessKey: accessKey, secretKey: secretKey)
+let r = try await client.uploadDelta("docs", "report.pdf", bytes, options: WriteOptions(contentType: "application/pdf"))
+print("sent \(r.uploadedChunks)/\(r.chunks) chunks")
+let fresh = try await client.downloadDelta("docs", "report.pdf", local: oldBytes).data
+
+let url = client.deliveryURL("media", "cover.jpg", width: 640, dpr: 2, formats: ["avif", "webp"])
+
+let upload = try await client.resumable("media", "clip.mov", options: WriteOptions(contentType: "video/quicktime"))
+_ = try await upload.upload(video)   // later: client.resume(upload.id, partSize: upload.partSize)
+
+let hits = try await client.search("quarterly budget", bucket: "docs", mode: "hybrid")
+```
+
+Tests: `swift test` (end-to-end with `JAFARI_ENDPOINT`, see
+[../README.md](../README.md)).

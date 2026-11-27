@@ -15,7 +15,7 @@ pub const RESERVED_PATH_PREFIXES: &[&str] = &["/jtp/", "/jafari/"];
 pub struct Query(Vec<(String, String)>);
 
 impl Query {
-    fn parse(raw: &str) -> Result<Self, S3Error> {
+    pub(crate) fn parse(raw: &str) -> Result<Self, S3Error> {
         let mut pairs = Vec::new();
         for pair in raw.split('&').filter(|p| !p.is_empty()) {
             let (k, v) = pair.split_once('=').unwrap_or((pair, ""));

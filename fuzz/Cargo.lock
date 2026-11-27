@@ -166,6 +166,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "blurhash"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e79769241dcd44edf79a732545e8b5cec84c247ac060f5252cd51885d093a8fc"
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1179,11 +1185,26 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "storage-media",
  "thiserror",
  "tokio",
  "tokio-util",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "storage-media"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "blurhash",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "thumbhash",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1263,6 +1284,12 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "thumbhash"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b7726e0245a7331bd0c9a1fb4fd99fd695bcd478ca569f0eda2ff2cb14e7a00"
 
 [[package]]
 name = "tokio"

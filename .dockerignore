@@ -5,3 +5,7 @@ data/
 **/*.db-wal
 **/*.db-shm
 .env
+console/node_modules/
+console/dist/
+sdks/js/node_modules/
+.claude/

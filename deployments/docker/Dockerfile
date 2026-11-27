@@ -1,11 +1,21 @@
 # syntax=docker/dockerfile:1.7
 #
-# Jafari Storage — container image (standalone mode).
+# Jafari Storage — container image (standalone or cluster node).
 #
 #   docker build -f deployments/docker/Dockerfile -t jafari-storage:0.1.0 .
 #
-# Multi-stage build; the runtime image contains only the binary, its config
-# and a non-root user. Data lives in the /var/lib/jafari/data volume.
+# Multi-stage build; the runtime image contains the binary, the web
+# console, its config, a
+# non-root user, and the Media Engine tools (libvips, FFmpeg; util-linux
+# provides prlimit/unshare for the sandbox). Data lives in the
+# /var/lib/jafari/data volume.
+
+FROM node:22-trixie-slim AS console
+WORKDIR /console
+COPY console/package.json console/package-lock.json ./
+RUN npm ci
+COPY console/ ./
+RUN npm run build
 
 FROM rust:1.100-trixie AS build
 WORKDIR /src
@@ -22,19 +32,25 @@ LABEL org.opencontainers.image.title="Jafari Storage" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.source="https://github.com/startupjafari/jafari-storage" \
       org.opencontainers.image.licenses="Apache-2.0"
-RUN useradd --system --uid 10001 --user-group --home-dir /var/lib/jafari --create-home jafari \
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libvips-tools ffmpeg util-linux ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --system --uid 10001 --user-group --home-dir /var/lib/jafari --create-home jafari \
  && mkdir -p /var/lib/jafari/data \
  && chown -R jafari:jafari /var/lib/jafari
 COPY --from=build /usr/local/bin/jafari-storage /usr/local/bin/jafari-storage
+COPY --from=console /console/dist /usr/share/jafari-storage/console
 COPY config/standalone.toml /etc/jafari/config.toml
 COPY LICENSE NOTICE /usr/share/doc/jafari-storage/
 
 USER jafari
 ENV JAFARI_CONFIG=/etc/jafari/config.toml \
     JAFARI_STORAGE__DATA_DIR=/var/lib/jafari/data \
-    JAFARI_LOGGING__FORMAT=json
+    JAFARI_LOGGING__FORMAT=json \
+    JAFARI_ADMIN__CONSOLE_DIR=/usr/share/jafari-storage/console
 VOLUME ["/var/lib/jafari/data"]
-# 9000: S3 + JTP (data plane). 9001: admin, health, metrics (control plane).
-EXPOSE 9000 9001
+# 9000: S3 + JTP (data plane). 9001: admin, health, metrics, console
+# (control plane). 9100: internal API between cluster nodes.
+EXPOSE 9000 9001 9100
 ENTRYPOINT ["/usr/local/bin/jafari-storage"]
 CMD ["serve"]

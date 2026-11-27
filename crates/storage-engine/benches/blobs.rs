@@ -29,6 +29,7 @@ fn options(size: usize) -> WriteOptions {
         compute_md5: true,
         compute_sha256: false,
         checksum: None,
+        compressible: false,
     }
 }
 
@@ -78,6 +79,8 @@ fn reads(c: &mut Criterion) {
         size: staged.size,
         blake3: staged.blake3.clone(),
         health: BlobHealthState::Healthy,
+        format: staged.format,
+        key: staged.key.clone(),
     };
     let mut group = c.benchmark_group("blob-read-32MiB");
     group.sample_size(20);

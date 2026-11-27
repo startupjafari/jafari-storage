@@ -16,7 +16,7 @@ processes later without changing the core.
                                  │
         ┌──── data plane :9000 ──┴───────────┐     ┌── control plane :9001 ─┐
         │ storage-s3  (S3 API, SigV4)        │     │ storage-api admin      │
-        │ storage-api (JTP capabilities)     │     │ /admin/v1  /metrics    │
+        │ storage-jtp (JTP resources)        │     │ /admin/v1  /metrics    │
         └─────────────────┬──────────────────┘     │ /health/*              │
                           │                        └───────────┬────────────┘
                  ┌────────▼────────────────────────────────────▼───┐
@@ -35,14 +35,23 @@ processes later without changing the core.
 
 | Crate | Responsibility | Depends on |
 |---|---|---|
-| `storage-core` | Domain model, invariants, **ports** (`MetadataStore`, `BlobStore`), services (`StorageCore`), listing algorithm, governor, events | — |
+| `storage-core` | Domain model, invariants, **ports** (`MetadataStore`, `BlobStore`), services (`StorageCore`), listing algorithm, governor, events, intents, object graph, delivery selection | media (profile types) |
 | `storage-checksum` | S3 checksums (CRC32/CRC32C/CRC64NVME/SHA1/SHA256), BLAKE3/MD5/SHA-256 helpers | core |
-| `storage-engine` | `FsBlobStore`: streaming staged writes, atomic placement, verified reads, recovery | core, checksum |
-| `storage-metadata` | `SqliteMetadataStore`: schema, migrations, transactional operations | core |
+| `storage-engine` | `FsBlobStore`: streaming staged writes, atomic placement, verified reads, recovery; the framed blob format (block compression, chunked AEAD) | core, checksum |
+| `storage-kms` | Key providers for envelope encryption: local keyring (KEKs sealed by the master key), HashiCorp Vault Transit | core |
+| `storage-cache` | Smart Cache: L1 (memory, frequency admission) and L2 (disk copies of remote blobs, single-flight, pinned LRU) | core, engine |
+| `storage-backends` | S3-compatible client for external backends (AWS S3, R2, MinIO, another Jafari node) | core |
+| `storage-cluster` | Placement: rendezvous placement across zones, the signed internal API, `TieredBlobStore`, replication, rebalancing, self-healing, orphan sweeps, residency, migrations | core, engine, cache, backends, auth |
+| `storage-metadata` | `SqliteMetadataStore` and `PgMetadataStore`: schema, paired migrations, transactional operations, full-text index | core |
 | `storage-auth` | SigV4 (header, presigned, `aws-chunked`), sealed secrets, credential cache, policies | core |
 | `storage-s3` | S3 routing, operation handlers, XML, error mapping | core, auth, checksum |
-| `storage-api` | Gateway: data/admin routers, connection loop, metrics exporter | core, auth, s3 |
+| `storage-media` | Media Engine: sandboxed libvips/FFmpeg processes (prlimit, network namespace, timeouts, pixel limits), bounded image/video profiles, BlurHash/ThumbHash | — |
+| `storage-jtp` | JTP resources (relations, graph, deletion plans, intents, manifests, delivery, chunks/delta, resumable uploads, prefetch) authenticated through the S3 gateway | core, auth, s3 |
+| `storage-api` | Gateway: data/admin routers, connection loop, TLS, metrics exporter | core, auth, s3, jtp |
 | `storage-server` | Config, bootstrap, recovery, maintenance loops, `jafari-storage` binary | all |
+
+Client SDKs live in `sdks/` (Rust, JavaScript, Python, Go, Kotlin, Swift);
+they are not workspace crates and only speak S3 and JTP over HTTP (§11).
 
 **Deviation from the target tree (spec §8):** the `MetadataStore` trait lives
 in `storage-core/src/ports`, not in `storage-metadata/src/traits`. The core
@@ -99,14 +108,61 @@ blob rolled back by a stale-pending sweep can never be committed later.
 ├── blobs/ab/cd/<32-hex blob id>   immutable blobs, 2-level sharding
 ├── staging/<blob id>.tmp          in-flight writes only
 ├── quarantine/<blob id>[.<ms>]    corrupted blobs moved aside by the scrubber
-├── metadata/jafari.db             SQLite (WAL)
-├── keys/master.key                0600, seals access-key secrets
+├── cache/ab/<blob id>             L2: stored copies of remote blobs (disposable)
+├── metadata/jafari.db             SQLite (WAL; not used with PostgreSQL)
+├── keys/master.key                0600, seals access-key secrets and local KEKs
+├── keys/kek/<n>.kek               local key-encryption keys (sealed), when used
 └── .lock                          exclusive lock held by the serving process
 ```
 
 User input never reaches a path: names derive from validated random blob ids
 (`[0-9a-f]{32}`), so path traversal and name collisions are impossible by
 construction.
+
+### Blob formats: compression and encryption
+
+A blob is stored either **raw** (the bytes as uploaded) or **framed**
+(`JSB1`), recorded per blob in `blobs.format` together with the wrapped data
+key. Framed blobs keep ranges cheap: content is cut into fixed plaintext
+blocks (`compression.block_size_kib`, 256 KiB), each compressed and/or
+sealed independently, and an index locates any block without reading the
+others.
+
+```text
+header (16 B)  "JSB1" · version 1 · flags (bit0 encrypted) · block size
+block i        flag u8 (bit0 zstd) · payload [· 16-byte GCM tag]
+index          u32 stored length per block
+footer (32 B)  plaintext size · block count · index offset · block size · "JSBF"
+```
+
+* **Compression** (zstd, `compression.level`) applies to compressible
+  content types only (text, JSON, XML, CSV, logs, …; never images, video,
+  archives). A block stays compressed only when it shrinks to
+  `min_ratio` (0.9) or less; after an incompressible first block the writer
+  stops trying. Blocks therefore mix compressed and stored payloads.
+* **Encryption at rest** is envelope encryption. Every blob gets a random
+  256-bit data key (DEK); each block is sealed with AES-256-GCM, nonce =
+  `0⁴ ‖ block index (BE)`, AAD = `blob id ‖ block index ‖ last-block flag ‖
+  block flag`, so blocks cannot be reordered, truncated, moved between blobs
+  or have their compression flag flipped. The DEK is wrapped by a
+  key-encryption key (KEK) from a `KeyProvider` and stored as
+  `(key_id, wrapped_key)`; plaintext DEKs never touch the disk.
+* **Key providers**: `local` keeps KEKs in `keys/kek/<n>.kek`, sealed by the
+  master key (key id `local:<n>`); `vault` uses HashiCorp Vault Transit
+  (`vault:<key>:v<N>`; the blob binding is part of the wrapped plaintext,
+  since Transit has no AAD for non-derived keys).
+* **Rotation** creates a new KEK and **re-wraps** older data keys in
+  metadata only (compare-and-set per blob); data files are never rewritten.
+  A background loop re-wraps continuously (`rewrap_interval_secs`), and
+  `jafari-storage encryption rotate|rewrap|status` does it offline.
+* Turning encryption off keeps old blobs readable (their key ids stay
+  resolvable) and stores new blobs unencrypted; turning compression off
+  likewise only affects new blobs.
+
+Reads of a framed blob decode only the blocks a range touches, on a
+blocking thread feeding a bounded channel. Verification (reads, scrubbing)
+hashes the decoded plaintext, so integrity always refers to what the client
+uploaded; `stored_size` tracks the bytes on disk (`jafari_stored_bytes`).
 
 ## 3. Read path
 
@@ -130,9 +186,15 @@ tenants ─┬─ users ── access_keys (sealed secret, role, bucket scope)
          └─ buckets ── objects (stable object id per key)
                          └─ object_versions (seq, version_id, is_latest,
                               │               is_delete_marker, etag, attrs…)
-                              └─ version_segments (ordinal) ──► blobs (ref_count, state)
+                              ├─ version_segments (ordinal) ──► blobs (ref_count, state, health)
+                              ├─ object_variants (name) ──────► blobs   (intent renditions)
+                              └─ object_media (kind, size, placeholders)
             multipart_uploads ── multipart_parts ──────────────► blobs
+            object_relations (typed edges between keys)
+            intent_policies (versions) · jobs (idempotent intent work)
             outbox_events (transactional outbox)
+            nodes · blob_locations (copies per node/backend) · leases
+            backends · migrations · search_documents (+ full-text index)
 ```
 
 * **Objects reference blobs through ordered segments.** A simple PUT has one
@@ -162,6 +224,31 @@ The GC **claims** candidates with a single `UPDATE … RETURNING` (active,
 then purges the rows. A concurrent copy can only reference `active` blobs,
 so it cannot resurrect a blob being deleted. The grace period protects reads
 that resolved metadata just before the last reference disappeared.
+
+### Deduplication and the chunk registry
+
+**Object-level.** Ingest computes BLAKE3 while staging; before journalling
+it looks up an `active` blob of the same tenant with the same hash and size
+(`idx_blobs_content`). On a hit the staged copy is discarded and the new
+version references the existing blob (`ref_count + 1` in the commit
+transaction). Dedup never crosses tenants, so it cannot reveal another
+tenant's content. If GC claims the blob between lookup and commit, the
+commit fails with `BlobUnavailable` and ingest falls back to placing its own
+staged copy — a reference to a `deleting` blob is never made.
+
+**Chunk-level (delta transfer).** The same tenant-scoped blob table is the
+chunk registry: JTP chunks are blobs addressed by BLAKE3. An uploaded chunk
+is activated with `ref_count = 0` (it survives the GC grace period, long
+enough to commit), and `delta/commit` builds a version whose segments are
+existing blobs, in order. Chunks shared by versions or objects are stored
+once.
+
+**Reconciliation** (hourly, and `POST /admin/v1/reconcile`) is the safety
+net for both: it recomputes `ref_count` from `version_segments`,
+`multipart_parts` and `object_variants` and fixes drift with
+compare-and-set, then merges duplicate active blobs of a tenant (same hash
+and size, e.g. from concurrent uploads) by repointing references to one
+survivor; the others reach `ref_count = 0` and are collected normally.
 
 ## 5. Listing
 
@@ -273,14 +360,39 @@ Actors are access keys, the admin token, the local CLI (`$SUDO_USER` /
 Read them with `GET /admin/v1/audit` or `jafari-storage audit`; entries older
 than `maintenance.audit_retention_days` (90) are pruned hourly.
 
-## 8. Resource governor (first iteration)
+## 8. Resource governor
 
-Separate semaphores bound concurrent uploads and downloads. Admission waits at
-most `admission_timeout_ms`, then the request is shed with `503 SlowDown`
-instead of queueing without limit. Connection counts are capped per listener.
-The adaptive governor (EMA-smoothed CPU, memory, disk and latency signals,
-modes with hysteresis, priority classes for background work) builds on this
-type; see the roadmap.
+**Transfer admission.** Separate semaphores bound concurrent uploads and
+downloads. Admission waits at most `admission_timeout_ms`, then the request
+is shed with `503 SlowDown` instead of queueing without limit. Connection
+counts are capped per listener.
+
+**Adaptive modes (v2).** A sampler reads CPU and memory every
+`sample_interval_ms` — against cgroup v2 limits (`cpu.max`, `cpu.stat`,
+`memory.max`) when the node runs in a container, otherwise against the
+machine — plus disk usage and the mean request latency (time to response
+head). Each signal is smoothed with an EMA; *pressure* is the worst of them
+(CPU and memory as utilisation, disk from 85 % to 98 % used, latency
+against `latency_target_ms`). Modes change with hysteresis and a minimum
+dwell time, so noise cannot make them flap:
+
+| Mode | Enter | Leave | Derived slots | Maintenance slots | Uploads |
+|---|---|---|---|---|---|
+| performance | pressure < 0.30 | ≥ 0.40 | `derived_slots` | `maintenance_slots` | 100 % |
+| balanced | default | | `derived_slots` | half | 100 % |
+| protection | ≥ 0.75 | < 0.65 | 1 | 0 (paused) | 75 % |
+| critical | ≥ 0.90 (immediately) | < 0.80 → recovery | 0 | 0 | 25 % |
+| recovery | after critical | held `recovery_hold_secs`, then < 0.65 | 0 | 0 | 75 % |
+
+**Priority classes.** 0 system (health, admin), 1 interactive reads,
+2 writes, 3 derived work (intent jobs, media variants), 4 maintenance
+(scrubbing, lifecycle). Classes 0–2 are never paused by mode; uploads only
+lose capacity share in the heavier modes. Background work takes a slot from
+its class before each unit of work and waits (woken on every mode change)
+when none is free. `GET /admin/v1/governor` shows the mode, pressure,
+smoothed signals and slots; metrics `jafari_governor_mode`,
+`jafari_governor_pressure`, `jafari_governor_transitions_total{from,to}`,
+`jafari_governor_shed_total`.
 
 ### Lifecycle
 
@@ -323,6 +435,95 @@ audited once (`integrity.damage`, with the affected versions and parts).
 Operators repair by restoring the file (the next pass marks it healthy) or
 by deleting or overwriting the affected objects; GC then removes the blob.
 
+### Object graph
+
+`object_relations` stores directed, typed edges between keys of one tenant
+(owned by the source; unique per source, type and target). Dependency
+relations (`derived_from`, `thumbnail_of`, `variant_of`, `part_of`,
+`attachment_of`) must stay acyclic: before inserting `A → B` the core walks
+dependency edges from `B` (bounded at 10 000 nodes; an unverifiable graph
+is treated as cyclic) and refuses if it reaches `A`. Traversals are
+breadth-first with depth and node bounds and report truncation. A deletion
+plan collects the root's dependents transitively over incoming dependency
+edges and orders them leaves first; incoming `references` from objects
+outside the plan block it. Executing re-plans, requires `s3:DeleteObject`
+on every member, deletes the latest versions (delete markers in versioned
+buckets) and drops the members' edges. Plain S3 deletes never cascade.
+
+### Intents, jobs and the Media Engine
+
+```text
+ PUT (x-jafari-intent) ─► accept rules (type, size) ─► commit ─► ObjectCreated (outbox)
+                                                                     │
+                     IntentScheduler (outbox subscriber, idempotent) ▼
+     jobs: media ──► probe + placeholders ──► schedules image:<n>, poster, video:<n>
+           expire (not_before = write + expireAfterDays)
+                                                                     │
+     JobRunner (derived priority class) ── lease ── MediaEngine (sandboxed process)
+                                                                     │
+                      rendition file ─► ingest (journal, fsync) ─► commit_variant
+```
+
+* **Policies** are versioned per tenant (`intent_policies`); the built-in
+  defaults of the reserved intents are version 0 in code. Jobs record the
+  policy version they were compiled from, so changing a policy affects new
+  writes only.
+* **Jobs** are unique per (version, action, policy version): at-least-once
+  outbox delivery cannot schedule work twice. Workers lease jobs
+  (`lease_until`); an expired lease makes a job claimable again after a
+  crash. Transient failures retry with exponential back-off (30 s × 2ⁿ,
+  ≤ 1 h) up to `jobs.max_attempts`; rejected inputs fail at once. The worker
+  takes a *derived* slot of the adaptive governor for every job, so media
+  work slows down and stops under pressure.
+* **Sandbox.** Each tool invocation is its own process:
+  `prlimit --as --cpu --fsize --nofile --core=0 -- unshare -rn -- vips …`,
+  an empty environment, a private working directory under
+  `<data_dir>/work/`, no stdin, a wall-clock timeout (`kill_on_drop`),
+  libvips untrusted loaders blocked, FFmpeg limited to the `file`
+  protocol. Inputs are probed before decoding and refused above
+  `media.max_pixels` / `max_video_secs`. Without `prlimit` the engine does
+  not run (unless `allow_unsandboxed` for development).
+* **Renditions** are ordinary blobs referenced by `object_variants`
+  (ref-counted, scrubbed, verified on read). Removing a version releases
+  its renditions and media facts in the same transaction, so GC reclaims
+  them like any blob. A rendition replaced by a re-run releases the old
+  blob. Renditions do not count towards usage or quotas.
+
+### Delivery
+
+Manifests combine the version, `object_media`, `object_variants` and the
+jobs of the version (status, and renditions still owed with estimated
+dimensions). Selection is a pure function (`delivery::select`) scoring the
+original and each rendition — fit to the target pixels (upscaling costs
+more than oversizing), accepted formats (AVIF > WebP > baseline), byte
+budget from `maxBytes`, `Save-Data` or downlink × latency — so it is unit
+tested without I/O. If the winner is owed but not rendered, delivery claims
+that exact job (`claim_job`) and runs it inline through the server's
+`Renderer` (held weakly by the core), bounded by
+`jobs.instant_timeout_ms`; otherwise it serves the best existing rendition.
+Delivered bytes hold a download permit of the transfer governor for the
+whole stream.
+
+### Delta transfer, resumable uploads and prefetch
+
+Delta transfer (JTP §9) is a thin layer over the chunk registry above:
+`chunks/query` looks blobs up by (tenant, hash, size); `PUT chunks/{hash}`
+runs the normal ingest path (staging, fsync, journal) with dedup on and
+refuses content whose BLAKE3 differs from the name; `delta/commit` commits a
+version of `Existing` segments in one transaction, so an object made of
+chunks is indistinguishable from a multipart object for S3 reads, copies,
+scrubbing and GC. Downloads read the version's segments as a chunk manifest
+and serve single chunks only through a version the caller can read.
+
+Resumable uploads (JTP §10) are multipart uploads addressed by id with the
+5 MiB part minimum lifted (`allow_small_parts`); the session's status is the
+list of received parts, so any client can resume.
+
+Prefetch budgets (JTP §11) are a pure function of the adaptive governor's
+mode, returned by `GET /jtp/v1/prefetch` and attached as
+`x-jafari-prefetch` to delivery and manifest responses; clients back off as
+the node approaches protection.
+
 ## 9. Events
 
 Mutations append to `outbox_events` **in the same transaction**, so an event
@@ -341,3 +542,173 @@ integration point for the Intent engine, the media workers and indexing.
 * Security counters: `jafari_auth_failures_total`, `jafari_rate_limited_total`
   (`reason` = `key` / `auth-failures`), `jafari_audit_events_total`,
   `jafari_audit_write_failures_total`.
+* Data at rest and transfer: `jafari_stored_bytes` (on disk, after
+  compression), `jafari_delta_chunks_total` (`outcome` = stored/existing),
+  `jafari_delta_commits_total`.
+* Stage 5: `jafari_cache_requests_total` (`tier` = l1/l2, `outcome`),
+  `jafari_remote_reads_total` / `jafari_remote_fetches_total` (`source` =
+  node/backend), `jafari_replication_copies_total`,
+  `jafari_replication_trims_total`, `jafari_replication_bytes_total`,
+  `jafari_under_replicated_blobs`, `jafari_heals_total`,
+  `jafari_cluster_nodes` (`state` = live/registered),
+  `jafari_cluster_verified_total`, `jafari_cluster_auth_failures_total`,
+  `jafari_migration_bytes_total`, `jafari_search_indexed_total`,
+  `jafari_search_queries_total` (`mode`).
+
+## 11. Scale-out (Stage 5)
+
+### Metadata: SQLite or PostgreSQL
+
+Both implement the same `MetadataStore` contract (including the placement
+registry and the search index) and run the same invariant tests and the
+whole S3 suite. Migrations are paired (`migrations/sqlite/NNNN_*.sql`,
+`migrations/postgres/NNNN_*.sql`). SQLite serialises writers through one
+connection; PostgreSQL runs every write in a `SERIALIZABLE` transaction
+retried on serialization failures and deadlocks, so invariants hold with
+many nodes writing at once. Hot counters (usage, store statistics) are
+sharded rows summed on read, so concurrent writers rarely conflict.
+Multi-statement reads that need one snapshot use `REPEATABLE READ READ
+ONLY`. Leases are decided with the database clock, so clock skew between
+nodes can never give one lease to two holders. Object keys use byte order
+(`COLLATE "C"`) like S3 listings; listing parameters containing NUL are
+refused on both backends. Full-text search folds Latin diacritics with
+`unaccent` when the extension is available. A cluster needs PostgreSQL and
+the same master key on every node; a single node can use either backend
+(`jafari-storage backup` covers SQLite; use `pg_dump` for PostgreSQL).
+
+### Placement registry and the tiered blob store
+
+Every copy of a blob is a row in `blob_locations` (`node:<id>` or
+`backend:<id>`, state `ok`/`damaged`, last verification). Blobs written
+before Stage 5 are adopted by the node that holds them at start-up.
+Every node serves blobs through `TieredBlobStore`:
+
+```text
+open(blob) ─► L1 (memory) ─► local disk ─► other nodes ─► backends
+                 hit             │            │ small: stored copy → L2 → decode here
+                                 │            │ large: plaintext range streamed by the holder
+                                 │            backends: stored copy → L2 (verified) → decode
+                                 └─ place(): local + location row (+ synchronous copies
+                                    on other nodes until cluster.write_quorum)
+```
+
+* **Smart Cache.** L1 keeps small whole blobs (≤ `cache.l1_max_item_bytes`)
+  in memory, admitted on the second request within a window (a doorkeeper
+  keeps one-hit wonders out), LRU within `cache.l1_bytes`. L2 keeps stored
+  copies of remote blobs on local disk within `cache.l2_bytes`; concurrent
+  misses share one fetch, entries being read are pinned, and a freshly
+  fetched copy is verified end to end before its first use. Blobs are
+  immutable, so neither tier ever needs invalidation.
+* Remote copies travel in **stored form** (still compressed and
+  encrypted), so neither another node's disk nor a third-party backend
+  sees plaintext of encrypted blobs, and every copy is verified against the
+  blob's BLAKE3 when it arrives.
+
+### Cluster
+
+Nodes share the PostgreSQL metadata store and keep blobs on their own
+disks. Each node registers itself (`nodes`: url, zone, jurisdiction,
+weight, capacity) and heartbeats every `cluster.heartbeat_secs`; a node
+silent for `cluster.node_timeout_secs` is down. Nodes talk through an
+internal API on a separate listener (`cluster.listen`), every request
+signed with HMAC-SHA256 of method, path, time and node id under the
+cluster secret (5-minute window):
+
+| Internal endpoint | Purpose |
+|---|---|
+| `GET /internal/v1/blobs/{id}/stored` | stored bytes of the local copy (replication, L2) |
+| `GET /internal/v1/blobs/{id}?offset&length&verify` | plaintext of the local copy |
+| `PUT /internal/v1/blobs/{id}` | receive a copy: staged, verified, placed, recorded |
+| `DELETE /internal/v1/blobs/{id}` | drop the local copy (record first, then file) |
+
+* **Placement.** The nodes that should hold a blob are the top
+  `cluster.replicas` of a weighted rendezvous hash over the eligible nodes
+  (live, `active`, allowed by residency), taking the best node of each
+  zone first. Every node computes the same answer; adding or removing a
+  node only moves the copies it gains or loses.
+* **Replication and rebalancing.** For each blob, the live healthy holder
+  ranked first coordinates: it copies the blob to desired nodes that lack
+  it and, once all desired nodes hold it, drops copies on nodes that are
+  not desired (draining, over-replicated, not allowed). Passes are paged
+  and byte-bounded and take a maintenance slot of the governor.
+* **Self-healing.** In a cluster each node verifies its own copies (least
+  recently verified first). A damaged or missing copy is quarantined,
+  marked `damaged`, and replaced from another healthy copy; only when no
+  healthy copy exists anywhere does the blob itself become damaged. A
+  local read that finds its copy damaged heals it the same way. A node
+  that dies loses nothing: its copies stop counting, and the coordinators
+  of the affected blobs copy them to other nodes.
+* **Draining** a node (admin API) removes it from placement; its data
+  moves away with the next passes, then it can be removed.
+* **Orphans.** Files no record accounts for (failed deletes, a node that
+  was down while its copies were trimmed) are removed by each node's sweep
+  after a grace period; copies of live blobs that need them are adopted
+  instead. Backend objects without a record are removed after they were
+  seen in two consecutive sweeps.
+* **Singletons.** Work only one node may do (migrations, backend sweeps)
+  takes a lease (`leases`). GC, jobs and outbox delivery were already
+  safe with several workers (atomic claims, idempotent handlers); GC
+  deletes every copy of a collected blob. Start-up recovery only rolls
+  back pending blobs this node placed.
+* `cluster.write_quorum` > 1 makes `place()` hand copies to other nodes
+  (same jurisdiction first) before the write is acknowledged; with 1 the
+  local copy is durable on acknowledgement and replicas follow within a
+  pass.
+
+### Portable Objects
+
+External backends (`backends`: S3, R2, MinIO, another Jafari node) hold
+blobs in stored form under `<prefix>blobs/<ab>/<id>`; secrets are sealed
+with the master key. A **migration** walks a bucket (or prefix) version by
+version, saving its cursor after every batch, so it resumes after a restart
+and can be paused:
+
+| Mode | Effect | Rollback |
+|---|---|---|
+| `copy` | a backend copy of every blob; node copies stay | backend copies dropped |
+| `move` | copy, then node copies dropped (blobs shared with other buckets keep them) | node copies restored from the backend, backend copies dropped |
+| `recall` | node copies restored, backend copies dropped | copies sent back to the backend |
+
+**Residency rules** (`{"allowed": ["kz", "eu"]}` per bucket) restrict the
+jurisdictions of nodes and backends that may hold the bucket's data. A
+blob shared by buckets (deduplication) may only live where all of them
+allow. Migrations to a disallowed backend are refused (and checked per
+blob), replication only places copies on allowed nodes and trims the
+others, and setting a rule reports the copies that violate it.
+
+### Search
+
+`search_documents` holds one document per key (its latest version): key
+words, metadata, tags and extracted text, with an FTS5 index (SQLite) or a
+weighted `tsvector` (PostgreSQL), plus an optional embedding. The outbox
+subscriber `SearchIndexer` re-reads what is latest for every object event,
+so delivery order and repetition do not matter. Semantic queries compare
+the query embedding with the tenant's vectors (brute force over the most
+recent `max_vector_candidates`); hybrid queries fuse both rankings by
+reciprocal rank. Authorization filters the buckets before the query.
+
+### Console
+
+A React + TypeScript single-page app (`console/`, Vite, TanStack Router and
+Query) over the admin API, served by the admin listener under `/console/`
+from `admin.console_dir` (strict paths, SPA fallback, CSP). It only holds
+the admin token in session storage.
+
+## 12. SDKs
+
+`sdks/` holds one SDK per language; each is self-contained (no generated
+code) and speaks S3 for plain object access and JTP for the rest.
+
+| SDK | Package | Notes |
+|---|---|---|
+| Rust | `jafari-sdk` (`sdks/rust`) | async, `reqwest`; writes `sdks/cdc-vectors.json` |
+| JavaScript | `@jafari/storage` (`sdks/js`) | browsers and Node 18+, `PrefetchScheduler` |
+| Python | `jafari-storage` (`sdks/python`) | Python 3.9+, sync, standard-library HTTP, `blake3` |
+| Go | `sdks/go` | standard library, `lukechampine.com/blake3` |
+| Kotlin | `sdks/kotlin` | JVM 21, `java.net.http`, Bouncy Castle BLAKE3 |
+| Swift | `sdks/swift` | Swift 5.9+, macOS/iOS/Linux, pure-Swift BLAKE3 |
+
+Every SDK implements JTP FastCDC v1 and is tested against the shared vectors
+(identical chunk boundaries everywhere, so content uploaded from one
+language deduplicates against another), SigV4 against the AWS reference
+example, and an end-to-end suite against a live node (`sdks/e2e-server.sh`).

@@ -5,6 +5,10 @@
 
 mod blob;
 mod metadata;
+mod placement;
+mod search;
 
 pub use blob::*;
 pub use metadata::*;
+pub use placement::*;
+pub use search::*;

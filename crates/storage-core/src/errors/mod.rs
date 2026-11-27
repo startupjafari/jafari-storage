@@ -152,6 +152,15 @@ pub enum StorageError {
     #[error("integrity violation on blob {blob_id}: {detail}")]
     Integrity { blob_id: String, detail: String },
 
+    /// A blob to be referenced is no longer active (claimed by GC).
+    #[error("blob {blob_id} is not available for referencing")]
+    BlobUnavailable { blob_id: String },
+
+    /// A remote copy (another node, an external backend) could not be
+    /// reached; the request may succeed when retried.
+    #[error("storage temporarily unavailable: {0}")]
+    Unavailable(String),
+
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
@@ -177,6 +186,7 @@ impl StorageError {
         !matches!(
             self,
             Self::Io(_)
+                | Self::BlobUnavailable { .. }
                 | Self::Metadata(_)
                 | Self::Internal(_)
                 | Self::Integrity { .. }

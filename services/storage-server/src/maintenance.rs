@@ -12,6 +12,7 @@ use chrono::Utc;
 use storage_core::audit::{Actor, AuditEvent, actions};
 use storage_core::bucket::lifecycle::LifecycleReport;
 use storage_core::events::{EventSubscriber, LoggingSubscriber};
+use storage_core::governor::Priority;
 use storage_core::integrity::{ScrubOptions, ScrubReport};
 use storage_core::ports::{BlobStore, MetadataStore};
 use tokio_util::sync::CancellationToken;
@@ -35,7 +36,8 @@ pub async fn gc_pass(runtime: &Runtime) -> anyhow::Result<GcReport> {
     let mut report = GcReport::default();
     let maintenance = &runtime.config.maintenance;
     let meta = &runtime.metadata;
-    let blobs = &runtime.blobs;
+    // Through placement: copies on other nodes and backends go too.
+    let blobs = &runtime.placement;
 
     // 1. Unreferenced blobs past the grace period. Claiming flips them to
     //    `deleting` atomically, so a concurrent copy can never resurrect a
@@ -99,7 +101,17 @@ pub async fn lifecycle_pass(runtime: &Runtime) -> anyhow::Result<Vec<LifecycleRe
         .max(1);
     let now = Utc::now();
     let mut reports = Vec::new();
+    let never = tokio_util::sync::CancellationToken::new();
     for bucket in runtime.metadata.list_buckets(None).await? {
+        // Maintenance work waits while the node is under pressure.
+        let Some(_slot) = runtime
+            .governor
+            .adaptive()
+            .background(Priority::Maintenance, &never)
+            .await
+        else {
+            break;
+        };
         let report = match runtime.core.run_lifecycle(&bucket, now, false, max).await {
             Ok(report) => report,
             Err(err) => {
@@ -206,8 +218,32 @@ async fn every(
 }
 
 /// Spawn all background loops on `tracker`.
-pub fn spawn(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: CancellationToken) {
+pub fn spawn(
+    runtime: Arc<Runtime>,
+    tracker: &TaskTracker,
+    shutdown: CancellationToken,
+    runner: Arc<crate::jobs::JobRunner>,
+) {
     let maintenance = runtime.config.maintenance.clone();
+
+    // Intent jobs (media renditions, expiry), plus hourly pruning of
+    // finished ones.
+    let rt = runtime.clone();
+    let stop = shutdown.clone();
+    let mut last_prune: Option<std::time::Instant> = None;
+    tracker.spawn(every(
+        Duration::from_millis(runtime.config.jobs.poll_interval_ms.max(50)),
+        shutdown.clone(),
+        "jobs",
+        async move || {
+            runner.pass(&stop).await?;
+            if last_prune.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
+                last_prune = Some(std::time::Instant::now());
+                crate::jobs::prune(rt.metadata.as_ref(), rt.config.jobs.retention_hours).await?;
+            }
+            Ok(())
+        },
+    ));
 
     let rt = runtime.clone();
     tracker.spawn(every(
@@ -218,7 +254,15 @@ pub fn spawn(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cancellatio
     ));
 
     let rt = runtime.clone();
-    let subscribers: Vec<Arc<dyn EventSubscriber>> = vec![Arc::new(LoggingSubscriber)];
+    let subscribers: Vec<Arc<dyn EventSubscriber>> = vec![
+        Arc::new(LoggingSubscriber),
+        Arc::new(storage_core::intent::IntentScheduler {
+            core: runtime.core.clone(),
+        }),
+        Arc::new(storage_core::search::SearchIndexer {
+            core: runtime.core.clone(),
+        }),
+    ];
     let retention = maintenance.outbox_retention_hours;
     let mut last_prune = std::time::Instant::now();
     tracker.spawn(every(
@@ -271,9 +315,97 @@ pub fn spawn(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cancellatio
         ));
     }
 
+    // Encryption: re-wrap data keys of older KEK versions.
+    if let Some(keys) = runtime.keys.clone() {
+        let rt = runtime.clone();
+        let stop = shutdown.clone();
+        let batch = runtime.config.encryption.rewrap_batch.max(1);
+        tracker.spawn(every(
+            Duration::from_secs(runtime.config.encryption.rewrap_interval_secs.max(60)),
+            shutdown.clone(),
+            "rewrap",
+            async move || {
+                let Some(_slot) = rt
+                    .governor
+                    .adaptive()
+                    .background(Priority::Maintenance, &stop)
+                    .await
+                else {
+                    return Ok(());
+                };
+                rt.core.rewrap_keys(keys.as_ref(), batch).await?;
+                Ok(())
+            },
+        ));
+    }
+
+    // Reconciliation: reference counts and duplicate blobs (hourly).
+    let rt = runtime.clone();
+    let stop = shutdown.clone();
+    tracker.spawn(every(
+        Duration::from_secs(3600),
+        shutdown.clone(),
+        "reconcile",
+        async move || {
+            let Some(_slot) = rt
+                .governor
+                .adaptive()
+                .background(Priority::Maintenance, &stop)
+                .await
+            else {
+                return Ok(());
+            };
+            rt.core.reconcile(1_000_000).await?;
+            Ok(())
+        },
+    ));
+
+    // Object graph: drop edges whose source object is gone (hourly).
+    let rt = runtime.clone();
+    let stop = shutdown.clone();
+    tracker.spawn(every(
+        Duration::from_secs(3600),
+        shutdown.clone(),
+        "graph",
+        async move || {
+            let Some(_slot) = rt
+                .governor
+                .adaptive()
+                .background(Priority::Maintenance, &stop)
+                .await
+            else {
+                return Ok(());
+            };
+            let pruned = rt.core.prune_relations(100_000).await?;
+            if pruned > 0 {
+                tracing::info!(pruned, "pruned relations of deleted objects");
+            }
+            Ok(())
+        },
+    ));
+
+    // Adaptive governor: sample resources and update the operating mode.
+    if runtime.config.governor.adaptive.enabled {
+        let rt = runtime.clone();
+        let mut sampler = crate::sampler::Sampler::new();
+        tracing::info!(source = sampler.source(), "adaptive governor sampling");
+        tracker.spawn(every(
+            Duration::from_millis(runtime.config.governor.adaptive.sample_interval_ms.max(100)),
+            shutdown.clone(),
+            "governor",
+            async move || {
+                let signals = sampler.sample(&rt).await;
+                rt.governor.adaptive().observe(signals);
+                Ok(())
+            },
+        ));
+    }
+
     // The scrubber wakes every few minutes and verifies whatever is due;
     // pacing and load-yielding happen inside the pass.
-    if maintenance.scrub_interval_hours > 0 {
+    // In a cluster every node verifies its own copies instead (and heals
+    // them from other copies).
+    if maintenance.scrub_interval_hours > 0 && !runtime.config.cluster.enabled {
         let rt = runtime.clone();
         let stop = shutdown.clone();
         tracker.spawn(every(
@@ -283,6 +415,8 @@ pub fn spawn(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cancellatio
             async move || scrub_pass(&rt, &stop).await.map(|_| ()),
         ));
     }
+
+    spawn_placement(runtime.clone(), tracker, shutdown.clone());
 
     // Store statistics come from incremental counters; the remaining
     // aggregates (pending, garbage, uploads, outbox) are index-bounded.
@@ -300,6 +434,7 @@ pub fn spawn(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cancellatio
             metrics::gauge!("jafari_object_versions").set(stats.object_versions as f64);
             metrics::gauge!("jafari_blobs").set(stats.blobs as f64);
             metrics::gauge!("jafari_blob_bytes").set(stats.blob_bytes as f64);
+            metrics::gauge!("jafari_stored_bytes").set(stats.stored_bytes as f64);
             metrics::gauge!("jafari_garbage_blobs").set(stats.garbage_blobs as f64);
             metrics::gauge!("jafari_multipart_uploads").set(stats.multipart_uploads as f64);
             metrics::gauge!("jafari_outbox_backlog").set(stats.outbox_backlog as f64);
@@ -328,4 +463,179 @@ pub fn spawn(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cancellatio
             Ok(())
         },
     ));
+}
+
+/// Stage 5 loops: heartbeat, replication and rebalancing, verification and
+/// self-healing of local copies, orphan sweeps, migrations, search index.
+fn spawn_placement(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: CancellationToken) {
+    use storage_cluster::{migrate, residency::ResidencyIndex, workers};
+    let cluster = runtime.config.cluster.clone();
+    let node = cluster.node_id.clone();
+
+    let rt = runtime.clone();
+    let started = Utc::now();
+    tracker.spawn(every(
+        Duration::from_secs(cluster.heartbeat_secs.max(1)),
+        shutdown.clone(),
+        "heartbeat",
+        async move || Ok(workers::heartbeat(&rt.placement, crate::VERSION, started).await?),
+    ));
+
+    if cluster.enabled {
+        let rt = runtime.clone();
+        let stop = shutdown.clone();
+        let mut cursor: Option<storage_core::types::BlobId> = None;
+        tracker.spawn(every(
+            Duration::from_secs(cluster.replication_interval_secs.max(1)),
+            shutdown.clone(),
+            "replication",
+            async move || {
+                let Some(_slot) = rt
+                    .governor
+                    .adaptive()
+                    .background(Priority::Maintenance, &stop)
+                    .await
+                else {
+                    return Ok(());
+                };
+                let residency = ResidencyIndex::load(rt.core.metadata()).await?;
+                let c = &rt.config.cluster;
+                let mut budget = c.replication_bytes_per_pass;
+                // One full sweep per pass at most, resuming where the last
+                // pass stopped when the byte budget ran out.
+                loop {
+                    let report = workers::replication_pass(
+                        &rt.placement,
+                        &residency,
+                        cursor.as_ref(),
+                        c.replication_batch.max(1),
+                        budget,
+                    )
+                    .await?;
+                    budget = budget.saturating_sub(report.copied_bytes);
+                    cursor = report.next.clone();
+                    if report.copied + report.trimmed > 0 || report.under_replicated > 0 {
+                        tracing::info!(?report, "replication pass");
+                    }
+                    metrics::gauge!("jafari_under_replicated_blobs")
+                        .set(report.under_replicated as f64);
+                    if cursor.is_none() || budget == 0 || stop.is_cancelled() {
+                        break;
+                    }
+                }
+                Ok(())
+            },
+        ));
+
+        let rt = runtime.clone();
+        let stop = shutdown.clone();
+        tracker.spawn(every(
+            Duration::from_secs(cluster.verify_interval_secs.max(10)),
+            shutdown.clone(),
+            "verify",
+            async move || {
+                let Some(_slot) = rt
+                    .governor
+                    .adaptive()
+                    .background(Priority::Maintenance, &stop)
+                    .await
+                else {
+                    return Ok(());
+                };
+                let c = &rt.config.cluster;
+                let report = workers::verify_pass(
+                    &rt.placement,
+                    Duration::from_secs(c.verify_max_age_hours * 3600),
+                    c.verify_batch.max(1),
+                )
+                .await?;
+                if report.healed + report.damaged > 0 {
+                    tracing::warn!(?report, "verified local copies");
+                }
+                Ok(())
+            },
+        ));
+    }
+
+    if cluster.orphan_sweep_hours > 0 {
+        let rt = runtime.clone();
+        let grace = Duration::from_secs(cluster.orphan_grace_secs);
+        tracker.spawn(every(
+            Duration::from_secs(cluster.orphan_sweep_hours * 3600),
+            shutdown.clone(),
+            "orphans",
+            async move || {
+                let report = workers::local_orphan_pass(&rt.placement, grace).await?;
+                if report.removed + report.adopted > 0 {
+                    tracing::info!(?report, "local orphan sweep");
+                }
+                Ok(())
+            },
+        ));
+    }
+
+    let portable = runtime.config.portable.clone();
+    if portable.backend_sweep_hours > 0 {
+        let rt = runtime.clone();
+        let holder = node.clone();
+        let period = Duration::from_secs(portable.backend_sweep_hours * 3600);
+        let mut previous = std::collections::HashMap::new();
+        tracker.spawn(every(
+            period,
+            shutdown.clone(),
+            "backend-orphans",
+            async move || {
+                if !rt
+                    .metadata
+                    .try_lease("backend-sweep", &holder, period * 2)
+                    .await?
+                {
+                    return Ok(());
+                }
+                let report = workers::backend_orphan_pass(&rt.placement, &mut previous).await?;
+                if report.removed > 0 {
+                    tracing::info!(?report, "backend orphan sweep");
+                }
+                Ok(())
+            },
+        ));
+    }
+
+    let rt = runtime.clone();
+    let holder = node;
+    let period = Duration::from_secs(portable.migration_interval_secs.max(1));
+    let budget = Duration::from_secs(portable.migration_budget_secs.max(1));
+    tracker.spawn(every(
+        period,
+        shutdown.clone(),
+        "migrations",
+        async move || {
+            if !rt
+                .metadata
+                .try_lease("migrations", &holder, budget + period * 3)
+                .await?
+            {
+                return Ok(());
+            }
+            let report = migrate::migration_pass(&rt.placement, budget).await?;
+            if !report.finished.is_empty() {
+                tracing::info!(finished = ?report.finished, "migrations finished");
+            }
+            Ok(())
+        },
+    ));
+
+    if runtime.config.search.enabled && runtime.config.search.reindex_on_start {
+        let rt = runtime;
+        tracker.spawn(async move {
+            tokio::select! {
+                result = rt.core.reindex() => match result {
+                    Ok(report) if report.indexed > 0 => tracing::info!(?report, "search index updated"),
+                    Ok(_) => {}
+                    Err(err) => tracing::warn!(error = %err, "search reindex failed"),
+                },
+                () = shutdown.cancelled() => {}
+            }
+        });
+    }
 }

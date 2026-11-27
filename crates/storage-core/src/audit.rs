@@ -161,6 +161,24 @@ pub mod actions {
     /// Quota set or changed (resource `bucket:<name>` / `tenant:<id>`).
     pub const QUOTA_PUT: &str = "quota.put";
     pub const QUOTA_DELETE: &str = "quota.delete";
+    /// A new intent policy version (resource: the intent name).
+    pub const INTENT_POLICY_PUT: &str = "intent.policy.put";
+    /// A new KEK version (resource: its key id).
+    pub const KEK_ROTATE: &str = "encryption.kek.rotate";
+    /// Cluster node administrative state (resource: node id).
+    pub const NODE_STATE: &str = "cluster.node.state";
+    /// External backend registry (resource: backend name).
+    pub const BACKEND_CREATE: &str = "backend.create";
+    pub const BACKEND_UPDATE: &str = "backend.update";
+    pub const BACKEND_DELETE: &str = "backend.delete";
+    /// Portable Objects migration started or controlled (resource: id).
+    pub const MIGRATION_START: &str = "migration.start";
+    pub const MIGRATION_CONTROL: &str = "migration.control";
+    /// Residency rule of a bucket (resource: bucket name).
+    pub const RESIDENCY_PUT: &str = "bucket.residency.put";
+    pub const RESIDENCY_DELETE: &str = "bucket.residency.delete";
+    pub const CACHE_PURGE: &str = "cache.purge";
+    pub const SEARCH_REINDEX: &str = "search.reindex";
     /// S3 request authentication (header, presigned URL or POST policy).
     pub const S3_AUTH: &str = "s3.auth";
     /// An S3 request that authenticated but was not allowed.

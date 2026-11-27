@@ -130,7 +130,7 @@ pub async fn dispatch(ctx: Ctx<'_>, operation: Operation, body: Body) -> Result<
 }
 
 /// Anonymous callers act inside the tenant that owns the bucket.
-const ANONYMOUS_USER: &str = "usr_anonymous";
+pub(crate) const ANONYMOUS_USER: &str = "usr_anonymous";
 
 async fn execute(
     ctx: &Ctx<'_>,

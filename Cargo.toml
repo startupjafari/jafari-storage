@@ -8,8 +8,15 @@ members = [
     "crates/storage-auth",
     "crates/storage-s3",
     "crates/storage-api",
+    "crates/storage-jtp",
+    "crates/storage-media",
+    "crates/storage-kms",
+    "crates/storage-cache",
+    "crates/storage-backends",
+    "crates/storage-cluster",
     "services/storage-server",
     "tests/s3-compatibility",
+    "sdks/rust",
 ]
 default-members = ["services/storage-server"]
 # Fuzz targets build with nightly + sanitizers in their own workspace.
@@ -29,10 +36,16 @@ publish = false
 storage-core = { path = "crates/storage-core" }
 storage-checksum = { path = "crates/storage-checksum" }
 storage-engine = { path = "crates/storage-engine" }
+storage-cache = { path = "crates/storage-cache" }
+storage-backends = { path = "crates/storage-backends" }
+storage-cluster = { path = "crates/storage-cluster" }
 storage-metadata = { path = "crates/storage-metadata" }
 storage-auth = { path = "crates/storage-auth" }
 storage-s3 = { path = "crates/storage-s3" }
 storage-api = { path = "crates/storage-api" }
+storage-jtp = { path = "crates/storage-jtp" }
+storage-media = { path = "crates/storage-media" }
+storage-kms = { path = "crates/storage-kms" }
 storage-server = { path = "services/storage-server" }
 
 # Async runtime & HTTP
@@ -47,6 +60,7 @@ http = "1.5"
 tower = { version = "0.5.3", features = ["util"] }
 async-trait = "0.1.92"
 multer = "3.1"
+http-body-util = "0.1"
 # TLS: rustls with the `ring` provider (no C toolchain or cmake needed).
 rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12", "logging"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
@@ -58,7 +72,7 @@ quick-xml = { version = "0.42", features = ["serialize", "overlapped-lists"] }
 figment = { version = "0.10.19", features = ["toml", "env"] }
 
 # Storage
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "postgres", "migrate", "macros"] }
 fs4 = { version = "1.1", features = ["sync"] }
 
 # Observability
@@ -88,6 +102,7 @@ crc32c = "0.6.9"
 crc64fast-nvme = "1.2"
 aes-gcm = "0.11"
 getrandom = "0.4"
+zstd = { version = "0.13", default-features = false }
 percent-encoding = "2.3"
 
 # CLI

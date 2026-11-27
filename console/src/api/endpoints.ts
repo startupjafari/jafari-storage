@@ -1,0 +1,185 @@
+// Typed wrappers over the admin API, one function per endpoint.
+
+import { request } from './client';
+import type {
+  AccessKey,
+  AuditOutcome,
+  AuditPage,
+  Backend,
+  BackendCheck,
+  Bucket,
+  CacheStats,
+  Cluster,
+  CreatedKey,
+  Encryption,
+  Governor,
+  Info,
+  Integrity,
+  IntentHistory,
+  JobState,
+  JobsPage,
+  LifecycleReport,
+  Migration,
+  MigrationAction,
+  MigrationMode,
+  NewBackend,
+  NodeState,
+  ObjectDetail,
+  ObjectList,
+  Quota,
+  ReconcileReport,
+  ReindexReport,
+  ResidencyPutResult,
+  ResidencyRule,
+  ResolvedPolicy,
+  RewrapReport,
+  Role,
+  SearchHit,
+  SearchMode,
+  SearchStatus,
+  Usage,
+  UsageEntry,
+} from './types';
+
+const V1 = '/admin/v1';
+const seg = encodeURIComponent;
+
+export const api = {
+  // ---- overview
+  info: (token?: string) =>
+    request<Info>(`${V1}/info`, token ? { token, noSignOutOn401: true } : {}),
+  usage: () => request<Usage>(`${V1}/usage`),
+  governor: () => request<Governor>(`${V1}/governor`),
+  integrity: (after?: string, limit?: number) =>
+    request<Integrity>(`${V1}/integrity`, { query: { after, limit } }),
+  reconcile: () => request<ReconcileReport>(`${V1}/reconcile`, { method: 'POST' }),
+
+  // ---- buckets
+  buckets: () => request<{ buckets: Bucket[] }>(`${V1}/buckets`),
+  putBucketQuota: (bucket: string, quota: Quota) =>
+    request<UsageEntry>(`${V1}/buckets/${seg(bucket)}/quota`, { method: 'PUT', json: quota }),
+  deleteBucketQuota: (bucket: string) =>
+    request<void>(`${V1}/buckets/${seg(bucket)}/quota`, { method: 'DELETE' }),
+  putTenantQuota: (tenant: string, quota: Quota) =>
+    request<UsageEntry>(`${V1}/tenants/${seg(tenant)}/quota`, { method: 'PUT', json: quota }),
+  deleteTenantQuota: (tenant: string) =>
+    request<void>(`${V1}/tenants/${seg(tenant)}/quota`, { method: 'DELETE' }),
+  runLifecycle: (bucket: string, dryRun: boolean, maxActions?: number) =>
+    request<LifecycleReport>(`${V1}/buckets/${seg(bucket)}/lifecycle/run`, {
+      method: 'POST',
+      query: { dryRun, maxActions },
+    }),
+  residency: (bucket: string) => request<ResidencyRule>(`${V1}/buckets/${seg(bucket)}/residency`),
+  putResidency: (bucket: string, rule: ResidencyRule) =>
+    request<ResidencyPutResult>(`${V1}/buckets/${seg(bucket)}/residency`, {
+      method: 'PUT',
+      json: rule,
+    }),
+  deleteResidency: (bucket: string) =>
+    request<void>(`${V1}/buckets/${seg(bucket)}/residency`, { method: 'DELETE' }),
+  objects: (bucket: string, params: { prefix: string; after?: string; limit?: number }) =>
+    request<ObjectList>(`${V1}/buckets/${seg(bucket)}/objects`, {
+      query: { prefix: params.prefix, delimiter: '/', after: params.after, limit: params.limit },
+    }),
+  object: (bucket: string, key: string, versionId?: string) =>
+    request<ObjectDetail>(`${V1}/buckets/${seg(bucket)}/object`, { query: { key, versionId } }),
+
+  // ---- access keys
+  accessKeys: () => request<{ accessKeys: AccessKey[] }>(`${V1}/access-keys`),
+  createAccessKey: (body: { role: Role; description?: string; bucketScope?: string[] }) =>
+    request<CreatedKey>(`${V1}/access-keys`, { method: 'POST', json: body }),
+  setAccessKeyStatus: (id: string, status: 'active' | 'disabled') =>
+    request<void>(`${V1}/access-keys/${seg(id)}`, { method: 'PATCH', json: { status } }),
+  deleteAccessKey: (id: string) => request<void>(`${V1}/access-keys/${seg(id)}`, { method: 'DELETE' }),
+
+  // ---- audit
+  audit: (params: {
+    since?: string;
+    action?: string;
+    actorId?: string;
+    outcome?: AuditOutcome;
+    limit?: number;
+    before?: number;
+  }) => request<AuditPage>(`${V1}/audit`, { query: { ...params } }),
+
+  // ---- intents and jobs
+  intents: () => request<{ intents: ResolvedPolicy[] }>(`${V1}/intents`),
+  intentHistory: (name: string) => request<IntentHistory>(`${V1}/intents/${seg(name)}`),
+  putIntent: (name: string, document: string) =>
+    request<ResolvedPolicy>(`${V1}/intents/${seg(name)}`, { method: 'PUT', text: document }),
+  jobs: (params: { state?: JobState; after?: number; limit?: number }) =>
+    request<JobsPage>(`${V1}/jobs`, { query: { ...params } }),
+  retryJob: (id: number) => request<void>(`${V1}/jobs/${id}/retry`, { method: 'POST' }),
+
+  // ---- encryption
+  encryption: () => request<Encryption>(`${V1}/encryption`),
+  rotateKek: () => request<RewrapReport>(`${V1}/encryption/rotate`, { method: 'POST' }),
+  rewrap: (limit?: number) =>
+    request<RewrapReport>(`${V1}/encryption/rewrap`, { method: 'POST', query: { limit } }),
+
+  // ---- cluster
+  cluster: () => request<Cluster>(`${V1}/cluster`),
+  setNodeState: (id: string, state: NodeState) =>
+    request<{ id: string; state: NodeState }>(`${V1}/cluster/nodes/${seg(id)}/state`, {
+      method: 'POST',
+      json: { state },
+    }),
+
+  // ---- backends
+  backends: () => request<{ backends: Backend[] }>(`${V1}/backends`),
+  backend: (id: string) => request<Backend>(`${V1}/backends/${seg(id)}`),
+  createBackend: (body: NewBackend) =>
+    request<Backend>(`${V1}/backends`, { method: 'POST', json: body }),
+  setBackendEnabled: (id: string, enabled: boolean) =>
+    request<{ id: string; enabled: boolean }>(`${V1}/backends/${seg(id)}`, {
+      method: 'PATCH',
+      json: { enabled },
+    }),
+  deleteBackend: (id: string) => request<void>(`${V1}/backends/${seg(id)}`, { method: 'DELETE' }),
+  checkBackend: (id: string) =>
+    request<BackendCheck>(`${V1}/backends/${seg(id)}/check`, { method: 'POST' }),
+
+  // ---- migrations
+  migrations: () => request<{ migrations: Migration[] }>(`${V1}/migrations`),
+  startMigration: (body: { bucket: string; prefix: string; backend: string; mode: MigrationMode }) =>
+    request<Migration>(`${V1}/migrations`, { method: 'POST', json: body }),
+  controlMigration: (id: string, action: MigrationAction) =>
+    request<Migration | undefined>(`${V1}/migrations/${seg(id)}/${action}`, { method: 'POST' }),
+
+  // ---- cache
+  cache: () => request<CacheStats>(`${V1}/cache`),
+  purgeCache: () => request<{ l2Removed: number }>(`${V1}/cache/purge`, { method: 'POST' }),
+
+  // ---- search
+  searchStatus: () => request<SearchStatus>(`${V1}/search`),
+  reindex: () =>
+    request<{ started: boolean } | ReindexReport>(`${V1}/search/reindex`, { method: 'POST' }),
+  search: (params: { q: string; mode?: SearchMode; bucket?: string; prefix?: string; limit?: number }) =>
+    request<{ results: SearchHit[] }>(`${V1}/search/query`, { query: { ...params } }),
+};
+
+/** Query keys, grouped so a mutation can invalidate a whole area. */
+export const keys = {
+  info: ['info'] as const,
+  usage: ['usage'] as const,
+  governor: ['governor'] as const,
+  integrity: ['integrity'] as const,
+  buckets: ['buckets'] as const,
+  residency: (bucket: string) => ['residency', bucket] as const,
+  objects: (bucket: string, prefix: string, after: string) => ['objects', bucket, prefix, after] as const,
+  objectsOf: (bucket: string) => ['objects', bucket] as const,
+  object: (bucket: string, key: string) => ['object', bucket, key] as const,
+  accessKeys: ['access-keys'] as const,
+  audit: (filters: unknown) => ['audit', filters] as const,
+  intents: ['intents'] as const,
+  intent: (name: string) => ['intents', name] as const,
+  jobs: (filters: unknown) => ['jobs', filters] as const,
+  jobsAll: ['jobs'] as const,
+  encryption: ['encryption'] as const,
+  cluster: ['cluster'] as const,
+  backends: ['backends'] as const,
+  migrations: ['migrations'] as const,
+  cache: ['cache'] as const,
+  searchStatus: ['search-status'] as const,
+  search: (params: unknown) => ['search', params] as const,
+};

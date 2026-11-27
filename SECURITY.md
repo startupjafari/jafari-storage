@@ -56,10 +56,56 @@ impact you observed. We aim to acknowledge reports within 3 working days.
   terminate TLS at a proxy and set `server.trust_forwarded_for`. Keep the
   admin port private either way.
 * **Quotas:** per-bucket and per-tenant byte and object limits.
+* **Media processing:** untrusted uploads are decoded only by libvips and
+  FFmpeg in separate processes with prlimit limits (address space, CPU
+  time, written file size, open files, no core dumps), in an empty network
+  namespace where user namespaces are available, with a timeout, a cleared
+  environment and a private directory; inputs above the pixel or duration
+  limits are refused before decoding, libvips untrusted loaders (SVG, PDF,
+  …) are blocked and FFmpeg may only read local files. Keep libvips and
+  FFmpeg patched. The `confidential` intent never produces renditions.
+* **JTP:** every resource authenticates and authorizes like S3; traversals
+  omit objects the caller may not read. Uploaded chunks are hashed
+  server-side and refused unless they match their BLAKE3 name; chunk
+  existence is only revealed within the caller's tenant, and chunks are only
+  served through an object version the caller may read.
+* **Encryption at rest** (`[encryption] enabled = true`): envelope
+  encryption with a random 256-bit data key per blob and AES-256-GCM per
+  block; the authenticated data binds the blob id, block index, last-block
+  flag and compression flag, so blocks cannot be moved, reordered,
+  truncated or altered. Data keys are wrapped by a key-encryption key from
+  the local keyring (sealed by the master key) or HashiCorp Vault Transit,
+  and never written in clear. KEK rotation re-wraps data keys without
+  rewriting data (`POST /admin/v1/encryption/rotate`, audited as
+  `encryption.kek.rotate`).
+* **Deduplication** is scoped to one tenant and never reveals whether
+  another tenant stores the same content.
+* **Cluster:** nodes authenticate every internal request with HMAC-SHA256
+  under the shared `cluster.secret` (method, path, time and node id; a
+  5-minute window). Copies travel and rest in stored form (encrypted blobs
+  stay encrypted) and are verified end to end before a node keeps them.
+  The internal listener can use native TLS (`[cluster.tls]`).
+* **Portable Objects:** backend secrets are sealed with the master key and
+  never returned by the API; backends only ever receive stored bytes, so
+  with encryption at rest a third-party bucket holds ciphertext. Residency
+  rules keep a bucket's copies inside the allowed jurisdictions (checked
+  for every blob, including blobs shared through deduplication).
+* **Search** only returns keys from buckets the caller may list
+  (`s3:ListBucket`, bucket scope and bucket policy apply), and needs an
+  authenticated caller.
+* **Web console:** static files under `/console/` on the admin listener
+  with a strict Content-Security-Policy (`default-src 'self'`,
+  `frame-ancestors 'none'`); the admin token is kept in session storage
+  only and sent as a bearer token.
 
 **Not yet implemented — plan deployments accordingly**
 
-* No encryption at rest for object data (planned with envelope encryption and KMS).
+* Encryption at rest is off by default and covers blob content only:
+  metadata (keys, names, sizes, tags, the SQLite database) is not
+  encrypted — use full-disk encryption for it. Compression before
+  encryption can leak information through stored sizes for
+  attacker-influenced content; set `compression.enabled = false` where that
+  matters. Blobs written before encryption was enabled stay unencrypted.
 * No OIDC yet. Rate limits and the policy cache are per node (in memory).
 
 ## Operational guidance
@@ -68,6 +114,25 @@ impact you observed. We aim to acknowledge reports within 3 working days.
   as `JAFARI_SECURITY__MASTER_KEY` from a secret store, and back it up
   separately from the data. If you let the server generate
   `<data_dir>/keys/master.key`, keep it `0600` (the server warns otherwise).
+* With `provider = "local"`, KEKs are only as safe as the master key: keep
+  the master key outside `data_dir` (environment or secret store). With
+  Vault, give the server a token limited to `encrypt`, `decrypt` and (for
+  rotation) `rotate` on its Transit key, and back up the Transit key — data
+  is unreadable without it.
+* In a cluster every node needs the same master key (it seals access-key
+  and backend secrets in the shared metadata); nodes refuse to start in
+  cluster mode rather than generate one of their own.
+* Keep the cluster listener (`cluster.listen`) on a private network, or
+  enable `[cluster.tls]`: HMAC authenticates nodes but does not encrypt the
+  plaintext range reads that nodes serve each other. Use a long random
+  `cluster.secret` (`openssl rand -base64 48`) from a secret store.
+* With `search.embedder = "http"`, object text is sent to the embedding
+  server: point it at a server you run (Ollama, TEI, llama.cpp), never at a
+  third-party service for confidential data. Exclude confidential buckets
+  by not enabling search, or use `embedder = "hashing"` (in process).
+* Grant backend credentials only on the backend bucket they need.
+* Rotate KEKs periodically (`jafari-storage encryption rotate`), and check
+  `jafari-storage encryption status` until no blob uses an old key.
 * Never commit `.env`. The repository ignores it.
 * Prefer `read-only` or bucket-scoped keys for applications; reserve
   `owner` keys for administration.

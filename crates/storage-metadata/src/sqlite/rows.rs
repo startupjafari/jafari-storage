@@ -5,10 +5,14 @@ use sqlx::Row;
 use sqlx::sqlite::SqliteRow;
 use storage_core::errors::{Result, StorageError};
 use storage_core::events::OutboxEvent;
+use storage_core::ports::{
+    JobRecord, JobState, MediaRecord, NewJob, NodeRef, RelationRecord, StoredPolicy, VariantRecord,
+};
 use storage_core::types::{
-    AccessKey, BlobHealthState, BlobId, BlobRecord, BlobState, Bucket, BucketId, ChecksumAlgorithm,
-    KeyStatus, MultipartPart, MultipartUpload, ObjectAttributes, ObjectChecksum, ObjectId,
-    ObjectSummary, ObjectVersion, Role, Tag, TenantId, UserId, VersionSummary, VersioningState,
+    AccessKey, BlobFormat, BlobHealthState, BlobId, BlobRecord, BlobState, Bucket, BucketId,
+    ChecksumAlgorithm, KeyStatus, MultipartPart, MultipartUpload, ObjectAttributes, ObjectChecksum,
+    ObjectId, ObjectSummary, ObjectVersion, Role, Segment, Tag, TenantId, UserId, VersionSummary,
+    VersioningState, WrappedKey,
 };
 
 use super::db;
@@ -17,8 +21,8 @@ pub(super) const ACCESS_KEY_COLUMNS: &str = "access_key_id, tenant_id, user_id, 
      role, status, bucket_scope, description, created_at";
 pub(super) const BUCKET_COLUMNS: &str =
     "id, tenant_id, owner_id, name, region, versioning, created_at";
-pub(super) const BLOB_COLUMNS: &str =
-    "id, tenant_id, size, blake3, state, ref_count, created_at, updated_at, health, verified_at";
+pub(super) const BLOB_COLUMNS: &str = "id, tenant_id, size, blake3, state, ref_count, created_at, updated_at, health, verified_at, \
+     format, key_id, wrapped_key";
 pub(super) const VERSION_COLUMNS: &str = "seq, object_id, tenant_id, bucket_id, object_key, \
      version_id, is_latest, is_delete_marker, size, etag, content_hash, checksum_algorithm, \
      checksum_value, attributes, tags, parts_count, last_modified";
@@ -28,6 +32,115 @@ pub(super) const UPLOAD_COLUMNS: &str = "upload_id, tenant_id, bucket_id, owner_
      attributes, tags, checksum_algorithm, initiated";
 pub(super) const PART_COLUMNS: &str = "upload_id, part_number, blob_id, size, etag, blake3, \
      checksum_algorithm, checksum_value, last_modified";
+
+pub(super) const RELATION_COLUMNS: &str = "id, tenant_id, source_bucket_id, source_key, \
+     relation, target_bucket_id, target_key, metadata, created_at, created_by";
+
+pub(super) fn relation_from_row(row: &SqliteRow) -> Result<RelationRecord> {
+    let metadata: Option<String> = get(row, "metadata")?;
+    Ok(RelationRecord {
+        id: get(row, "id")?,
+        tenant_id: TenantId::from_raw(get::<String>(row, "tenant_id")?),
+        source: NodeRef {
+            bucket_id: BucketId::from_raw(get::<String>(row, "source_bucket_id")?),
+            key: get(row, "source_key")?,
+        },
+        relation: get(row, "relation")?,
+        target: NodeRef {
+            bucket_id: BucketId::from_raw(get::<String>(row, "target_bucket_id")?),
+            key: get(row, "target_key")?,
+        },
+        metadata: metadata
+            .map(|m| serde_json::from_str(&m))
+            .transpose()
+            .map_err(|_| corrupt("relation metadata"))?,
+        created_at: ts(get(row, "created_at")?),
+        created_by: get(row, "created_by")?,
+    })
+}
+
+pub(super) fn policy_from_row(row: &SqliteRow) -> Result<StoredPolicy> {
+    Ok(StoredPolicy {
+        intent: get(row, "intent")?,
+        version: get::<i64>(row, "version")? as u32,
+        document: get(row, "document")?,
+        created_at: ts(get(row, "created_at")?),
+        created_by: get(row, "created_by")?,
+    })
+}
+
+pub(super) const JOB_COLUMNS: &str = "id, tenant_id, bucket_id, object_key, version_id, \
+     version_seq, intent, policy_version, action, spec, state, attempts, not_before, last_error, \
+     created_at, updated_at";
+
+pub(super) fn job_from_row(row: &SqliteRow) -> Result<JobRecord> {
+    Ok(JobRecord {
+        id: get(row, "id")?,
+        job: NewJob {
+            tenant_id: TenantId::from_raw(get::<String>(row, "tenant_id")?),
+            bucket_id: BucketId::from_raw(get::<String>(row, "bucket_id")?),
+            key: get(row, "object_key")?,
+            version_id: get(row, "version_id")?,
+            version_seq: get(row, "version_seq")?,
+            intent: get(row, "intent")?,
+            policy_version: get::<i64>(row, "policy_version")? as u32,
+            action: get(row, "action")?,
+            spec: get(row, "spec")?,
+            not_before: ts(get(row, "not_before")?),
+        },
+        state: JobState::parse(&get::<String>(row, "state")?)
+            .ok_or_else(|| corrupt("job state"))?,
+        attempts: get::<i64>(row, "attempts")? as u32,
+        last_error: get(row, "last_error")?,
+        created_at: ts(get(row, "created_at")?),
+        updated_at: ts(get(row, "updated_at")?),
+    })
+}
+
+pub(super) fn media_from_row(row: &SqliteRow) -> Result<MediaRecord> {
+    let opt_u32 = |name: &str| -> Result<Option<u32>> {
+        Ok(get::<Option<i64>>(row, name)?.map(|v| v as u32))
+    };
+    Ok(MediaRecord {
+        version_seq: get(row, "version_seq")?,
+        kind: get(row, "kind")?,
+        width: opt_u32("width")?,
+        height: opt_u32("height")?,
+        duration_ms: get::<Option<i64>>(row, "duration_ms")?.map(|v| v as u64),
+        pages: opt_u32("pages")?,
+        format: get(row, "format")?,
+        blurhash: get(row, "blurhash")?,
+        thumbhash: get(row, "thumbhash")?,
+        probed_at: ts(get(row, "probed_at")?),
+    })
+}
+
+pub(super) fn variant_from_row(row: &SqliteRow) -> Result<VariantRecord> {
+    let opt_u32 = |name: &str| -> Result<Option<u32>> {
+        Ok(get::<Option<i64>>(row, name)?.map(|v| v as u32))
+    };
+    Ok(VariantRecord {
+        version_seq: get(row, "version_seq")?,
+        name: get(row, "name")?,
+        content_type: get(row, "content_type")?,
+        format: get(row, "format")?,
+        width: opt_u32("width")?,
+        height: opt_u32("height")?,
+        etag: get(row, "etag")?,
+        policy_version: get::<i64>(row, "policy_version")? as u32,
+        created_at: ts(get(row, "created_at")?),
+        segment: Segment {
+            blob_id: BlobId::parse(&get::<String>(row, "blob_id")?)
+                .ok_or_else(|| corrupt("variant blob id"))?,
+            size: get::<i64>(row, "size")? as u64,
+            blake3: get(row, "blake3")?,
+            health: BlobHealthState::parse(&get::<String>(row, "health")?)
+                .ok_or_else(|| corrupt("blob health"))?,
+            format: blob_format(row, "blob_format")?,
+            key: wrapped_key(row, "key_id", "wrapped_key")?,
+        },
+    })
+}
 
 pub(super) fn ts(ms: i64) -> DateTime<Utc> {
     DateTime::from_timestamp_millis(ms).unwrap_or_default()
@@ -107,7 +220,24 @@ pub(super) fn blob_from_row(row: &SqliteRow) -> Result<BlobRecord> {
         health: BlobHealthState::parse(&get::<String>(row, "health")?)
             .ok_or_else(|| corrupt("blob health"))?,
         verified_at: get::<Option<i64>>(row, "verified_at")?.map(ts),
+        format: blob_format(row, "format")?,
+        key: wrapped_key(row, "key_id", "wrapped_key")?,
     })
+}
+
+pub(super) fn blob_format(row: &SqliteRow, column: &str) -> Result<BlobFormat> {
+    BlobFormat::parse(&get::<String>(row, column)?).ok_or_else(|| corrupt("blob format"))
+}
+
+pub(super) fn wrapped_key(row: &SqliteRow, id: &str, wrapped: &str) -> Result<Option<WrappedKey>> {
+    match (
+        get::<Option<String>>(row, id)?,
+        get::<Option<Vec<u8>>>(row, wrapped)?,
+    ) {
+        (Some(key_id), Some(wrapped)) => Ok(Some(WrappedKey { key_id, wrapped })),
+        (None, None) => Ok(None),
+        _ => Err(corrupt("blob key")),
+    }
 }
 
 pub(super) fn version_from_row(row: &SqliteRow) -> Result<ObjectVersion> {

@@ -146,3 +146,115 @@ pub(crate) async fn open(request: OpenRequest) -> Result<ByteStream> {
     };
     Ok(Box::pin(stream))
 }
+
+pub(crate) struct FramedOpen {
+    pub blob_id: BlobId,
+    pub path: PathBuf,
+    pub blob_size: u64,
+    pub range: Option<ReadRange>,
+    pub verify_blake3: Option<String>,
+    pub key: Option<[u8; 32]>,
+}
+
+fn integrity(blob_id: &BlobId, detail: impl Into<String>) -> StorageError {
+    let detail = detail.into();
+    tracing::error!(%blob_id, %detail, "integrity violation");
+    StorageError::Integrity {
+        blob_id: blob_id.to_string(),
+        detail,
+    }
+}
+
+/// Stream a framed blob: a blocking thread decodes the needed blocks and
+/// hands them over a small bounded channel (back-pressure; a dropped
+/// consumer stops the thread).
+pub(crate) async fn open_framed(request: FramedOpen) -> Result<ByteStream> {
+    let FramedOpen {
+        blob_id,
+        path,
+        blob_size,
+        range,
+        verify_blake3,
+        key,
+    } = request;
+    let file = match std::fs::File::open(&path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(integrity(&blob_id, "blob file is missing"));
+        }
+        Err(err) => return Err(map_io(err)),
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Bytes, StorageError>>(4);
+    tokio::task::spawn_blocking(move || {
+        let fail = |detail: String| {
+            let _ = tx.blocking_send(Err(integrity(&blob_id, detail)));
+        };
+        let cipher = key.map(|k| crate::framed::Cipher::new(&k, blob_id.clone()));
+        let mut reader = match crate::framed::FramedReader::open(file, cipher) {
+            Ok(reader) => reader,
+            Err(err) => return fail(err.to_string()),
+        };
+        if reader.plaintext_size != blob_size {
+            return fail(format!(
+                "blob holds {} bytes, expected {blob_size}",
+                reader.plaintext_size
+            ));
+        }
+        let (offset, length) = match range {
+            Some(r) if r.offset.saturating_add(r.length) <= blob_size => (r.offset, r.length),
+            Some(_) => {
+                let _ =
+                    tx.blocking_send(Err(StorageError::internal("read range exceeds blob size")));
+                return;
+            }
+            None => (0, blob_size),
+        };
+        let mut hasher = verify_blake3
+            .filter(|_| range.is_none())
+            .map(|expected| (Blake3Hasher::new(), expected));
+        let result = reader.read_range(offset, length, |piece| {
+            if let Some((h, _)) = hasher.as_mut() {
+                h.update(&piece);
+            }
+            tx.blocking_send(Ok(Bytes::from(piece))).is_ok()
+        });
+        if let Err(err) = result {
+            return fail(err.to_string());
+        }
+        if let Some((h, expected)) = hasher
+            && h.finalize().to_hex().to_string() != expected
+        {
+            fail("content hash mismatch".into());
+        }
+    });
+    let stream = futures::stream::poll_fn(move |cx| rx.poll_recv(cx));
+    Ok(Box::pin(stream))
+}
+
+/// Decode a framed blob end to end; returns (size, BLAKE3) or the reason
+/// it cannot be read.
+pub(crate) fn digest_framed(
+    path: &std::path::Path,
+    blob_id: &BlobId,
+    key: Option<[u8; 32]>,
+) -> std::io::Result<Result<(u64, String), String>> {
+    let file = std::fs::File::open(path)?;
+    let cipher = key.map(|k| crate::framed::Cipher::new(&k, blob_id.clone()));
+    let mut reader = match crate::framed::FramedReader::open(file, cipher) {
+        Ok(reader) => reader,
+        Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+            return Ok(Err(err.to_string()));
+        }
+        Err(err) => return Err(err),
+    };
+    let size = reader.plaintext_size;
+    let mut hasher = Blake3Hasher::new();
+    match reader.read_range(0, size, |piece| {
+        hasher.update(&piece);
+        true
+    }) {
+        Ok(()) => Ok(Ok((size, hasher.finalize().to_hex().to_string()))),
+        Err(err) if err.kind() == std::io::ErrorKind::InvalidData => Ok(Err(err.to_string())),
+        Err(err) => Err(err),
+    }
+}

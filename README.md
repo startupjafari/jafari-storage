@@ -9,11 +9,13 @@ objects relate (object graph) and how they should be delivered (adaptive
 delivery, delta transfer), within the limits of the hardware it runs on
 (resource governor). The first integration target is **StudentHub**.
 
-> **Status: 0.1.0, stage 1 (standalone foundation).** The storage engine,
-> metadata store, SigV4 security and the core S3 API are implemented and
-> tested against the official AWS SDK for Rust and boto3. The intelligence
-> layer (intents, adaptive delivery, delta transfer, media engine, …) is
-> designed but **not implemented yet** — see [ROADMAP.md](ROADMAP.md).
+> **Status: 0.1.0 (pre-release), stages 1–5 complete.** The storage engine,
+> SigV4 security, the core S3 API, production hardening, the intelligence
+> layer (intents, media engine, adaptive delivery, object graph), transfer
+> efficiency (delta transfer, deduplication, compression, encryption at
+> rest, SDKs) and scale-out (PostgreSQL, cluster, Portable Objects, Smart
+> Cache, search, web console) are implemented and tested — see
+> [ROADMAP.md](ROADMAP.md).
 > Full Amazon S3 compatibility is not claimed; see the
 > [compatibility table](docs/api/s3-compatibility.md).
 
@@ -33,6 +35,37 @@ delivery, delta transfer), within the limits of the hardware it runs on
 * **Efficiency:** bodies stream with back-pressure (no whole-object
   buffering), multipart completion and CopyObject are metadata-only
   (reference-counted blobs), and indexed cursor pagination is used everywhere.
+* **Intelligence (JTP):** intent policies (`x-jafari-intent`: avatar,
+  social-feed, story, video, … or your own, versioned) admit writes and
+  drive outbox jobs; a sandboxed Media Engine (libvips, FFmpeg) renders
+  thumbnails, WebP/AVIF, video posters and H.264/VP9 renditions, plus
+  BlurHash/ThumbHash placeholders. Media manifests, adaptive delivery
+  (DPR, formats, Save-Data, byte budgets) with instant on-demand
+  renditions, and an object graph with safe deletion plans.
+* **Transfer efficiency:** delta transfer with content-defined chunks
+  (only changed chunks move, up and down), resumable uploads, prefetch
+  budgets that follow the node's load, and deduplication of identical
+  content within a tenant.
+* **Data at rest:** Zstandard compression for compressible types and
+  envelope encryption (AES-256-GCM, local keyring or HashiCorp Vault
+  Transit, KEK rotation without rewriting data) — both keep range reads
+  cheap.
+* **Scale-out:** SQLite for a single node or PostgreSQL for a cluster;
+  nodes replicate blobs across zones, rebalance, drain, and heal damaged or
+  lost copies from healthy ones. A Smart Cache (memory L1, disk L2) keeps
+  hot and remote data close.
+* **Portable Objects:** move or copy a bucket's data to S3, Cloudflare R2,
+  MinIO or another Jafari node and back, resumably and with rollback, under
+  per-bucket residency rules — backends only ever see stored (encrypted)
+  bytes.
+* **Search:** full-text search over keys, metadata, tags and text content,
+  plus semantic and hybrid search with local embeddings.
+* **Web console** for operators (buckets and objects, keys, intents and
+  jobs, audit, encryption, cluster, backends, migrations, search, cache).
+* **SDKs:** Rust, JavaScript, Python, Go, Kotlin and Swift in [sdks/](sdks/).
+* **Adaptive governor:** cgroup-aware load sampling, operating modes with
+  hysteresis and priority classes keep background work out of the way of
+  clients.
 * **Operations:** Prometheus metrics, health probes, an admin API, GC with a
   grace period, expiry of abandoned uploads, online metadata backup, graceful
   shutdown, a data-directory lock, Docker and systemd units.
@@ -84,8 +117,22 @@ AWS SDK for Rust / JavaScript: set the endpoint, the region and
 `forcePathStyle: true`.
 
 Jafari extension: send `x-jafari-intent: social-feed` (or another intent name)
-on uploads. It is validated, stored, returned on reads and emitted in
-events. Intent *policies* arrive in a later stage.
+on uploads. The intent's policy admits the write and schedules its media
+renditions; see [JTP-SPEC §4](docs/protocols/JTP-SPEC.md).
+
+### Use the Jafari SDKs
+
+The SDKs add what S3 cannot express — delta transfer, resumable uploads,
+manifests, adaptive delivery URLs, prefetch budgets:
+
+```js
+import { JafariClient } from "@jafari/storage";
+const jafari = new JafariClient({ endpoint, accessKey, secretKey });
+await jafari.uploadDelta("docs", "report.pdf", bytes);   // only changed chunks
+const url = jafari.deliveryUrl("media", "cover.jpg", { width: 640, dpr: 2 });
+```
+
+See each SDK's README in [sdks/](sdks/).
 
 ### Docker
 
@@ -112,6 +159,8 @@ jafari-storage quota set (--bucket b | --tenant t) [--max-bytes 10GiB] [--max-ob
 jafari-storage quota clear (--bucket b | --tenant t)
 jafari-storage audit [--action a] [--actor id] [--outcome o] [--hours n] [--json]
                                           security audit log, newest first
+jafari-storage encryption status|rotate|rewrap
+                                          KEK usage, rotate the KEK, re-wrap old data keys
 jafari-storage config                     print effective configuration (secrets redacted)
 ```
 
@@ -138,8 +187,35 @@ JAFARI_SERVER__TLS__CERT_FILE=/etc/letsencrypt/live/s3.example.com/fullchain.pem
 JAFARI_SERVER__TLS__KEY_FILE=/etc/letsencrypt/live/s3.example.com/privkey.pem
 ```
 
-**Back up the master key.** It seals access-key secrets; object data does
-not depend on it, but existing keys cannot be used without it.
+**Encryption at rest** (off by default; new blobs only):
+
+```bash
+JAFARI_ENCRYPTION__ENABLED=true
+JAFARI_ENCRYPTION__PROVIDER=local          # or vault (see [encryption.vault])
+```
+
+**PostgreSQL and clusters.** One node can keep its metadata in SQLite
+(default) or PostgreSQL; several nodes form a cluster by sharing a
+PostgreSQL database:
+
+```bash
+JAFARI_METADATA__BACKEND=postgres
+JAFARI_METADATA__POSTGRES_URL=postgres://jafari:…@db:5432/jafari
+JAFARI_CLUSTER__ENABLED=true
+JAFARI_CLUSTER__NODE_ID=node-a            # unique, never changed
+JAFARI_CLUSTER__ZONE=rack-1
+JAFARI_CLUSTER__ADVERTISE_URL=http://10.0.0.5:9100
+JAFARI_CLUSTER__SECRET=…                   # same on every node, 32+ chars
+JAFARI_SECURITY__MASTER_KEY=…              # same on every node (seals shared secrets)
+```
+
+**Web console.** Build it (`cd console && npm ci && npm run build`) and set
+`JAFARI_ADMIN__CONSOLE_DIR=console/dist`; it is served at
+`http://<admin listener>/console/`.
+
+**Back up the master key.** It seals access-key secrets and, with the local
+key provider, the KEKs: encrypted objects are unreadable without it. With
+Vault, back up the Transit key instead.
 
 ## Repository layout
 
@@ -152,9 +228,17 @@ crates/
   storage-auth       SigV4, aws-chunked decoding, sealed secrets, policies
   storage-s3         S3 API handlers and XML
   storage-api        gateway: data/admin routers, connection handling, metrics
+  storage-jtp        JTP resources (intents, manifests, delivery, graph, delta, uploads)
+  storage-media      sandboxed Media Engine (libvips, FFmpeg)
+  storage-kms        key providers for encryption at rest (local keyring, Vault Transit)
+  storage-cache      Smart Cache (L1 memory, L2 disk)
+  storage-backends   S3-compatible client for external backends
+  storage-cluster    placement, cluster, replication, self-healing, migrations
 services/
   storage-server     configuration, recovery, maintenance, `jafari-storage` binary
 tests/s3-compatibility  end-to-end tests with the official AWS SDK for Rust
+sdks/    rust  js  python  go  kotlin  swift, shared CDC vectors, e2e harness
+console/ web console (React, TypeScript, Vite, TanStack)
 config/  deployments/  docs/
 ```
 

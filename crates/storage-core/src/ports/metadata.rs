@@ -29,6 +29,8 @@ pub enum BucketConfigKind {
     /// protocol layer, which owns the policy language).
     Policy,
     Lifecycle,
+    /// Residency rules (where copies of the bucket's data may live).
+    Residency,
 }
 
 impl BucketConfigKind {
@@ -37,6 +39,7 @@ impl BucketConfigKind {
             Self::Cors => "cors",
             Self::Policy => "policy",
             Self::Lifecycle => "lifecycle",
+            Self::Residency => "residency",
         }
     }
 }
@@ -48,6 +51,9 @@ pub struct NewBlob {
     pub tenant_id: TenantId,
     pub size: u64,
     pub blake3: String,
+    pub format: crate::types::BlobFormat,
+    pub key: Option<crate::types::WrappedKey>,
+    pub stored_size: u64,
 }
 
 /// How a new version obtains its bytes.
@@ -159,6 +165,8 @@ pub struct AttachPart {
 
 #[derive(Debug, Clone, Default)]
 pub struct StoreStats {
+    /// Bytes on disk after compression and encryption.
+    pub stored_bytes: u64,
     pub buckets: u64,
     pub object_versions: u64,
     pub blobs: u64,
@@ -236,6 +244,159 @@ pub struct ScopeUsage {
     pub quota: Option<Quota>,
 }
 
+/// One end of a relation (by bucket id and key).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct NodeRef {
+    pub bucket_id: BucketId,
+    pub key: String,
+}
+
+/// A stored relation edge `source --relation--> target`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationRecord {
+    pub id: i64,
+    pub tenant_id: TenantId,
+    pub source: NodeRef,
+    pub relation: String,
+    pub target: NodeRef,
+    pub metadata: Option<serde_json::Value>,
+    pub created_at: DateTime<Utc>,
+    pub created_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EdgeDirection {
+    /// Edges whose source is the node.
+    Outgoing,
+    /// Edges whose target is the node.
+    Incoming,
+}
+
+/// A stored intent policy version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredPolicy {
+    pub intent: String,
+    pub version: u32,
+    pub document: String,
+    pub created_at: DateTime<Utc>,
+    pub created_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JobState {
+    Pending,
+    Running,
+    Done,
+    Failed,
+    Skipped,
+}
+
+impl JobState {
+    pub const ALL: [JobState; 5] = [
+        Self::Pending,
+        Self::Running,
+        Self::Done,
+        Self::Failed,
+        Self::Skipped,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Running => "running",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Skipped => "skipped",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.as_str() == raw)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewJob {
+    pub tenant_id: TenantId,
+    pub bucket_id: BucketId,
+    pub key: String,
+    pub version_id: String,
+    pub version_seq: i64,
+    pub intent: String,
+    pub policy_version: u32,
+    /// Stable action id (`media`, `image:<name>`, `video:<name>`, `expire`).
+    pub action: String,
+    /// JSON action specification.
+    pub spec: String,
+    pub not_before: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobRecord {
+    pub id: i64,
+    pub job: NewJob,
+    pub state: JobState,
+    pub attempts: u32,
+    pub last_error: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobOutcome {
+    Done,
+    /// Nothing to do (object gone, superseded, …).
+    Skipped(String),
+    /// Give up.
+    Failed(String),
+    /// Try again at the given time.
+    Retry {
+        error: String,
+        at: DateTime<Utc>,
+    },
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct JobFilter {
+    pub state: Option<JobState>,
+    pub version_seq: Option<i64>,
+    pub after_id: i64,
+    pub limit: u32,
+}
+
+/// What the media engine found out about a version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaRecord {
+    pub version_seq: i64,
+    pub kind: String,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub duration_ms: Option<u64>,
+    pub pages: Option<u32>,
+    pub format: Option<String>,
+    pub blurhash: Option<String>,
+    pub thumbhash: Option<String>,
+    pub probed_at: DateTime<Utc>,
+}
+
+/// A rendition of a version, stored as its own blob.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VariantRecord {
+    pub version_seq: i64,
+    pub name: String,
+    pub content_type: String,
+    pub format: String,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub etag: String,
+    pub policy_version: u32,
+    pub created_at: DateTime<Utc>,
+    /// The blob (size, BLAKE3, health) — read side; on commit only the id
+    /// is used.
+    pub segment: crate::types::Segment,
+}
+
 /// Active blobs per health state (integrity overview).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -249,7 +410,9 @@ pub struct BlobHealthSummary {
 }
 
 #[async_trait]
-pub trait MetadataStore: Send + Sync + 'static {
+pub trait MetadataStore:
+    crate::ports::PlacementStore + crate::ports::SearchStore + Send + Sync + 'static
+{
     fn backend_name(&self) -> &'static str;
 
     async fn ping(&self) -> Result<()>;
@@ -301,6 +464,49 @@ pub trait MetadataStore: Send + Sync + 'static {
 
     // ---- blobs ------------------------------------------------------------
     async fn insert_pending_blob(&self, blob: &NewBlob) -> Result<()>;
+    /// Encrypted blobs whose data key is wrapped by another KEK than
+    /// `current`, by id after `after` (key rotation).
+    async fn blobs_with_other_key(
+        &self,
+        current: &str,
+        after: Option<&BlobId>,
+        limit: u32,
+    ) -> Result<Vec<BlobRecord>>;
+    /// Replace a blob's wrapped key if it is still wrapped by `old_key_id`.
+    async fn set_blob_key(
+        &self,
+        id: &BlobId,
+        old_key_id: &str,
+        key: &crate::types::WrappedKey,
+    ) -> Result<bool>;
+    /// Blobs and stored bytes per KEK (`None`: not encrypted), with the
+    /// logical and stored totals.
+    async fn key_usage(&self) -> Result<Vec<(Option<String>, u64, u64)>>;
+    /// Active blobs (by id after `after`) with their stored reference count
+    /// and the references that actually exist (versions, parts, variants).
+    async fn blob_references_count(
+        &self,
+        after: Option<&BlobId>,
+        limit: u32,
+    ) -> Result<Vec<(BlobId, i64, i64)>>;
+    /// Set a blob's reference count if it still equals `expected`.
+    async fn fix_ref_count(&self, id: &BlobId, expected: i64, actual: i64) -> Result<bool>;
+    /// Groups of active, healthy blobs of one tenant with identical content.
+    async fn duplicate_blobs(&self, limit: u32) -> Result<Vec<Vec<BlobRecord>>>;
+    /// Move every reference from `duplicate` to `keep` (same tenant and
+    /// content) in one transaction; `duplicate` is left unreferenced for
+    /// GC. Returns the references moved.
+    async fn merge_blob(&self, keep: &BlobId, duplicate: &BlobId) -> Result<u64>;
+    /// An active, healthy blob of the tenant with this content (dedup).
+    async fn find_blob(
+        &self,
+        tenant_id: &TenantId,
+        blake3: &str,
+        size: u64,
+    ) -> Result<Option<BlobRecord>>;
+    /// Make a pending blob active without references (a delta chunk
+    /// waiting to be committed; GC reclaims it after the grace period).
+    async fn activate_blob(&self, id: &BlobId) -> Result<bool>;
     /// Remove a blob row that is still pending (failed write). Idempotent.
     async fn delete_pending_blob(&self, id: &BlobId) -> Result<()>;
     async fn list_pending_blobs(
@@ -345,6 +551,82 @@ pub trait MetadataStore: Send + Sync + 'static {
     /// Object versions and multipart parts that use the blob.
     async fn blob_references(&self, id: &BlobId, limit: u32) -> Result<Vec<BlobReference>>;
     async fn blob_health_summary(&self) -> Result<BlobHealthSummary>;
+
+    // ---- object graph -----------------------------------------------------
+    /// Insert an edge. Returns `None` when the identical edge exists.
+    async fn insert_relation(&self, relation: &RelationRecord) -> Result<Option<i64>>;
+    async fn delete_relation(
+        &self,
+        source: &NodeRef,
+        relation: &str,
+        target: &NodeRef,
+    ) -> Result<bool>;
+    /// Edges of one node, by id after `after_id`, optionally of one type.
+    async fn list_relations(
+        &self,
+        node: &NodeRef,
+        direction: EdgeDirection,
+        relation: Option<&str>,
+        after_id: i64,
+        limit: u32,
+    ) -> Result<Vec<RelationRecord>>;
+    async fn count_relations(&self, node: &NodeRef, direction: EdgeDirection) -> Result<u64>;
+    /// Remove every edge touching the node (both directions).
+    async fn delete_relations_of(&self, node: &NodeRef) -> Result<u64>;
+    /// Page through all edges by id (maintenance).
+    async fn scan_relations(&self, after_id: i64, limit: u32) -> Result<Vec<RelationRecord>>;
+
+    // ---- intents, jobs, media ---------------------------------------------
+    /// Store a new policy version (1 + the latest); returns it.
+    async fn put_intent_policy(
+        &self,
+        tenant_id: &TenantId,
+        intent: &str,
+        document: &str,
+        created_by: Option<&str>,
+    ) -> Result<u32>;
+    /// A version, or the latest when `version` is `None`.
+    async fn intent_policy(
+        &self,
+        tenant_id: &TenantId,
+        intent: &str,
+        version: Option<u32>,
+    ) -> Result<Option<StoredPolicy>>;
+    /// Every version of one intent, newest first.
+    async fn intent_policy_versions(
+        &self,
+        tenant_id: &TenantId,
+        intent: &str,
+    ) -> Result<Vec<StoredPolicy>>;
+    /// The latest version of every intent with a stored policy.
+    async fn list_intent_policies(&self, tenant_id: &TenantId) -> Result<Vec<StoredPolicy>>;
+    /// Insert jobs; existing (version, action, policy version) are kept.
+    async fn enqueue_jobs(&self, jobs: &[NewJob]) -> Result<u64>;
+    /// Lease due jobs (pending, or running with an expired lease).
+    async fn claim_jobs(
+        &self,
+        now: DateTime<Utc>,
+        lease_until: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<JobRecord>>;
+    /// Lease one specific job if it is pending (due or not) or its lease
+    /// expired (instant rendering).
+    async fn claim_job(&self, id: i64, lease_until: DateTime<Utc>) -> Result<Option<JobRecord>>;
+    async fn finish_job(&self, id: i64, outcome: &JobOutcome) -> Result<()>;
+    async fn list_jobs(&self, filter: &JobFilter) -> Result<Vec<JobRecord>>;
+    async fn job_counts(&self) -> Result<Vec<(JobState, u64)>>;
+    /// Put a failed or skipped job back in the queue.
+    async fn retry_job(&self, id: i64) -> Result<bool>;
+    /// Forget finished jobs (done, skipped, failed) updated before `before`.
+    async fn prune_jobs(&self, before: DateTime<Utc>) -> Result<u64>;
+    /// Returns false when the version no longer exists.
+    async fn put_object_media(&self, media: &MediaRecord) -> Result<bool>;
+    async fn object_media(&self, version_seq: i64) -> Result<Option<MediaRecord>>;
+    /// Activate the pending variant blob and attach it, replacing a variant
+    /// of the same name. Returns false (and changes nothing) when the
+    /// version no longer exists; the caller then releases the blob.
+    async fn commit_variant(&self, variant: &VariantRecord) -> Result<bool>;
+    async fn list_variants(&self, version_seq: i64) -> Result<Vec<VariantRecord>>;
 
     // ---- usage & quotas ---------------------------------------------------
     /// Usage and quota of one tenant or bucket (zero usage if unknown).

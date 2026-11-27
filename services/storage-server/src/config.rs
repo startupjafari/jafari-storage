@@ -12,6 +12,10 @@ use figment::Figment;
 use figment::providers::{Env, Format, Serialized, Toml};
 use serde::{Deserialize, Serialize};
 
+#[path = "config_scale.rs"]
+mod scale;
+pub use scale::{CacheConfig, ClusterConfig, PortableConfig, SearchSection};
+
 /// A configuration value that must never appear in logs or debug output.
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(transparent)]
@@ -44,8 +48,15 @@ pub struct Config {
     pub governor: GovernorConfig,
     pub limits: LimitsConfig,
     pub maintenance: MaintenanceConfig,
+    pub media: MediaConfig,
+    pub encryption: EncryptionConfig,
+    pub jobs: JobsConfig,
     pub logging: LoggingConfig,
     pub bootstrap: BootstrapConfig,
+    pub cluster: ClusterConfig,
+    pub cache: CacheConfig,
+    pub search: SearchSection,
+    pub portable: PortableConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -119,6 +130,8 @@ pub struct AdminConfig {
     pub token: Option<Secret>,
     /// Native TLS for the control plane (when it is not on loopback).
     pub tls: TlsConfig,
+    /// Built web console (`console/dist`) served under `/console/`.
+    pub console_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,11 +147,93 @@ pub struct StorageConfig {
     pub min_part_size: u64,
     pub read_buffer_bytes: usize,
     pub write_queue_depth: usize,
+    /// Object-level deduplication within a tenant.
+    pub dedup: bool,
+    pub compression: CompressionConfig,
+}
+
+/// zstd compression at rest (framed blob layout) for compressible types.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CompressionConfig {
+    pub enabled: bool,
+    /// zstd level (1-19).
+    pub level: i32,
+    /// Keep a block compressed only if it shrinks to at most this fraction.
+    pub min_ratio: f64,
+    /// Plaintext bytes per block (range reads decode whole blocks).
+    pub block_size_kib: usize,
+}
+
+impl Default for CompressionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            level: 3,
+            min_ratio: 0.9,
+            block_size_kib: 256,
+        }
+    }
+}
+
+/// Encryption at rest (envelope encryption with per-blob data keys).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EncryptionConfig {
+    /// Encrypt new blobs. Existing encrypted blobs stay readable when it is
+    /// turned off, as long as their provider is configured.
+    pub enabled: bool,
+    /// `local` (KEKs sealed by the master key) or `vault` (Vault Transit).
+    pub provider: String,
+    /// How often older data keys are re-wrapped under the current KEK.
+    pub rewrap_interval_secs: u64,
+    pub rewrap_batch: u64,
+    pub vault: VaultSection,
+}
+
+impl Default for EncryptionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: "local".into(),
+            rewrap_interval_secs: 3600,
+            rewrap_batch: 10_000,
+            vault: VaultSection::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VaultSection {
+    pub address: String,
+    /// Prefer `JAFARI_ENCRYPTION__VAULT__TOKEN`.
+    pub token: Option<Secret>,
+    pub mount: String,
+    pub key: String,
+    pub namespace: Option<String>,
+    pub ca_file: Option<PathBuf>,
+    pub timeout_secs: u64,
+}
+
+impl Default for VaultSection {
+    fn default() -> Self {
+        Self {
+            address: "http://127.0.0.1:8200".into(),
+            token: None,
+            mount: "transit".into(),
+            key: "jafari-storage".into(),
+            namespace: None,
+            ca_file: None,
+            timeout_secs: 10,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MetadataConfig {
+    /// `sqlite` (standalone) or `postgres` (shared by several nodes).
     pub backend: String,
     /// Defaults to `<data_dir>/metadata/jafari.db`.
     pub sqlite_path: Option<PathBuf>,
@@ -146,6 +241,11 @@ pub struct MetadataConfig {
     /// Group commit: most write-journal inserts sharing one transaction
     /// (and one fsync). 1 disables batching.
     pub journal_batch: usize,
+    /// `postgres://user:password@host:port/database` (backend `postgres`).
+    /// Prefer `JAFARI_METADATA__POSTGRES_URL`.
+    pub postgres_url: Option<Secret>,
+    /// Connection pool size per node (backend `postgres`).
+    pub postgres_max_connections: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,6 +263,56 @@ pub struct SecurityConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct GovernorConfig {
     pub transfer: TransferGovernorConfig,
+    pub adaptive: AdaptiveGovernorConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AdaptiveGovernorConfig {
+    /// Sample resources and adapt the mode; off = always Balanced.
+    pub enabled: bool,
+    pub sample_interval_ms: u64,
+    /// EMA weight of a new sample (0 < alpha <= 1).
+    pub ema_alpha: f64,
+    /// Request latency that counts as full pressure.
+    pub latency_target_ms: f64,
+    /// Minimum time in a mode before relaxing.
+    pub min_dwell_secs: u64,
+    /// Time Recovery holds before returning to Balanced.
+    pub recovery_hold_secs: u64,
+    /// Background slots (Performance mode) for derived work (media jobs)
+    /// and maintenance (scrubbing, lifecycle).
+    pub derived_slots: usize,
+    pub maintenance_slots: usize,
+}
+
+impl Default for AdaptiveGovernorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            sample_interval_ms: 1000,
+            ema_alpha: 0.3,
+            latency_target_ms: 500.0,
+            min_dwell_secs: 5,
+            recovery_hold_secs: 30,
+            derived_slots: 2,
+            maintenance_slots: 1,
+        }
+    }
+}
+
+impl AdaptiveGovernorConfig {
+    pub fn to_core(&self) -> storage_core::governor::AdaptiveConfig {
+        storage_core::governor::AdaptiveConfig {
+            ema_alpha: self.ema_alpha,
+            latency_target_ms: self.latency_target_ms.max(1.0),
+            min_dwell: std::time::Duration::from_secs(self.min_dwell_secs),
+            recovery_hold: std::time::Duration::from_secs(self.recovery_hold_secs),
+            derived_slots: self.derived_slots.max(1),
+            maintenance_slots: self.maintenance_slots.max(1),
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -215,6 +365,75 @@ pub struct MaintenanceConfig {
     pub scrub_quarantine: bool,
 }
 
+/// Media Engine: sandboxed libvips/FFmpeg workers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MediaConfig {
+    pub enabled: bool,
+    /// Directories holding `vips`/`vipsheader` and `ffmpeg`/`ffprobe`
+    /// (default: `PATH`).
+    pub vips_dir: Option<PathBuf>,
+    pub ffmpeg_dir: Option<PathBuf>,
+    /// Largest original the engine downloads for processing.
+    pub max_input_bytes: u64,
+    /// Largest width x height x frames decoded.
+    pub max_pixels: u64,
+    pub max_video_secs: u64,
+    /// Per tool process.
+    pub memory_limit_mb: u64,
+    pub cpu_limit_secs: u64,
+    pub timeout_secs: u64,
+    pub threads: u32,
+    /// Run tools in an empty network namespace when user namespaces work.
+    pub isolate_network: bool,
+    /// Run tools without `prlimit` (development only).
+    pub allow_unsandboxed: bool,
+}
+
+impl Default for MediaConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            vips_dir: None,
+            ffmpeg_dir: None,
+            max_input_bytes: 2 << 30,
+            max_pixels: 100_000_000,
+            max_video_secs: 1800,
+            memory_limit_mb: 2048,
+            cpu_limit_secs: 600,
+            timeout_secs: 900,
+            threads: 2,
+            isolate_network: true,
+            allow_unsandboxed: false,
+        }
+    }
+}
+
+/// Intent jobs (outbox-driven, idempotent).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct JobsConfig {
+    pub poll_interval_ms: u64,
+    /// Attempts before a job fails for good (transient errors back off).
+    pub max_attempts: u32,
+    /// Finished jobs are forgotten after this long.
+    pub retention_hours: u64,
+    /// How long delivery waits for an instant rendition before falling
+    /// back to the best available one.
+    pub instant_timeout_ms: u64,
+}
+
+impl Default for JobsConfig {
+    fn default() -> Self {
+        Self {
+            poll_interval_ms: 1000,
+            max_attempts: 5,
+            retention_hours: 168,
+            instant_timeout_ms: 5000,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LoggingConfig {
@@ -249,6 +468,7 @@ impl Default for Config {
                 listen: "127.0.0.1:9001".into(),
                 token: None,
                 tls: TlsConfig::default(),
+                console_dir: None,
             },
             storage: StorageConfig {
                 data_dir: PathBuf::from("./data"),
@@ -260,12 +480,16 @@ impl Default for Config {
                 min_part_size: 5 * 1024 * 1024,
                 read_buffer_bytes: 256 * 1024,
                 write_queue_depth: 8,
+                dedup: true,
+                compression: CompressionConfig::default(),
             },
             metadata: MetadataConfig {
                 backend: "sqlite".into(),
                 sqlite_path: None,
                 max_readers: 8,
                 journal_batch: 64,
+                postgres_url: None,
+                postgres_max_connections: 16,
             },
             security: SecurityConfig {
                 master_key: None,
@@ -279,6 +503,7 @@ impl Default for Config {
                     max_concurrent_downloads: 256,
                     admission_timeout_ms: 500,
                 },
+                adaptive: AdaptiveGovernorConfig::default(),
             },
             limits: LimitsConfig {
                 per_key_requests_per_second: 0,
@@ -302,11 +527,18 @@ impl Default for Config {
                 scrub_yield_load: 0.5,
                 scrub_quarantine: true,
             },
+            media: MediaConfig::default(),
+            encryption: EncryptionConfig::default(),
+            jobs: JobsConfig::default(),
             logging: LoggingConfig {
                 level: "info".into(),
                 format: "pretty".into(),
             },
             bootstrap: BootstrapConfig::default(),
+            cluster: ClusterConfig::default(),
+            cache: CacheConfig::default(),
+            search: SearchSection::default(),
+            portable: PortableConfig::default(),
         }
     }
 }
@@ -399,11 +631,25 @@ impl Config {
         if !matches!(self.storage.durability.as_str(), "strict" | "relaxed") {
             bail!("storage.durability must be 'strict' or 'relaxed'");
         }
-        if self.metadata.backend != "sqlite" {
-            bail!(
-                "metadata.backend '{}' is not available in this build (supported: sqlite)",
-                self.metadata.backend
-            );
+        match self.metadata.backend.as_str() {
+            "sqlite" => {}
+            "postgres" => {
+                if self
+                    .metadata
+                    .postgres_url
+                    .as_ref()
+                    .is_none_or(|url| url.expose().trim().is_empty())
+                {
+                    bail!(
+                        "metadata.postgres_url is required for metadata.backend = 'postgres' \
+                         (JAFARI_METADATA__POSTGRES_URL)"
+                    );
+                }
+                if self.metadata.postgres_max_connections == 0 {
+                    bail!("metadata.postgres_max_connections must be >= 1");
+                }
+            }
+            other => bail!("metadata.backend '{other}' is not supported (sqlite or postgres)"),
         }
         if self.storage.min_part_size > self.storage.max_part_size {
             bail!("storage.min_part_size must not exceed storage.max_part_size");
@@ -430,6 +676,27 @@ impl Config {
         }
         self.server.tls.settings().context("server.tls")?;
         self.admin.tls.settings().context("admin.tls")?;
+        if !matches!(self.encryption.provider.as_str(), "local" | "vault") {
+            bail!("encryption.provider must be 'local' or 'vault'");
+        }
+        if self.encryption.enabled
+            && self.encryption.provider == "vault"
+            && self.encryption.vault.token.is_none()
+        {
+            bail!("encryption.vault.token is required (JAFARI_ENCRYPTION__VAULT__TOKEN)");
+        }
+        let c = &self.storage.compression;
+        if !(1..=19).contains(&c.level) || !(0.1..=1.0).contains(&c.min_ratio) {
+            bail!("storage.compression: level must be 1-19 and min_ratio 0.1-1.0");
+        }
+        if !(4..=16_384).contains(&c.block_size_kib) {
+            bail!("storage.compression.block_size_kib must be 4-16384");
+        }
+        scale::validate(self)?;
+        let adaptive = &self.governor.adaptive;
+        if !(adaptive.ema_alpha > 0.0 && adaptive.ema_alpha <= 1.0) {
+            bail!("governor.adaptive.ema_alpha must be in (0, 1]");
+        }
         if !(self.maintenance.scrub_yield_load > 0.0
             && self.maintenance.scrub_yield_load.is_finite())
         {
@@ -455,6 +722,13 @@ impl Config {
     pub fn blob_root(&self) -> PathBuf {
         self.storage.data_dir.clone()
     }
+
+    pub fn cache_dir(&self) -> PathBuf {
+        self.cache
+            .l2_dir
+            .clone()
+            .unwrap_or_else(|| self.storage.data_dir.join("cache"))
+    }
 }
 
 #[cfg(test)]
@@ -473,6 +747,18 @@ mod tests {
         let rendered = format!("{config:?}");
         assert!(!rendered.contains("super-secret"));
         assert!(rendered.contains("<redacted>"));
+    }
+
+    #[test]
+    fn postgres_backend_needs_a_url_that_stays_redacted() {
+        let mut config = Config::default();
+        config.metadata.backend = "postgres".into();
+        assert!(config.validate().is_err());
+        config.metadata.postgres_url = Some(Secret::new("postgres://u:hunter2@db/jafari"));
+        config.validate().unwrap();
+        assert!(!format!("{config:?}").contains("hunter2"));
+        config.metadata.backend = "mysql".into();
+        assert!(config.validate().is_err());
     }
 
     #[test]

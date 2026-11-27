@@ -1,0 +1,26 @@
+[package]
+name = "storage-media"
+description = "Jafari Storage Media Engine: sandboxed libvips/FFmpeg workers, variants and placeholders"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+blurhash = { version = "0.2.3", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+thumbhash = "0.1"
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

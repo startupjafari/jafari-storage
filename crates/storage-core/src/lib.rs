@@ -16,13 +16,20 @@
 
 pub mod audit;
 pub mod bucket;
+pub mod delivery;
+pub mod encryption;
 pub mod errors;
 pub mod events;
 pub mod governor;
+pub mod graph;
 pub mod integrity;
+pub mod intent;
 pub mod multipart;
 pub mod object;
 pub mod ports;
+pub mod reconcile;
+pub mod search;
+pub mod transfer;
 pub mod types;
 
 mod service;

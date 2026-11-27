@@ -8,7 +8,7 @@ use std::path::Path;
 use aws_sdk_s3::primitives::ByteStream;
 use common::*;
 use storage_core::integrity::{ScrubOptions, ScrubReport};
-use storage_core::ports::{MetadataStore, NewBlob};
+use storage_core::ports::NewBlob;
 use storage_core::types::BlobId;
 use storage_server::maintenance;
 use tokio_util::sync::CancellationToken;
@@ -89,6 +89,9 @@ async fn restart_preserves_data_and_rolls_back_interrupted_writes() {
             tenant_id: runtime.tenant.clone(),
             size: 4,
             blake3: "00".into(),
+            format: Default::default(),
+            key: None,
+            stored_size: 4,
         })
         .await
         .unwrap();
@@ -500,7 +503,7 @@ async fn control_plane_and_capabilities() {
     assert_eq!(info.status(), 200);
     let info: serde_json::Value = serde_json::from_str(&info.text().await.unwrap()).unwrap();
     assert_eq!(info["product"], "Jafari Storage");
-    assert_eq!(info["backends"]["metadata"], "sqlite");
+    assert_eq!(info["backends"]["metadata"], metadata_backend());
 
     // Issue a key through the admin API and use it with the SDK.
     let created = http
@@ -557,7 +560,8 @@ async fn control_plane_and_capabilities() {
     let caps: serde_json::Value = serde_json::from_str(&caps.text().await.unwrap()).unwrap();
     assert_eq!(caps["protocol"], "jtp");
     assert_eq!(caps["features"]["s3"], true);
-    assert_eq!(caps["features"]["deltaTransfer"], false);
+    assert_eq!(caps["features"]["deltaTransfer"], true);
+    assert_eq!(caps["features"]["semanticSearch"], true);
     let unknown = http
         .get(format!("{}/jtp/v1/nope", node.endpoint))
         .send()
@@ -584,6 +588,7 @@ async fn intent_header_is_recorded() {
         .put_object()
         .bucket("media")
         .key("posts/123/photo.jpg")
+        .content_type("image/jpeg")
         .body(ByteStream::from_static(b"jpeg bytes"))
         .customize()
         .mutate_request(|req| {
@@ -620,4 +625,78 @@ async fn intent_header_is_recorded() {
             .and_then(|v| v.to_str().ok()),
         Some("social-feed")
     );
+}
+
+#[tokio::test]
+async fn adaptive_governor_sheds_uploads_and_pauses_background_work() {
+    use storage_core::governor::{Mode, Priority, Signals};
+    let node = TestNode::start().await;
+    node.bucket("gov").await;
+    let adaptive = node.runtime().governor.adaptive();
+    let snapshot = || async {
+        json_of(
+            reqwest::Client::new()
+                .get(format!("{}/admin/v1/governor", node.admin))
+                .bearer_auth(ADMIN_TOKEN)
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await
+    };
+    assert_eq!(snapshot().await["mode"], "balanced");
+
+    // Sustained overload drives the node into critical mode.
+    for _ in 0..20 {
+        adaptive.observe(Signals {
+            memory: Some(0.99),
+            ..Default::default()
+        });
+    }
+    assert_eq!(adaptive.mode(), Mode::Critical);
+    let view = snapshot().await;
+    assert_eq!(view["mode"], "critical");
+    assert_eq!(view["uploadShare"], 0.25);
+    assert!(!adaptive.allows(Priority::Derived));
+    assert!(!adaptive.allows(Priority::Maintenance));
+
+    // Uploads beyond a quarter of the capacity are shed with SlowDown,
+    // reads keep working.
+    let governor = node.runtime().governor.clone();
+    let quarter = governor.limits().max_concurrent_uploads.div_ceil(4);
+    let mut held = Vec::new();
+    for _ in 0..quarter {
+        held.push(
+            governor
+                .admit(storage_core::governor::TransferClass::Upload)
+                .await
+                .unwrap(),
+        );
+    }
+    let err = node
+        .client
+        .put_object()
+        .bucket("gov")
+        .key("k")
+        .body(ByteStream::from_static(b"x"))
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(code_of(&err), "SlowDown");
+    drop(held);
+    node.client
+        .put_object()
+        .bucket("gov")
+        .key("k")
+        .body(ByteStream::from_static(b"x"))
+        .send()
+        .await
+        .unwrap();
+    node.client
+        .get_object()
+        .bucket("gov")
+        .key("k")
+        .send()
+        .await
+        .unwrap();
 }

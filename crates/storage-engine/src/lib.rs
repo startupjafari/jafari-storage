@@ -22,10 +22,12 @@
 //! flushed (`fsync`). [`Durability::Relaxed`] skips the flushes and trades
 //! crash safety of the last writes for throughput.
 
+pub mod files;
 mod layout;
 mod reader;
 mod store;
 mod writer;
 
+pub mod framed;
 pub use layout::Layout;
 pub use store::{Durability, FsBlobStore, FsBlobStoreConfig};

@@ -44,7 +44,8 @@ pub fn data_router(s3: Arc<S3State>, node: Arc<NodeInfo>) -> Router {
             get(|| async { Json(json!({"status": "ok"})) }),
         )
         .route("/jtp/{*rest}", any(jtp_not_found))
-        .with_state(state);
+        .with_state(state)
+        .merge(storage_jtp::router(s3.clone()));
     jtp.merge(storage_s3::router(s3))
         .layer(middleware::from_fn(access_log))
         .layer(middleware::from_fn(catch_panic))
@@ -54,6 +55,7 @@ pub fn data_router(s3: Arc<S3State>, node: Arc<NodeInfo>) -> Router {
 /// they are implemented and tested — clients fall back to S3 otherwise.
 async fn capabilities(State(state): State<DataState>) -> Json<serde_json::Value> {
     let limits = state.s3.core.limits();
+    let search = state.s3.core.search_settings();
     Json(json!({
         "protocol": "jtp",
         "protocolVersion": "1.0",
@@ -65,17 +67,30 @@ async fn capabilities(State(state): State<DataState>) -> Json<serde_json::Value>
         },
         "features": {
             "s3": true,
-            "resumableUpload": false,
-            "deltaTransfer": false,
-            "adaptiveDelivery": false,
-            "intentPolicies": false,
+            "resumableUpload": true,
+            "deltaTransfer": true,
+            "adaptiveDelivery": true,
+            "intentPolicies": true,
             "intentMetadata": true,
-            "objectGraph": false,
-            "mediaManifest": false,
-            "semanticSearch": false,
+            "objectGraph": true,
+            "mediaManifest": true,
+            "semanticSearch": search.is_some(),
             "objectHealth": false,
             "http3": false
         },
+        "chunking": {
+            "algorithm": "jtp-fastcdc-v1",
+            "hash": "blake3",
+            "minSize": 262_144,
+            "avgSize": 1_048_576,
+            "maxSize": 4_194_304,
+        },
+        "prefetch": true,
+        "search": search.map(|s| json!({
+            "modes": if s.embedder.is_some() { json!(["text", "semantic", "hybrid"]) } else { json!(["text"]) },
+            "embedder": s.embedder.as_ref().map(|e| e.model()),
+        })),
+        "cache": { "etag": true, "immutableVariants": true, "immutableChunks": true },
         "limits": {
             "maxObjectSize": limits.max_object_size,
             "maxPartSize": limits.max_part_size,

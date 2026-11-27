@@ -6,6 +6,125 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Added (Stage 5)
+
+- PostgreSQL metadata store (`metadata.backend = "postgres"`,
+  `metadata.postgres_url`): the same `MetadataStore` contract, paired
+  migrations, serializable write transactions with retries, sharded hot
+  counters, byte-ordered keys. The metadata invariant tests and the whole
+  S3 suite run on both backends (`JAFARI_TEST_POSTGRES_URL`).
+- Placement registry (migration `0010`): `nodes`, `blob_locations` (every
+  copy of every blob, on nodes and backends), `leases`, `backends`,
+  `migrations`. Existing blobs are adopted by their node at start-up.
+- Tiered blob store on every node: Smart Cache L1 (memory, frequency
+  admission) and L2 (disk copies of remote blobs, single-flight fills,
+  verified before use), local disk, other nodes, backends. Config
+  `[cache]`; admin `GET /admin/v1/cache`, `POST /admin/v1/cache/purge`.
+- Cluster (`[cluster]`, PostgreSQL required): heartbeats, an
+  HMAC-authenticated internal API (optional TLS), weighted rendezvous
+  placement across zones, replication with an optional write quorum,
+  rebalancing and draining, per-copy verification with self-healing,
+  failover when a node dies, orphan sweeps, leases. Admin
+  `GET /admin/v1/cluster`, `POST /admin/v1/cluster/nodes/{id}/state`.
+- Portable Objects: external backends (another Jafari node, S3, R2,
+  MinIO; secrets sealed with the master key; stored bytes only), resumable
+  migrations `copy` / `move` / `recall` with pause, resume, cancel and
+  rollback, residency rules per bucket (`/admin/v1/buckets/{b}/residency`,
+  violations reported), backend orphan sweep. Admin `/admin/v1/backends`,
+  `/admin/v1/migrations`; audited.
+- Search (migration `0011`): one document per key with key words, metadata,
+  tags and text content; SQLite FTS5 / PostgreSQL `tsvector`; embeddings
+  from the built-in hashing embedder or a local model server
+  (OpenAI-compatible `/v1/embeddings`); hybrid ranking by reciprocal rank
+  fusion. JTP `GET /jtp/v1/search` (only buckets the caller may list),
+  admin `/admin/v1/search[/reindex|/query]`, capability
+  `semanticSearch: true`; `search()` in every SDK.
+- Web console (`console/`): React, TypeScript, Vite, TanStack Router and
+  Query, served under `/console/` by the admin listener
+  (`admin.console_dir`).
+- Admin object browsing for the console:
+  `/admin/v1/buckets/{b}/objects`, `/admin/v1/buckets/{b}/object`.
+- `StorageError::Unavailable` → S3 `503 ServiceUnavailable` (retryable)
+  when a remote copy cannot be reached.
+
+### Added (Stage 4)
+
+- Framed blob format `JSB1` (migration `0008`: `blobs.format`, `key_id`,
+  `wrapped_key`, `stored_size`): fixed plaintext blocks with an index and
+  footer, so ranges decode only the blocks they touch. Raw blobs remain
+  readable unchanged.
+- Compression: Zstandard per block for compressible content types (text,
+  JSON, XML, CSV, logs…), kept only where a block shrinks below
+  `min_ratio`. Config `[storage.compression]`; gauge `jafari_stored_bytes`.
+- Encryption at rest: per-blob data keys, AES-256-GCM per block bound to
+  the blob id, block index and flags; data keys wrapped by a KEK from the
+  new `storage-kms` crate — local keyring (KEKs sealed by the master key)
+  or HashiCorp Vault Transit. KEK rotation re-wraps data keys in metadata
+  only; background re-wrap loop. Admin `GET /admin/v1/encryption`,
+  `POST /admin/v1/encryption/rotate` (audited `encryption.kek.rotate`),
+  `POST /admin/v1/encryption/rewrap`; CLI
+  `jafari-storage encryption status|rotate|rewrap`. Config `[encryption]`.
+- Deduplication within the tenant: identical uploads (BLAKE3 + size) share
+  one blob (`[storage] dedup`, on by default); safe against concurrent GC.
+- Reconciliation (migration `0009`): hourly reference-count repair and
+  merging of duplicate blobs; `POST /admin/v1/reconcile`.
+- Delta transfer: JTP FastCDC v1, `POST /jtp/v1/chunks/query`,
+  `PUT|GET /jtp/v1/chunks/{hash}` (server-verified BLAKE3),
+  `POST /jtp/v1/delta/commit`, `GET /jtp/v1/delta/{bucket}/{key}` (chunk
+  manifest). Capability `deltaTransfer: true` and a `chunking` block.
+- Resumable uploads: `POST /jtp/v1/uploads`, `PUT …/parts/{n}` (any part
+  size), `GET`, `POST …/complete`, `DELETE`. Capability
+  `resumableUpload: true`.
+- Prefetch budgets from the governor mode (`GET /jtp/v1/prefetch`,
+  `x-jafari-prefetch` on delivery and manifest responses); manifest
+  `ETag`/`304`; `immutable` caching for delivery addressed by `versionId`.
+- SDKs in `sdks/`: Rust (`jafari-sdk`), JavaScript (`@jafari/storage`, with
+  `PrefetchScheduler`), Python, Go, Kotlin and Swift — delta upload and
+  download, resumable uploads, manifests, presigned delivery URLs, prefetch
+  budgets; shared CDC vectors (`sdks/cdc-vectors.json`) and an end-to-end
+  harness (`sdks/e2e-server.sh`).
+
+### Added (Stage 3)
+
+- Resource Governor v2: cgroup-aware CPU/memory, disk and latency signals
+  smoothed with an EMA; modes performance / balanced / protection /
+  critical / recovery with hysteresis; priority classes 0–4. Background
+  work (scrubbing, lifecycle, media jobs) takes per-class slots that shrink
+  with pressure; critical mode sheds uploads beyond 25 % of capacity.
+  `[governor.adaptive]`, `GET /admin/v1/governor`, metrics.
+- Object graph (migration `0006`): typed relations (`derived_from`,
+  `thumbnail_of`, `variant_of`, `part_of`, `attachment_of`, `references`,
+  `related_to`) over JTP `/jtp/v1/relations`, bounded traversal
+  (`/jtp/v1/graph`), dependency-cycle checks, and safe deletion planning
+  with dry run (`/jtp/v1/delete-plan`). Hourly pruning of edges whose
+  source is gone. Capability `objectGraph: true`.
+- Jafari Intent (migration `0007`): versioned policies per tenant
+  (`intent_policies`; built-in defaults for the 14 reserved intents) with
+  accept rules (content types, size cap) enforced on PutObject, multipart
+  and copy; outbox-driven idempotent jobs (`media`, `image:<n>`, `poster`,
+  `video:<n>`, `expire`) with leases, back-off and permanent failures.
+  JTP `/jtp/v1/intents[/{name}]`; admin `GET/PUT /admin/v1/intents[/{name}]`
+  (audited `intent.policy.put`), `GET /admin/v1/jobs`,
+  `POST /admin/v1/jobs/{id}/retry`. Config `[jobs]`.
+- Media Engine (`storage-media`): libvips and FFmpeg run as sandboxed
+  processes (prlimit memory/CPU/file-size limits, empty network namespace,
+  timeouts, pixel and duration limits, untrusted loaders blocked); image
+  renditions (WebP, AVIF, JPEG, PNG; cover/inside, never upscaled), video
+  posters and H.264/AAC or VP9/Opus renditions, BlurHash and ThumbHash.
+  Renditions are ref-counted blobs released with their version. Config
+  `[media]`; the container image ships the tools.
+- Media manifests (`/jtp/v1/manifests`) and adaptive delivery
+  (`/jtp/v1/delivery`): scoring by target pixels × DPR, accepted formats,
+  byte budgets (`maxBytes`, `Save-Data`, `Downlink`/`ECT`), `explain=true`,
+  ETag/Range/`If-None-Match`; Instant Media renders an owed rendition inline
+  (`jobs.instant_timeout_ms`). Capabilities `intentPolicies`,
+  `mediaManifest`, `adaptiveDelivery` are now `true`.
+- Scrubber damage reports include renditions.
+- JTP authentication: every JTP resource authenticates and authorizes like
+  S3 (SigV4 or policy-allowed anonymous access); JSON errors with
+  `requestId` and `retryable`, `x-request-id` on responses. New crate
+  `storage-jtp`.
+
 ### Added
 
 - Bucket CORS: `GetBucketCors`, `PutBucketCors`, `DeleteBucketCors` (owner role

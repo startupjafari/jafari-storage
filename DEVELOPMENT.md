@@ -26,6 +26,48 @@ The end-to-end tests start in-process servers on ephemeral ports with
 temporary data directories, so they need no external services and run in
 parallel. The first build of `aws-sdk-s3` takes a couple of minutes.
 
+The Vault tests run only against a real Vault with Transit enabled:
+
+```bash
+docker run -d --name jafari-vault -p 18200:8200 -e VAULT_DEV_ROOT_TOKEN_ID=dev-root-token hashicorp/vault
+docker exec -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN=dev-root-token jafari-vault vault secrets enable transit
+JAFARI_TEST_VAULT_ADDR=http://127.0.0.1:18200 JAFARI_TEST_VAULT_TOKEN=dev-root-token cargo test --workspace
+```
+
+### PostgreSQL and clusters
+
+The metadata invariant tests, the whole S3 suite and the multi-node cluster
+tests also run against PostgreSQL when `JAFARI_TEST_POSTGRES_URL` points at
+a server where the user may create databases (each test node gets a fresh
+database):
+
+```bash
+docker run -d --name jafari-pg -e POSTGRES_PASSWORD=jafari -p 15432:5432 postgres:17
+JAFARI_TEST_POSTGRES_URL=postgres://postgres:jafari@127.0.0.1:15432/postgres cargo test --workspace
+```
+
+`crates/storage-cluster/tests/cluster.rs` exercises replication,
+self-healing, failover and draining with three in-process nodes and needs
+no PostgreSQL.
+
+### Console
+
+```bash
+cd console && npm ci
+JAFARI_ADMIN_URL=http://127.0.0.1:9001 npm run dev   # proxies /admin to a running node
+npm test && npm run build                            # dist/ is what the server serves
+```
+
+### SDKs
+
+`sdks/e2e-server.sh start` builds the server, starts a throwaway node on
+port 9400 and prints the `JAFARI_*` variables the SDK end-to-end tests
+need; `stop` removes it. Each SDK's unit tests (CDC vectors, SigV4) run
+without it. See [sdks/README.md](sdks/README.md) for the per-language
+commands; when changing the chunker, regenerate `sdks/cdc-vectors.json`
+with `cargo test -p jafari-sdk -- --ignored write_vectors` and run every
+SDK's tests.
+
 ## Where things live
 
 | Change | Crate |
@@ -36,6 +78,11 @@ parallel. The first build of `aws-sdk-s3` takes a couple of minutes.
 | New S3 operation | `storage-s3/src/request.rs` (routing) + `handlers/*` + core service |
 | Admin/health/metrics endpoint | `storage-api` |
 | Config key | `storage-server/src/config.rs` + `config/default.toml` |
+| Blob format, compression, encryption | `storage-engine/src/framed.rs` (format), `storage-kms` (key providers) |
+| JTP resource | `storage-jtp` (handler) + `storage-api` (route) + JTP-SPEC + SDKs |
+| Metadata table or query | both `storage-metadata/migrations/{sqlite,postgres}/NNNN_*.sql` and both implementations, tested on both |
+| Placement, cluster, backends | `storage-cluster` (+ `storage-backends`, `storage-cache`) |
+| Admin endpoint used by the console | `storage-api/src/admin*.rs` + `console/src` |
 
 Migrations are append-only: never edit a migration that has been released.
 

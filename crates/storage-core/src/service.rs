@@ -7,7 +7,10 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 
 use crate::errors::{Result, StorageError};
 use crate::object::{ExpectedChecksum, PayloadIntegrity};
-use crate::ports::{BlobStore, MetadataStore, NewBlob, StagedBlob, WriteOptions};
+use crate::ports::{
+    BlobStore, CommitVersion, CommittedVersion, MetadataStore, NewBlob, SegmentSource, StagedBlob,
+    WriteOptions,
+};
 use crate::types::{BlobId, Bucket, ByteStream, ObjectChecksum, RequestContext, TenantId};
 
 /// Hard limits enforced by the core, independent of the protocol in use.
@@ -19,6 +22,9 @@ pub struct CoreLimits {
     pub max_parts: u32,
     /// Verify BLAKE3 while streaming whole blobs to clients.
     pub verify_on_read: bool,
+    /// Object-level deduplication: a write whose content already exists in
+    /// the tenant references the existing blob.
+    pub dedup: bool,
 }
 
 impl Default for CoreLimits {
@@ -29,6 +35,7 @@ impl Default for CoreLimits {
             min_part_size: 5 * 1024 * 1024,
             max_parts: 10_000,
             verify_on_read: true,
+            dedup: true,
         }
     }
 }
@@ -39,6 +46,10 @@ pub struct StorageCore {
     pub(crate) blobs: Arc<dyn BlobStore>,
     pub(crate) limits: CoreLimits,
     pub(crate) region: String,
+    /// Runs one job inline (instant renditions); set by the server.
+    pub(crate) renderer: std::sync::OnceLock<Arc<dyn crate::intent::Renderer>>,
+    /// Search settings (embedder); unset = search disabled.
+    pub(crate) search: std::sync::OnceLock<Arc<crate::search::SearchSettings>>,
 }
 
 /// Result of the ingest pipeline: a durable, placed, *pending* blob (or none
@@ -49,6 +60,71 @@ pub(crate) struct Ingested {
     pub md5: [u8; 16],
     pub blake3: String,
     pub checksum: Option<ObjectChecksum>,
+    /// The content already exists in this blob (deduplication); `blob` is
+    /// then still in staging, neither journalled nor placed.
+    pub duplicate: Option<BlobId>,
+}
+
+impl Ingested {
+    /// Segment sources for a version made of this payload.
+    pub fn sources(&self) -> Vec<SegmentSource> {
+        match (&self.duplicate, &self.blob) {
+            (Some(existing), _) => vec![SegmentSource::Existing(existing.clone())],
+            (None, Some(blob)) => vec![SegmentSource::Pending(blob.blob_id.clone())],
+            (None, None) => Vec::new(),
+        }
+    }
+}
+
+/// Write-side hints for the ingest pipeline.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct IngestHints<'a> {
+    pub content_type: Option<&'a str>,
+    /// Look for an identical blob in the tenant.
+    pub dedup: bool,
+}
+
+/// Whether content of this type is worth compressing. Media and archives
+/// are already compressed; unknown types are tried (the engine gives up on
+/// the first block when it does not pay).
+pub fn compressible_type(content_type: Option<&str>) -> bool {
+    let Some(ct) = content_type else {
+        return true;
+    };
+    let essence = ct
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let (major, minor) = essence.split_once('/').unwrap_or((essence.as_str(), ""));
+    match major {
+        "image" => matches!(
+            minor,
+            "svg+xml" | "bmp" | "x-ms-bmp" | "tiff" | "x-icon" | "vnd.microsoft.icon"
+        ),
+        "video" | "audio" | "font" => false,
+        "application" => {
+            !matches!(
+                minor,
+                "zip"
+                    | "gzip"
+                    | "x-gzip"
+                    | "x-7z-compressed"
+                    | "x-rar-compressed"
+                    | "vnd.rar"
+                    | "x-bzip2"
+                    | "x-xz"
+                    | "zstd"
+                    | "x-zstd"
+                    | "java-archive"
+                    | "epub+zip"
+                    | "vnd.android.package-archive"
+                    | "x-apple-diskimage"
+            ) && !minor.ends_with("+zip")
+        }
+        _ => true,
+    }
 }
 
 impl StorageCore {
@@ -63,7 +139,14 @@ impl StorageCore {
             blobs,
             limits,
             region: region.into(),
+            renderer: std::sync::OnceLock::new(),
+            search: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Install the job executor used for instant renditions.
+    pub fn set_renderer(&self, renderer: Arc<dyn crate::intent::Renderer>) {
+        let _ = self.renderer.set(renderer);
     }
 
     pub fn metadata(&self) -> &Arc<dyn MetadataStore> {
@@ -155,6 +238,7 @@ impl StorageCore {
         expected_size: Option<u64>,
         max_size: u64,
         integrity: &PayloadIntegrity,
+        hints: IngestHints<'_>,
     ) -> Result<Ingested> {
         if let Some(size) = expected_size
             && size > max_size
@@ -167,6 +251,7 @@ impl StorageCore {
             compute_md5: true,
             compute_sha256: integrity.sha256.is_some(),
             checksum: integrity.checksum.as_ref().map(|c| c.algorithm),
+            compressible: compressible_type(hints.content_type),
         };
         let staged = self.blobs.stage(body, options).await?;
 
@@ -191,33 +276,116 @@ impl StorageCore {
                 md5,
                 blake3: staged.blake3,
                 checksum,
+                duplicate: None,
             });
         }
 
-        let journal = NewBlob {
-            id: staged.blob_id.clone(),
-            tenant_id: tenant_id.clone(),
-            size: staged.size,
-            blake3: staged.blake3.clone(),
-        };
-        if let Err(err) = self.meta.insert_pending_blob(&journal).await {
-            self.discard_staged(&staged.blob_id).await;
-            return Err(err);
+        if hints.dedup && self.limits.dedup {
+            match self
+                .meta
+                .find_blob(tenant_id, &staged.blake3, staged.size)
+                .await
+            {
+                Ok(Some(existing)) => {
+                    metrics::counter!("jafari_dedup_hits_total").increment(1);
+                    metrics::counter!("jafari_dedup_bytes_saved_total").increment(staged.size);
+                    return Ok(Ingested {
+                        size: staged.size,
+                        md5,
+                        blake3: staged.blake3.clone(),
+                        checksum,
+                        blob: Some(staged),
+                        duplicate: Some(existing.id),
+                    });
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    self.discard_staged(&staged.blob_id).await;
+                    return Err(err);
+                }
+            }
         }
-        if let Err(err) = self.blobs.place(&staged).await {
-            self.release_pending(&staged.blob_id).await;
-            return Err(err);
-        }
+        self.journal_and_place(tenant_id, &staged).await?;
         Ok(Ingested {
             size: staged.size,
             md5,
             blake3: staged.blake3.clone(),
             checksum,
             blob: Some(staged),
+            duplicate: None,
         })
     }
 
-    async fn discard_staged(&self, blob_id: &BlobId) {
+    /// Journal a staged blob as pending and move it into place.
+    async fn journal_and_place(&self, tenant_id: &TenantId, staged: &StagedBlob) -> Result<()> {
+        let journal = NewBlob {
+            id: staged.blob_id.clone(),
+            tenant_id: tenant_id.clone(),
+            size: staged.size,
+            blake3: staged.blake3.clone(),
+            format: staged.format,
+            key: staged.key.clone(),
+            stored_size: staged.stored_size,
+        };
+        if let Err(err) = self.meta.insert_pending_blob(&journal).await {
+            self.discard_staged(&staged.blob_id).await;
+            return Err(err);
+        }
+        if let Err(err) = self.blobs.place(staged).await {
+            self.release_pending(&staged.blob_id).await;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    /// Commit a version built from an ingested payload. A deduplicated
+    /// payload references the existing blob; should GC have claimed it in
+    /// the meantime, the staged copy is placed after all and the commit
+    /// retried. On failure every new blob is released.
+    pub(crate) async fn commit_ingested(
+        &self,
+        tenant_id: &TenantId,
+        ingested: &Ingested,
+        build: impl Fn(Vec<SegmentSource>) -> CommitVersion,
+    ) -> Result<CommittedVersion> {
+        if let (Some(_), Some(staged)) = (&ingested.duplicate, &ingested.blob) {
+            match self.meta.commit_version(build(ingested.sources())).await {
+                Ok(committed) => {
+                    self.discard_staged(&staged.blob_id).await;
+                    return Ok(committed);
+                }
+                Err(StorageError::BlobUnavailable { .. }) => {
+                    self.journal_and_place(tenant_id, staged).await?;
+                    return match self
+                        .meta
+                        .commit_version(build(vec![SegmentSource::Pending(staged.blob_id.clone())]))
+                        .await
+                    {
+                        Ok(committed) => Ok(committed),
+                        Err(err) => {
+                            self.release_pending(&staged.blob_id).await;
+                            Err(err)
+                        }
+                    };
+                }
+                Err(err) => {
+                    self.discard_staged(&staged.blob_id).await;
+                    return Err(err);
+                }
+            }
+        }
+        match self.meta.commit_version(build(ingested.sources())).await {
+            Ok(committed) => Ok(committed),
+            Err(err) => {
+                if let Some(blob) = &ingested.blob {
+                    self.release_pending(&blob.blob_id).await;
+                }
+                Err(err)
+            }
+        }
+    }
+
+    pub(crate) async fn discard_staged(&self, blob_id: &BlobId) {
         if let Err(err) = self.blobs.discard_staged(blob_id).await {
             tracing::warn!(%blob_id, error = %err, "failed to discard staged blob; recovery will remove it");
         }

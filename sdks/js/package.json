@@ -1,0 +1,23 @@
+{
+  "name": "@jafari/storage",
+  "version": "0.1.0",
+  "description": "Jafari Storage SDK for JavaScript: JTP delta transfer, resumable uploads, media manifests, adaptive delivery, prefetch scheduling",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./src/index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./src/index.js"
+    }
+  },
+  "files": ["src", "index.d.ts", "README.md"],
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@noble/hashes": "1.8.0"
+  }
+}

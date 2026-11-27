@@ -32,6 +32,9 @@ use subtle::ConstantTimeEq;
 
 use crate::data::NodeInfo;
 
+#[path = "admin_scale.rs"]
+mod scale;
+
 pub struct AdminState {
     pub core: Arc<StorageCore>,
     pub credentials: Arc<CredentialStore>,
@@ -46,6 +49,15 @@ pub struct AdminState {
     /// Tenant and user that admin-issued keys belong to (standalone mode).
     pub default_tenant: TenantId,
     pub default_user: UserId,
+    /// KEK provider, when encryption at rest is configured.
+    pub keys: Option<Arc<dyn storage_core::ports::KeyProvider>>,
+    /// Encrypt new blobs.
+    pub encrypt: bool,
+    /// Placement (cluster, backends, Smart Cache) of this node.
+    pub placement: Option<Arc<storage_cluster::TieredBlobStore>>,
+    /// Built web console served under `/console/` (unauthenticated static
+    /// files; the console itself asks for the admin token).
+    pub console_dir: Option<std::path::PathBuf>,
 }
 
 impl AdminState {
@@ -63,6 +75,21 @@ pub fn admin_router(state: Shared) -> Router {
         .route("/admin/v1/audit", get(audit_events))
         .route("/admin/v1/integrity", get(integrity))
         .route("/admin/v1/usage", get(usage))
+        .route("/admin/v1/governor", get(governor))
+        .route("/admin/v1/intents", get(intents))
+        .route(
+            "/admin/v1/intents/{name}",
+            get(intent_history).put(put_intent),
+        )
+        .route("/admin/v1/jobs", get(jobs))
+        .route("/admin/v1/encryption", get(encryption))
+        .route("/admin/v1/reconcile", axum::routing::post(reconcile))
+        .route(
+            "/admin/v1/encryption/rotate",
+            axum::routing::post(rotate_kek),
+        )
+        .route("/admin/v1/encryption/rewrap", axum::routing::post(rewrap))
+        .route("/admin/v1/jobs/{id}/retry", axum::routing::post(retry_job))
         .route(
             "/admin/v1/buckets/{bucket}/quota",
             axum::routing::put(put_bucket_quota).delete(delete_bucket_quota),
@@ -80,13 +107,35 @@ pub fn admin_router(state: Shared) -> Router {
             "/admin/v1/access-keys/{id}",
             delete(delete_key).patch(update_key),
         )
+        .merge(scale::routes())
         .route_layer(middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()
+        .route(
+            "/console",
+            get(|| async { axum::response::Redirect::permanent("/console/") }),
+        )
+        .route("/console/", get(console_index))
+        .route("/console/{*rest}", get(console_file))
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
         .route("/metrics", get(metrics))
         .merge(api)
         .with_state(state)
+}
+
+async fn console_index(State(state): State<Shared>) -> Response {
+    console_file(State(state), Path(String::new())).await
+}
+
+async fn console_file(State(state): State<Shared>, Path(rest): Path<String>) -> Response {
+    match &state.console_dir {
+        Some(dir) => crate::console::serve(dir, &rest).await,
+        None => error(
+            StatusCode::NOT_FOUND,
+            "ConsoleDisabled",
+            "the web console is not enabled on this node (admin.console_dir)",
+        ),
+    }
 }
 
 fn error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
@@ -869,4 +918,265 @@ async fn delete_tenant_quota(
         None,
     )
     .await
+}
+
+/// Adaptive governor state: mode, pressure, smoothed signals, background
+/// classes, and transfer slots in use.
+async fn governor(State(state): State<Shared>) -> Response {
+    let snapshot = state.governor.adaptive().snapshot();
+    let limits = state.governor.limits();
+    Json(json!({
+        "mode": snapshot.mode,
+        "pressure": snapshot.pressure,
+        "signals": snapshot.signals,
+        "sinceSecs": snapshot.since_secs,
+        "transitions": snapshot.transitions,
+        "uploadShare": snapshot.upload_share,
+        "background": snapshot.background,
+        "transfers": {
+            "uploadsInFlight": state.governor.in_flight(TransferClass::Upload),
+            "downloadsInFlight": state.governor.in_flight(TransferClass::Download),
+            "maxConcurrentUploads": limits.max_concurrent_uploads,
+            "maxConcurrentDownloads": limits.max_concurrent_downloads,
+        },
+    }))
+    .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct TenantParam {
+    tenant: Option<String>,
+}
+
+impl TenantParam {
+    fn tenant(&self, state: &AdminState) -> TenantId {
+        self.tenant
+            .clone()
+            .map(TenantId::from_raw)
+            .unwrap_or_else(|| state.default_tenant.clone())
+    }
+}
+
+/// Intent registry of a tenant (default: the standalone tenant).
+async fn intents(State(state): State<Shared>, Query(params): Query<TenantParam>) -> Response {
+    match state.core.intent_registry(&params.tenant(&state)).await {
+        Ok(registry) => Json(json!({ "intents": registry })).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+async fn intent_history(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<TenantParam>,
+) -> Response {
+    match state
+        .core
+        .intent_history(&params.tenant(&state), &name)
+        .await
+    {
+        Ok(history) if history.is_empty() => error(
+            StatusCode::NOT_FOUND,
+            "NoSuchIntent",
+            "no policy for this intent",
+        ),
+        Ok(history) => Json(json!({ "current": history[0], "versions": history })).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// Store a new policy version (body: the policy document).
+async fn put_intent(
+    State(state): State<Shared>,
+    caller: Caller,
+    Path(name): Path<String>,
+    Query(params): Query<TenantParam>,
+    body: String,
+) -> Response {
+    let tenant = params.tenant(&state);
+    match state
+        .core
+        .put_intent_policy(&tenant, &name, &body, Some("admin-token"))
+        .await
+    {
+        Ok(resolved) => {
+            state
+                .audit
+                .record(
+                    AuditEvent::success(caller.actor(), actions::INTENT_POLICY_PUT, &name)
+                        .tenant(&tenant)
+                        .detail(json!({ "version": resolved.version })),
+                )
+                .await;
+            Json(resolved).into_response()
+        }
+        Err(storage_core::StorageError::InvalidArgument(message)) => {
+            error(StatusCode::BAD_REQUEST, "InvalidPolicy", message)
+        }
+        Err(e) => internal(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct JobsParams {
+    state: Option<String>,
+    after: Option<i64>,
+    limit: Option<u32>,
+}
+
+/// Intent jobs: counts per state and a page of jobs.
+async fn jobs(State(state): State<Shared>, Query(params): Query<JobsParams>) -> Response {
+    use storage_core::ports::{JobFilter, JobState};
+    let filter_state = match params.state.as_deref().map(JobState::parse) {
+        None => None,
+        Some(Some(s)) => Some(s),
+        Some(None) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "InvalidArgument",
+                "state must be pending, running, done, failed or skipped",
+            );
+        }
+    };
+    let meta = state.core.metadata();
+    let result = async {
+        let counts = meta.job_counts().await?;
+        let page = meta
+            .list_jobs(&JobFilter {
+                state: filter_state,
+                version_seq: None,
+                after_id: params.after.unwrap_or(0),
+                limit: params.limit.unwrap_or(100),
+            })
+            .await?;
+        Ok::<_, storage_core::StorageError>((counts, page))
+    }
+    .await;
+    match result {
+        Ok((counts, page)) => Json(json!({
+            "counts": counts.into_iter().map(|(s, n)| (s.as_str().to_owned(), n)).collect::<std::collections::BTreeMap<_, _>>(),
+            "jobs": page.iter().map(|j| json!({
+                "id": j.id,
+                "intent": j.job.intent,
+                "policyVersion": j.job.policy_version,
+                "action": j.job.action,
+                "key": j.job.key,
+                "versionId": j.job.version_id,
+                "state": j.state.as_str(),
+                "attempts": j.attempts,
+                "notBefore": j.job.not_before.to_rfc3339(),
+                "lastError": j.last_error,
+                "updatedAt": j.updated_at.to_rfc3339(),
+            })).collect::<Vec<_>>(),
+            "next": page.last().map(|j| j.id),
+        }))
+        .into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+async fn retry_job(State(state): State<Shared>, Path(id): Path<i64>) -> Response {
+    match state.core.metadata().retry_job(id).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => error(
+            StatusCode::CONFLICT,
+            "NotRetryable",
+            "only failed or skipped jobs can be retried",
+        ),
+        Err(e) => internal(e),
+    }
+}
+
+/// Encryption at rest: provider, current KEK, blobs and bytes per KEK, and
+/// compression savings.
+async fn encryption(State(state): State<Shared>) -> Response {
+    let meta = state.core.metadata();
+    let result = async {
+        let usage = meta.key_usage().await?;
+        let stats = meta.stats().await?;
+        let current = match &state.keys {
+            Some(keys) => Some(keys.current_key_id().await?),
+            None => None,
+        };
+        Ok::<_, storage_core::StorageError>((usage, stats, current))
+    }
+    .await;
+    match result {
+        Ok((usage, stats, current)) => Json(json!({
+            "enabled": state.encrypt,
+            "provider": state.keys.as_ref().map(|k| k.name()),
+            "currentKeyId": current,
+            "keys": usage.iter().map(|(key, blobs, bytes)| json!({
+                "keyId": key,
+                "blobs": blobs,
+                "storedBytes": bytes,
+                "current": key.is_some() && key == &current,
+            })).collect::<Vec<_>>(),
+            "logicalBytes": stats.blob_bytes,
+            "storedBytes": stats.stored_bytes,
+        }))
+        .into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// Create a new KEK version, then re-wrap a first batch of older data keys
+/// (the maintenance loop finishes the rest).
+async fn rotate_kek(State(state): State<Shared>, caller: Caller) -> Response {
+    let Some(keys) = state.keys.clone() else {
+        return error(
+            StatusCode::CONFLICT,
+            "EncryptionDisabled",
+            "no key provider is configured",
+        );
+    };
+    let rotated = match keys.rotate().await {
+        Ok(id) => id,
+        Err(e) => return internal(e),
+    };
+    state
+        .audit
+        .record(
+            AuditEvent::success(caller.actor(), actions::KEK_ROTATE, &rotated)
+                .detail(json!({ "provider": keys.name() })),
+        )
+        .await;
+    match state.core.rewrap_keys(keys.as_ref(), 10_000).await {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RewrapParams {
+    limit: Option<u64>,
+}
+
+async fn rewrap(State(state): State<Shared>, Query(params): Query<RewrapParams>) -> Response {
+    let Some(keys) = state.keys.clone() else {
+        return error(
+            StatusCode::CONFLICT,
+            "EncryptionDisabled",
+            "no key provider is configured",
+        );
+    };
+    match state
+        .core
+        .rewrap_keys(
+            keys.as_ref(),
+            params.limit.unwrap_or(10_000).clamp(1, 1_000_000),
+        )
+        .await
+    {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// Run a reconciliation pass now (reference counts, duplicate blobs).
+async fn reconcile(State(state): State<Shared>) -> Response {
+    match state.core.reconcile(u64::MAX).await {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => internal(e),
+    }
 }

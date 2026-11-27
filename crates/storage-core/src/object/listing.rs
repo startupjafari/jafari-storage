@@ -121,6 +121,12 @@ impl StorageCore {
         bucket: &str,
         query: ListObjectsQuery,
     ) -> Result<(Bucket, ListObjectsPage)> {
+        no_nul([
+            Some(&query.prefix),
+            query.delimiter.as_ref(),
+            query.start_after.as_ref(),
+            query.cursor.as_ref().map(|c| &c.key),
+        ])?;
         let bucket = self.bucket_for(ctx, bucket).await?;
         let max_keys = query.max_keys.min(MAX_LIST_KEYS) as usize;
         let prefix = query.prefix.as_str();
@@ -203,6 +209,12 @@ impl StorageCore {
         bucket: &str,
         query: ListVersionsQuery,
     ) -> Result<(Bucket, ListVersionsPage)> {
+        no_nul([
+            Some(&query.prefix),
+            query.delimiter.as_ref(),
+            query.key_marker.as_ref(),
+            query.version_id_marker.as_ref(),
+        ])?;
         let bucket = self.bucket_for(ctx, bucket).await?;
         let max_keys = query.max_keys.min(MAX_LIST_KEYS) as usize;
         let prefix = query.prefix.as_str();
@@ -308,6 +320,18 @@ impl StorageCore {
         }
         Ok((bucket, page))
     }
+}
+
+/// Keys never contain NUL (they are refused on write), so listing
+/// parameters with one cannot match anything; refuse them consistently on
+/// every metadata backend.
+pub(crate) fn no_nul<'a>(values: impl IntoIterator<Item = Option<&'a String>>) -> Result<()> {
+    if values.into_iter().flatten().any(|v| v.contains('\0')) {
+        return Err(crate::errors::StorageError::invalid_argument(
+            "listing parameters must not contain NUL characters",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

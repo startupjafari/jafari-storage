@@ -1,0 +1,373 @@
+//! Placement registry: cluster nodes, where every copy of a blob lives
+//! (nodes and external backends), external backends, migrations, and
+//! leases for work that only one node may do at a time.
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+
+use crate::errors::Result;
+use crate::types::{BlobId, BlobRecord, BucketId, TenantId};
+
+/// Administrative state of a node (liveness is the heartbeat).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NodeState {
+    /// Holds and receives data.
+    Active,
+    /// Serves reads but receives no new copies; its data moves elsewhere.
+    Draining,
+    /// Left the cluster.
+    Removed,
+}
+
+impl NodeState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Draining => "draining",
+            Self::Removed => "removed",
+        }
+    }
+    pub fn parse(raw: &str) -> Option<Self> {
+        Some(match raw {
+            "active" => Self::Active,
+            "draining" => Self::Draining,
+            "removed" => Self::Removed,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeInfo {
+    pub id: String,
+    /// Base URL of the node's internal (cluster) API.
+    pub url: String,
+    /// Failure domain; copies of a blob are spread across zones.
+    pub zone: String,
+    /// Residency label of the node's location (e.g. `kz`, `eu`).
+    pub jurisdiction: String,
+    /// Relative capacity share in placement.
+    pub weight: u32,
+    pub state: NodeState,
+    pub capacity_total: Option<u64>,
+    pub capacity_available: Option<u64>,
+    pub version: String,
+    pub started_at: DateTime<Utc>,
+    pub heartbeat_at: DateTime<Utc>,
+}
+
+/// Where a copy lives: `node:<id>` or `backend:<id>`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(into = "String")]
+pub enum Location {
+    Node(String),
+    Backend(String),
+}
+
+impl From<Location> for String {
+    fn from(l: Location) -> String {
+        l.to_string()
+    }
+}
+
+impl std::fmt::Display for Location {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Node(id) => write!(f, "node:{id}"),
+            Self::Backend(id) => write!(f, "backend:{id}"),
+        }
+    }
+}
+
+impl Location {
+    pub fn parse(raw: &str) -> Option<Self> {
+        if let Some(id) = raw.strip_prefix("node:") {
+            return Some(Self::Node(id.to_owned()));
+        }
+        raw.strip_prefix("backend:")
+            .map(|id| Self::Backend(id.to_owned()))
+    }
+    pub fn is_node(&self) -> bool {
+        matches!(self, Self::Node(_))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LocationState {
+    Ok,
+    /// The copy failed verification (or vanished); it is not read and is
+    /// replaced by the healer.
+    Damaged,
+}
+
+impl LocationState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Damaged => "damaged",
+        }
+    }
+    pub fn parse(raw: &str) -> Option<Self> {
+        Some(match raw {
+            "ok" => Self::Ok,
+            "damaged" => Self::Damaged,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlobLocation {
+    pub blob_id: BlobId,
+    pub location: Location,
+    pub state: LocationState,
+    pub verified_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// A blob with all its copies.
+#[derive(Debug, Clone)]
+pub struct LocatedBlob {
+    pub blob: BlobRecord,
+    pub locations: Vec<BlobLocation>,
+}
+
+/// Copies per location (for dashboards and draining).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocationUsage {
+    pub location: String,
+    pub blobs: u64,
+    pub bytes: u64,
+    pub damaged: u64,
+}
+
+/// An external backend (S3-compatible bucket).
+#[derive(Debug, Clone)]
+pub struct BackendRecord {
+    pub id: String,
+    pub name: String,
+    /// `s3`, `r2`, `minio` or `jafari`.
+    pub kind: String,
+    pub endpoint: String,
+    pub region: String,
+    pub bucket: String,
+    pub prefix: String,
+    pub path_style: bool,
+    pub access_key: String,
+    /// Secret key sealed with the master key.
+    pub sealed_secret: Vec<u8>,
+    /// Residency label of where the backend stores data.
+    pub jurisdiction: String,
+    pub enabled: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MigrationMode {
+    /// Copy to the target; the source copies stay.
+    Copy,
+    /// Copy to the target, then remove the copies on this cluster's nodes.
+    Move,
+    /// Bring copies back from backends to the nodes (and drop the
+    /// backend copies).
+    Recall,
+}
+
+impl MigrationMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Copy => "copy",
+            Self::Move => "move",
+            Self::Recall => "recall",
+        }
+    }
+    pub fn parse(raw: &str) -> Option<Self> {
+        Some(match raw {
+            "copy" => Self::Copy,
+            "move" => Self::Move,
+            "recall" => Self::Recall,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MigrationState {
+    Running,
+    Paused,
+    Completed,
+    Failed,
+    RollingBack,
+    RolledBack,
+    Cancelled,
+}
+
+impl MigrationState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Paused => "paused",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::RollingBack => "rolling-back",
+            Self::RolledBack => "rolled-back",
+            Self::Cancelled => "cancelled",
+        }
+    }
+    pub fn parse(raw: &str) -> Option<Self> {
+        Some(match raw {
+            "running" => Self::Running,
+            "paused" => Self::Paused,
+            "completed" => Self::Completed,
+            "failed" => Self::Failed,
+            "rolling-back" => Self::RollingBack,
+            "rolled-back" => Self::RolledBack,
+            "cancelled" => Self::Cancelled,
+            _ => return None,
+        })
+    }
+    /// The worker has something to do.
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Running | Self::RollingBack)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrationRecord {
+    pub id: String,
+    pub tenant_id: TenantId,
+    pub bucket_id: BucketId,
+    pub bucket: String,
+    pub prefix: String,
+    /// Backend id (copy/move: destination; recall: source).
+    pub backend_id: String,
+    pub mode: MigrationMode,
+    pub state: MigrationState,
+    /// Last object-version sequence processed (resume point).
+    pub cursor: i64,
+    pub objects: u64,
+    pub blobs: u64,
+    pub bytes: u64,
+    pub skipped: u64,
+    pub error: Option<String>,
+    pub created_by: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Progress to record after a batch (added to the counters).
+#[derive(Debug, Clone, Default)]
+pub struct MigrationProgress {
+    pub cursor: i64,
+    pub objects: u64,
+    pub blobs: u64,
+    pub bytes: u64,
+    pub skipped: u64,
+}
+
+/// The blobs of one object version, in a migration batch.
+#[derive(Debug, Clone)]
+pub struct VersionBlobs {
+    pub seq: i64,
+    pub key: String,
+    pub blobs: Vec<LocatedBlob>,
+}
+
+#[async_trait]
+pub trait PlacementStore: Send + Sync + 'static {
+    // ---- nodes ----------------------------------------------------------
+    /// Insert or refresh a node's registration and liveness (its
+    /// administrative state is kept, except that a removed node rejoining
+    /// becomes active).
+    async fn heartbeat_node(&self, node: &NodeInfo) -> Result<()>;
+    async fn list_nodes(&self) -> Result<Vec<NodeInfo>>;
+    async fn set_node_state(&self, id: &str, state: NodeState) -> Result<bool>;
+
+    // ---- blobs and their copies -----------------------------------------
+    async fn get_blob(&self, id: &BlobId) -> Result<Option<BlobRecord>>;
+    /// Record (or refresh) a copy. The blob must exist.
+    async fn put_location(
+        &self,
+        blob_id: &BlobId,
+        location: &Location,
+        state: LocationState,
+    ) -> Result<()>;
+    async fn remove_location(&self, blob_id: &BlobId, location: &Location) -> Result<bool>;
+    async fn mark_location_verified(
+        &self,
+        blob_id: &BlobId,
+        location: &Location,
+        state: LocationState,
+        at: DateTime<Utc>,
+    ) -> Result<()>;
+    async fn blob_locations(&self, blob_id: &BlobId) -> Result<Vec<BlobLocation>>;
+    /// Give every pending or active blob that has no recorded copy a copy at
+    /// `location` (blobs written before the placement registry existed).
+    async fn adopt_unlocated_blobs(&self, location: &Location) -> Result<u64>;
+    /// Active blobs (with their copies), ordered by id, after `after`.
+    async fn located_blobs(&self, after: Option<&BlobId>, limit: u32) -> Result<Vec<LocatedBlob>>;
+    /// Active blobs with a copy at `location`, least recently verified
+    /// there first (never verified first).
+    async fn verify_candidates(
+        &self,
+        location: &Location,
+        verified_before: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<LocatedBlob>>;
+    async fn location_usage(&self) -> Result<Vec<LocationUsage>>;
+    /// Buckets whose versions, parts or renditions reference the blob.
+    async fn blob_buckets(&self, blob_id: &BlobId) -> Result<Vec<BucketId>>;
+
+    // ---- leases -----------------------------------------------------------
+    /// Take or renew the named lease for `ttl`. True when `holder` holds it.
+    async fn try_lease(&self, name: &str, holder: &str, ttl: std::time::Duration) -> Result<bool>;
+
+    // ---- backends ---------------------------------------------------------
+    async fn insert_backend(&self, backend: &BackendRecord) -> Result<()>;
+    async fn list_backends(&self) -> Result<Vec<BackendRecord>>;
+    async fn get_backend(&self, id_or_name: &str) -> Result<Option<BackendRecord>>;
+    async fn set_backend_enabled(&self, id: &str, enabled: bool) -> Result<bool>;
+    /// Delete a backend that holds no copies. False if it does (or is unknown).
+    async fn delete_backend(&self, id: &str) -> Result<bool>;
+
+    // ---- migrations -------------------------------------------------------
+    async fn insert_migration(&self, migration: &MigrationRecord) -> Result<()>;
+    async fn get_migration(&self, id: &str) -> Result<Option<MigrationRecord>>;
+    async fn list_migrations(&self, limit: u32) -> Result<Vec<MigrationRecord>>;
+    /// Change the state if it is currently one of `from`.
+    async fn set_migration_state(
+        &self,
+        id: &str,
+        from: &[MigrationState],
+        to: MigrationState,
+        error: Option<&str>,
+    ) -> Result<bool>;
+    /// Record a processed batch (only while the state is `expected`).
+    async fn advance_migration(
+        &self,
+        id: &str,
+        expected: MigrationState,
+        progress: &MigrationProgress,
+    ) -> Result<bool>;
+    /// Reset the resume point (rollback walks the bucket again).
+    async fn reset_migration_cursor(&self, id: &str) -> Result<()>;
+    /// The next object versions (all versions, including noncurrent) of a
+    /// bucket after `after_seq` whose key starts with `prefix`, with every
+    /// blob they use: segments and renditions.
+    async fn migration_batch(
+        &self,
+        bucket_id: &BucketId,
+        prefix: &str,
+        after_seq: i64,
+        limit: u32,
+    ) -> Result<Vec<VersionBlobs>>;
+}

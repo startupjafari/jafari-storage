@@ -14,13 +14,19 @@ use chrono::Utc;
 use storage_auth::credentials::NewKeyRequest;
 use storage_auth::secrets::{self, MASTER_KEY_LEN};
 use storage_auth::{CredentialStore, SecretSealer};
+use storage_cache::{L1Cache, L1Config, L2Cache, L2Config};
+use storage_cluster::{
+    BackendRegistry, ClusterView, NodeIdentity, PeerClient, TieredBlobStore, TieredConfig,
+};
 use storage_core::audit::{Actor, AuditEvent, AuditLog, actions};
 use storage_core::governor::{GovernorLimits, TransferGovernor};
-use storage_core::ports::{BlobStore, MetadataStore};
+use storage_core::ports::{BlobStore, KeyProvider, MetadataStore};
+use storage_core::ports::{Location, LocationState};
+use storage_core::search::{Embedder, HashingEmbedder, SearchConfig, SearchSettings};
 use storage_core::types::{Role, TenantId, UserId};
 use storage_core::{CoreLimits, StorageCore};
 use storage_engine::{Durability, FsBlobStore, FsBlobStoreConfig};
-use storage_metadata::{SqliteConfig, SqliteMetadataStore, SqliteSync};
+use storage_metadata::{PgConfig, PgMetadataStore, SqliteConfig, SqliteMetadataStore, SqliteSync};
 
 use crate::config::Config;
 
@@ -28,14 +34,82 @@ use crate::config::Config;
 pub const DEFAULT_TENANT: &str = "ten_default";
 pub const DEFAULT_USER: &str = "usr_root";
 
+/// The concrete metadata backend, for the few operations outside the
+/// `MetadataStore` contract (backup, shutdown).
+pub enum MetadataBackend {
+    Sqlite(Arc<SqliteMetadataStore>),
+    Postgres(Arc<PgMetadataStore>),
+}
+
+impl MetadataBackend {
+    async fn open(config: &Config) -> anyhow::Result<Self> {
+        Ok(match config.metadata.backend.as_str() {
+            "postgres" => {
+                let url = config
+                    .metadata
+                    .postgres_url
+                    .as_ref()
+                    .context("metadata.postgres_url is not set")?;
+                let mut pg = PgConfig::new(url.expose());
+                pg.max_connections = config.metadata.postgres_max_connections;
+                Self::Postgres(Arc::new(PgMetadataStore::open(pg).await?))
+            }
+            _ => Self::Sqlite(Arc::new(
+                SqliteMetadataStore::open(SqliteConfig {
+                    path: config.sqlite_path(),
+                    sync: if config.storage.durability == "strict" {
+                        SqliteSync::Full
+                    } else {
+                        SqliteSync::Normal
+                    },
+                    max_readers: config.metadata.max_readers,
+                    busy_timeout: Duration::from_secs(10),
+                    journal_batch: config.metadata.journal_batch,
+                })
+                .await?,
+            )),
+        })
+    }
+
+    pub fn store(&self) -> Arc<dyn MetadataStore> {
+        match self {
+            Self::Sqlite(store) => store.clone(),
+            Self::Postgres(store) => store.clone(),
+        }
+    }
+
+    /// Consistent online copy of the metadata (SQLite only; PostgreSQL is
+    /// backed up with its own tooling).
+    pub async fn backup_to(&self, target: &Path) -> storage_core::errors::Result<()> {
+        match self {
+            Self::Sqlite(store) => store.backup_to(target).await,
+            Self::Postgres(store) => store.backup_to(target).await,
+        }
+    }
+
+    pub async fn close(&self) {
+        match self {
+            Self::Sqlite(store) => store.close().await,
+            Self::Postgres(store) => store.close().await,
+        }
+    }
+}
+
 pub struct Runtime {
     pub config: Config,
     pub core: Arc<StorageCore>,
-    pub metadata: Arc<SqliteMetadataStore>,
+    pub metadata: Arc<dyn MetadataStore>,
+    pub metadata_backend: MetadataBackend,
+    /// The local file-system store.
     pub blobs: Arc<FsBlobStore>,
+    /// Every place blobs live (local, other nodes, backends, Smart Cache);
+    /// the core reads and writes through it.
+    pub placement: Arc<TieredBlobStore>,
     pub credentials: Arc<CredentialStore>,
     pub governor: Arc<TransferGovernor>,
     pub audit: Arc<AuditLog>,
+    /// KEK provider (when encryption is configured or was used before).
+    pub keys: Option<Arc<dyn KeyProvider>>,
     pub tenant: TenantId,
     pub user: UserId,
     /// Exclusive lock on the data directory while serving.
@@ -66,6 +140,48 @@ fn lock_data_dir(data_dir: &Path) -> anyhow::Result<File> {
     Ok(file)
 }
 
+/// The KEK provider: when encryption is on, or when a local keyring exists
+/// (encrypted blobs must stay readable after turning encryption off).
+async fn key_provider(
+    config: &Config,
+    master_key: &[u8; MASTER_KEY_LEN],
+) -> anyhow::Result<Option<Arc<dyn KeyProvider>>> {
+    let encryption = &config.encryption;
+    match encryption.provider.as_str() {
+        "vault" if encryption.enabled || encryption.vault.token.is_some() => {
+            let vault = &encryption.vault;
+            let token = vault
+                .token
+                .as_ref()
+                .context("encryption.vault.token is not set")?;
+            let transit = storage_kms::VaultTransit::new(storage_kms::VaultConfig {
+                address: vault.address.clone(),
+                token: token.expose().to_owned(),
+                mount: vault.mount.clone(),
+                key: vault.key.clone(),
+                namespace: vault.namespace.clone(),
+                ca_file: vault.ca_file.clone(),
+                timeout: Duration::from_secs(vault.timeout_secs.max(1)),
+            })?;
+            transit
+                .ensure_key()
+                .await
+                .context("cannot reach the Vault Transit key")?;
+            Ok(Some(Arc::new(transit)))
+        }
+        "local" => {
+            let dir = config.storage.data_dir.join("keys").join("kek");
+            if !encryption.enabled && !dir.exists() {
+                return Ok(None);
+            }
+            let ring = storage_kms::LocalKeyring::open(&dir, master_key)
+                .context("cannot open the local KEK keyring")?;
+            Ok(Some(Arc::new(ring)))
+        }
+        _ => Ok(None),
+    }
+}
+
 fn decode_master_key(encoded: &str, source: &str) -> anyhow::Result<[u8; MASTER_KEY_LEN]> {
     let raw = BASE64
         .decode(encoded.trim())
@@ -94,6 +210,13 @@ fn load_master_key(config: &Config) -> anyhow::Result<[u8; MASTER_KEY_LEN]> {
         let encoded = fs::read_to_string(&path)
             .with_context(|| format!("cannot read master key {}", path.display()))?;
         return decode_master_key(&encoded, &path.display().to_string());
+    }
+    if config.cluster.enabled {
+        bail!(
+            "a cluster needs the same master key on every node: set security.master_key \
+             (JAFARI_SECURITY__MASTER_KEY) or provide security.master_key_file; it seals the \
+             secrets that all nodes read from the shared metadata"
+        );
     }
     let key = secrets::generate_master_key()?;
     if let Some(dir) = path.parent() {
@@ -138,21 +261,11 @@ impl Runtime {
         let master_key = load_master_key(&config)?;
         let strict = config.storage.durability == "strict";
 
-        let metadata = Arc::new(
-            SqliteMetadataStore::open(SqliteConfig {
-                path: config.sqlite_path(),
-                sync: if strict {
-                    SqliteSync::Full
-                } else {
-                    SqliteSync::Normal
-                },
-                max_readers: config.metadata.max_readers,
-                busy_timeout: Duration::from_secs(10),
-                journal_batch: config.metadata.journal_batch,
-            })
+        let metadata_backend = MetadataBackend::open(&config)
             .await
-            .context("cannot open metadata store")?,
-        );
+            .context("cannot open metadata store")?;
+        let metadata = metadata_backend.store();
+        let keys = key_provider(&config, &master_key).await?;
         let blobs = Arc::new(
             FsBlobStore::open(FsBlobStoreConfig {
                 root: config.blob_root(),
@@ -164,10 +277,74 @@ impl Runtime {
                 read_buffer_size: config.storage.read_buffer_bytes,
                 write_queue_depth: config.storage.write_queue_depth,
                 min_free_bytes: config.storage.min_free_bytes,
+                compression: config.storage.compression.enabled.then_some(
+                    storage_engine::framed::Compression {
+                        level: config.storage.compression.level,
+                        min_ratio: config.storage.compression.min_ratio,
+                    },
+                ),
+                block_size: config.storage.compression.block_size_kib * 1024,
+                keys: keys.clone(),
+                encrypt: config.encryption.enabled,
             })
             .await
             .context("cannot open blob store")?,
         );
+
+        let sealer = Arc::new(SecretSealer::new(&master_key));
+        let cluster = &config.cluster;
+        let view = ClusterView::new(Duration::from_secs(cluster.node_timeout_secs));
+        let peers = if cluster.enabled {
+            let secret = cluster
+                .secret
+                .as_ref()
+                .map(|s| s.expose())
+                .unwrap_or_default();
+            Some(PeerClient::new(
+                &cluster.node_id,
+                secret.as_bytes(),
+                crate::embedder::client_tls(cluster.ca_file.as_deref())?,
+                Duration::from_secs(120),
+            )?)
+        } else {
+            None
+        };
+        let l2 = L2Cache::open(L2Config {
+            dir: config.cache_dir(),
+            capacity_bytes: config.cache.l2_bytes,
+        })
+        .await
+        .context("cannot open the L2 cache")?;
+        let placement = Arc::new(TieredBlobStore::new(
+            blobs.clone(),
+            metadata.clone(),
+            TieredConfig {
+                node: NodeIdentity {
+                    id: cluster.node_id.clone(),
+                    url: cluster.advertise_url.clone(),
+                    zone: cluster.zone.clone(),
+                    jurisdiction: cluster.jurisdiction.clone(),
+                    weight: cluster.weight,
+                },
+                cluster: cluster.enabled,
+                replicas: if cluster.enabled { cluster.replicas } else { 1 },
+                write_quorum: if cluster.enabled {
+                    cluster.write_quorum
+                } else {
+                    1
+                },
+                l2_max_item_bytes: config.cache.l2_max_item_bytes,
+            },
+            view,
+            peers,
+            Arc::new(BackendRegistry::new(metadata.clone(), sealer.clone())),
+            Arc::new(L1Cache::new(L1Config {
+                capacity_bytes: config.cache.l1_bytes,
+                max_item_bytes: config.cache.l1_max_item_bytes,
+                doorkeeper: 65_536,
+            })),
+            l2,
+        ));
 
         let tenant = TenantId::from_raw(DEFAULT_TENANT);
         let user = UserId::from_raw(DEFAULT_USER);
@@ -175,37 +352,53 @@ impl Runtime {
         metadata.ensure_user(&user, &tenant, "root").await?;
 
         let core = Arc::new(StorageCore::new(
-            metadata.clone() as Arc<dyn MetadataStore>,
-            blobs.clone() as Arc<dyn BlobStore>,
+            metadata.clone(),
+            placement.clone() as Arc<dyn BlobStore>,
             CoreLimits {
                 max_object_size: config.storage.max_object_size,
                 max_part_size: config.storage.max_part_size,
                 min_part_size: config.storage.min_part_size,
                 max_parts: 10_000,
                 verify_on_read: config.storage.verify_on_read,
+                dedup: config.storage.dedup,
             },
             config.server.region.clone(),
         ));
         let credentials = Arc::new(CredentialStore::new(
-            metadata.clone() as Arc<dyn MetadataStore>,
+            metadata.clone(),
             SecretSealer::new(&master_key),
             Duration::from_secs(config.security.credential_cache_ttl_secs),
         ));
         let transfer = &config.governor.transfer;
-        let governor = Arc::new(TransferGovernor::new(GovernorLimits {
-            max_concurrent_uploads: transfer.max_concurrent_uploads,
-            max_concurrent_downloads: transfer.max_concurrent_downloads,
-            admission_timeout: Duration::from_millis(transfer.admission_timeout_ms),
-        }));
-        let audit = Arc::new(AuditLog::new(metadata.clone() as Arc<dyn MetadataStore>));
+        let governor = Arc::new(TransferGovernor::with_adaptive(
+            GovernorLimits {
+                max_concurrent_uploads: transfer.max_concurrent_uploads,
+                max_concurrent_downloads: transfer.max_concurrent_downloads,
+                admission_timeout: Duration::from_millis(transfer.admission_timeout_ms),
+            },
+            config.governor.adaptive.to_core(),
+        ));
+        if config.search.enabled {
+            core.set_search(SearchSettings {
+                config: SearchConfig {
+                    max_content_bytes: config.search.max_content_bytes,
+                    ..SearchConfig::default()
+                },
+                embedder: embedder(&config)?,
+            });
+        }
+        let audit = Arc::new(AuditLog::new(metadata.clone()));
         Ok(Self {
             config,
             core,
             metadata,
+            metadata_backend,
             blobs,
+            placement,
             credentials,
             governor,
             audit,
+            keys,
             tenant,
             user,
             _lock: lock,
@@ -228,10 +421,19 @@ impl Runtime {
             if pending.is_empty() {
                 break;
             }
+            let mut rolled_back = 0;
             for blob in pending {
+                if self.config.cluster.enabled && !self.pending_is_mine(&blob.id).await? {
+                    // Another node's write in flight (shared metadata).
+                    continue;
+                }
+                rolled_back += 1;
                 self.blobs.delete(&blob.id).await?;
                 self.metadata.delete_pending_blob(&blob.id).await?;
                 report.pending_blobs_rolled_back += 1;
+            }
+            if rolled_back == 0 {
+                break;
             }
         }
         loop {
@@ -240,13 +442,40 @@ impl Runtime {
                 break;
             }
             for blob in &deleting {
-                self.blobs.delete(&blob.id).await?;
+                self.placement.delete(&blob.id).await?;
             }
             let ids: Vec<_> = deleting.into_iter().map(|b| b.id).collect();
             self.metadata.purge_blobs(&ids).await?;
             report.interrupted_deletions_completed += ids.len() as u64;
         }
+        // Blobs written before the placement registry existed live here.
+        let others = self
+            .metadata
+            .list_nodes()
+            .await?
+            .iter()
+            .any(|n| n.id != self.config.cluster.node_id);
+        if !others {
+            let adopted = self
+                .metadata
+                .adopt_unlocated_blobs(self.placement.me())
+                .await?;
+            if adopted > 0 {
+                tracing::info!(adopted, "recorded the local copies of existing blobs");
+            }
+        }
         Ok(report)
+    }
+
+    /// A pending blob this node placed (it has a local copy record).
+    async fn pending_is_mine(&self, blob: &storage_core::types::BlobId) -> anyhow::Result<bool> {
+        let me = Location::Node(self.config.cluster.node_id.clone());
+        Ok(self
+            .metadata
+            .blob_locations(blob)
+            .await?
+            .iter()
+            .any(|l| l.location == me && l.state == LocationState::Ok))
     }
 
     /// Provision bootstrap owner credentials from configuration, if set.
@@ -292,6 +521,21 @@ impl Runtime {
         if let Err(err) = self.audit.flush().await {
             tracing::warn!(error = %err, "could not write pending audit failures");
         }
-        self.metadata.close().await;
+        self.metadata_backend.close().await;
     }
+}
+
+/// The configured embedder for semantic search.
+fn embedder(config: &Config) -> anyhow::Result<Option<Arc<dyn Embedder>>> {
+    let s = &config.search;
+    Ok(match s.embedder.as_str() {
+        "hashing" => Some(Arc::new(HashingEmbedder { dims: s.dims })),
+        "http" => Some(Arc::new(crate::embedder::HttpEmbedder::new(
+            &s.http_url,
+            &s.http_model,
+            s.http_api_key.as_ref().map(|k| k.expose().to_owned()),
+            Duration::from_secs(s.http_timeout_secs),
+        )?)),
+        _ => None,
+    })
 }

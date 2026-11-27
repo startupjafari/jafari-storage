@@ -1,0 +1,26 @@
+[package]
+name = "storage-cache"
+description = "Jafari Storage Smart Cache: L1 (memory, hot small blobs) and L2 (disk, copies of remote blobs)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+storage-core.workspace = true
+storage-engine.workspace = true
+bytes.workspace = true
+futures.workspace = true
+metrics.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

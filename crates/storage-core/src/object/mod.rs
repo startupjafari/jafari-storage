@@ -2,6 +2,7 @@
 
 mod conditions;
 mod listing;
+pub(crate) use listing::no_nul;
 
 use std::sync::{Arc, OnceLock};
 
@@ -162,6 +163,9 @@ impl StorageCore {
         validate_attributes(&input.attributes)?;
         validate_tags(&input.tags)?;
         let bucket = self.bucket_for(ctx, &input.bucket).await?;
+        let intent_max = self
+            .admit_intent(&ctx.tenant_id, &input.attributes, input.content_length)
+            .await?;
         self.precheck_quota(
             &bucket,
             input.content_length,
@@ -174,42 +178,35 @@ impl StorageCore {
                 &ctx.tenant_id,
                 input.body,
                 input.content_length,
-                self.limits.max_object_size,
+                intent_max.map_or(self.limits.max_object_size, |m| {
+                    m.min(self.limits.max_object_size)
+                }),
                 &input.integrity,
+                crate::service::IngestHints {
+                    content_type: input.attributes.content_type.as_deref(),
+                    dedup: true,
+                },
             )
             .await?;
         let etag = hex::encode(ingested.md5);
-        let blob_id = ingested.blob.as_ref().map(|b| b.blob_id.clone());
-
-        let commit = CommitVersion {
-            tenant_id: ctx.tenant_id.clone(),
-            bucket_id: bucket.id.clone(),
-            bucket_name: bucket.name.clone(),
-            key: input.key,
-            size: ingested.size,
-            etag: etag.clone(),
-            content_hash: Some(ingested.blake3),
-            checksum: ingested.checksum.clone(),
-            attributes: input.attributes,
-            tags: input.tags,
-            segments: blob_id
-                .iter()
-                .cloned()
-                .map(SegmentSource::Pending)
-                .collect(),
-            parts_count: None,
-            precondition: input.precondition,
-            completes_upload: None,
-        };
-        let committed = match self.meta.commit_version(commit).await {
-            Ok(committed) => committed,
-            Err(err) => {
-                if let Some(blob_id) = &blob_id {
-                    self.release_pending(blob_id).await;
-                }
-                return Err(err);
-            }
-        };
+        let committed = self
+            .commit_ingested(&ctx.tenant_id, &ingested, |segments| CommitVersion {
+                tenant_id: ctx.tenant_id.clone(),
+                bucket_id: bucket.id.clone(),
+                bucket_name: bucket.name.clone(),
+                key: input.key.clone(),
+                size: ingested.size,
+                etag: etag.clone(),
+                content_hash: Some(ingested.blake3.clone()),
+                checksum: ingested.checksum.clone(),
+                attributes: input.attributes.clone(),
+                tags: input.tags.clone(),
+                segments,
+                parts_count: None,
+                precondition: input.precondition.clone(),
+                completes_upload: None,
+            })
+            .await?;
         Ok(PutObjectOutput {
             object_id: committed.object_id,
             etag,
@@ -473,6 +470,8 @@ impl StorageCore {
                 tags
             }
         };
+        self.admit_intent(&ctx.tenant_id, &attributes, Some(source.size))
+            .await?;
         // A zero-copy copy would spread known damage to a new key.
         if let Some(segment) = source.segments.iter().find(|s| s.health.is_damaged()) {
             return Err(damaged(&source, segment));
