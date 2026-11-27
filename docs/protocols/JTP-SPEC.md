@@ -1,9 +1,10 @@
 # Jafari Transfer Protocol (JTP) — specification
 
 **Status:** draft, protocol version `1.0`. Implemented: capabilities,
-health, intents, media manifests, adaptive delivery and the object graph
-(§3–§8). The resources in §9 are normative intent for upcoming releases and
-may change before this document is marked *stable*.
+health, intents, media manifests, adaptive delivery, the object graph,
+delta transfer, resumable uploads and prefetch budgets (§3–§11). The
+resources in §12 are normative intent for upcoming releases and may change
+before this document is marked *stable*.
 
 ## 1. Purpose and scope
 
@@ -59,8 +60,8 @@ are added together with the first mutating JTP resource.
   "server": { "product": "Jafari Storage", "version": "0.1.0", "mode": "standalone", "region": "us-east-1" },
   "features": {
     "s3": true,
-    "resumableUpload": false,
-    "deltaTransfer": false,
+    "resumableUpload": true,
+    "deltaTransfer": true,
     "adaptiveDelivery": true,
     "intentPolicies": true,
     "intentMetadata": true,
@@ -70,6 +71,9 @@ are added together with the first mutating JTP resource.
     "objectHealth": false,
     "http3": false
   },
+  "chunking": { "algorithm": "jtp-fastcdc-v1", "hash": "blake3", "minSize": 262144, "avgSize": 1048576, "maxSize": 4194304 },
+  "prefetch": true,
+  "cache": { "etag": true, "immutableVariants": true, "immutableChunks": true },
   "limits": { "maxObjectSize": 5497558138880, "maxPartSize": 5368709120, "minPartSize": 5242880, "maxParts": 10000 }
 }
 ```
@@ -238,20 +242,113 @@ objects the caller may not read (`redacted: true`). Edges whose source
 object no longer exists are pruned hourly; edges to a deleted target stay
 (the node shows `exists: false`), so orphans can be found.
 
-## 9. Planned resources
+## 9. Delta transfer — implemented (`deltaTransfer: true`)
+
+Clients split content into **content-defined chunks** (§9.1) and address
+each chunk by its BLAKE3 hash. An edit only changes the chunks around it, so
+re-uploading or re-downloading a changed file moves only the changed
+chunks. The tenant's stored blobs are the chunk registry: chunks shared by
+many objects or versions are stored once and reference-counted.
+
+| Endpoint | Action | Purpose |
+|---|---|---|
+| `POST /jtp/v1/chunks/query` `{"bucket","key","chunks":[{"hash","size"}]}` | `s3:PutObject` | → `{"missing":[i…],"missingBytes","total"}` — indices the tenant lacks |
+| `PUT /jtp/v1/chunks/{hash}?bucket=&key=` (raw bytes) | `s3:PutObject` | store one chunk → `{"hash","outcome":"stored"\|"existing"}` |
+| `POST /jtp/v1/delta/commit` `{"bucket","key","chunks":[…],"contentType"?,"cacheControl"?,"contentDisposition"?,"metadata"?,"intent"?,"tags"?}` | `s3:PutObject` | create a version from chunks, in order → `{"key","versionId"?,"etag","size","chunks"}` |
+| `GET /jtp/v1/delta/{bucket}/{key}?versionId=` | `s3:GetObject` (`…Version`) | chunk manifest `{"bucket","key","versionId","etag","size","chunks":[{"hash","size","offset"}]}` |
+| `GET /jtp/v1/chunks/{hash}?bucket=&key=&versionId=` | `s3:GetObject` (`…Version`) | one chunk **of that object version**, `Cache-Control: private, immutable` |
+
+Rules:
+
+1. Hashes are 64 lowercase hex characters; chunks are 1 byte to 16 MiB; at
+   most 10 000 chunks per query or commit.
+2. The server hashes every uploaded byte and refuses a chunk whose content
+   does not match `{hash}` (`400 BadDigest`). Declared sizes are checked.
+3. A freshly uploaded chunk survives garbage collection for the GC grace
+   period without references — long enough to commit. A commit referring to
+   a chunk the tenant lacks (or that expired) answers `400 InvalidPart`;
+   clients query, upload and commit again.
+4. The version's ETag is `md5(raw BLAKE3 of each chunk, concatenated)-N`;
+   the object stays readable through S3 `GetObject` byte for byte.
+5. Chunk existence is only revealed inside the caller's tenant, and chunks
+   are only served through an object version the caller may read.
+
+### 9.1 JTP FastCDC v1
+
+Every SDK must produce identical boundaries (so chunks deduplicate across
+clients); `sdks/cdc-vectors.json` holds conformance vectors.
+
+* **SplitMix64**: `s += 0x9E3779B97F4A7C15; z = s; z = (z ^ z>>30) ·
+  0xBF58476D1CE4E5B9; z = (z ^ z>>27) · 0x94D049BB133111EB; return z ^ z>>31`
+  (64-bit wrapping).
+* **Gear table**: 256 successive SplitMix64 outputs from seed
+  `0x4A61666172694344` ("JafariCD").
+* For each chunk starting at offset `o` with `n` bytes remaining: if
+  `n ≤ min` the chunk is the rest. Otherwise `bits = log2(avg)`,
+  `mask_s` = the top `bits + 1` bits set, `mask_l` = the top `bits − 1`
+  bits set; `h = 0`; for `i` from `min` while `i < min(n, max)`:
+  `h = (h << 1) + GEAR[data[o+i]]` (wrapping); cut after byte `i` when
+  `h & mask == 0`, with `mask_s` while `i < avg` and `mask_l` after. With no
+  cut the chunk is `min(n, max)` bytes.
+* Profile: `min 256 KiB, avg 1 MiB, max 4 MiB` (advertised under
+  `chunking`); `avg` is a power of two and `min < avg < max`.
+* Vector data: the little-endian bytes of successive SplitMix64 outputs
+  from the case seed, truncated to the case length.
+
+## 10. Resumable uploads — implemented (`resumableUpload: true`)
+
+A session over a multipart upload that any client can resume by id; parts
+may be any size (no 5 MiB minimum), the recommended size is returned.
+
+| Endpoint | Action | Purpose |
+|---|---|---|
+| `POST /jtp/v1/uploads` `{"bucket","key", …write attributes as §9}` | `s3:PutObject` | → `{"uploadId","bucket","key","partSize":8388608,"maxParts","initiated"}` |
+| `PUT /jtp/v1/uploads/{id}/parts/{n}` (raw bytes) | `s3:PutObject` | → `{"partNumber","etag"}`; re-sending a part replaces it |
+| `GET /jtp/v1/uploads/{id}` | `s3:PutObject` | → `{"uploadId","bucket","key","received","parts":[{"partNumber","size","etag"}]}` |
+| `POST /jtp/v1/uploads/{id}/complete` `{"parts"?:[n…]}` | `s3:PutObject` | assemble (default: every received part, in order) → `{"key","etag","size","versionId"}` |
+| `DELETE /jtp/v1/uploads/{id}` | `s3:AbortMultipartUpload` | abort (`204`) |
+
+To resume: `GET` the session, upload the parts not listed, complete.
+Abandoned sessions expire with the multipart retention.
+
+## 11. Prefetch budgets and caching — implemented (`prefetch: true`)
+
+`GET /jtp/v1/prefetch` (authenticated) tells clients how much speculative
+work the node welcomes right now, from the adaptive governor's mode:
+
+| Mode | `bytesPerMinute` | `concurrency` |
+|---|---|---|
+| performance | 64 MiB | 4 |
+| balanced | 32 MiB | 2 |
+| protection | 4 MiB | 1 |
+| critical, recovery | 0 | 0 |
+
+```json
+{ "mode": "balanced", "bytesPerMinute": 33554432, "concurrency": 2, "ttlSeconds": 30,
+  "cache": { "etag": true, "immutableVariants": true, "immutableChunks": true } }
+```
+
+Delivery and manifest responses also carry
+`x-jafari-prefetch: bytes-per-minute=…, concurrency=…, mode=…`, so clients
+follow the load without polling. Clients must stop prefetching at a zero
+budget and never let prefetch delay a user-initiated request (the
+JavaScript SDK's `PrefetchScheduler` implements this).
+
+Cache negotiation: manifests carry an `ETag` and answer `If-None-Match`
+with `304`; delivery URLs addressed by `versionId` (or `variant` plus
+`versionId`) are `immutable`; chunks are immutable by construction.
+
+## 12. Planned resources
 
 | Resource | Purpose |
 |---|---|
-| `uploads` | Resumable upload sessions: `POST /uploads`, `PUT /uploads/{id}/parts/{n}`, `POST /uploads/{id}/complete`, `GET`/`DELETE /uploads/{id}` |
-| `delta` | Content-defined-chunking manifests; the server answers which chunks it is missing; commit assembles a new version |
-| `chunks` | Upload of individual content-addressed chunks, verified server-side |
 | `health` | Object health passports (last verification, replica state) |
 | `objects`, `buckets`, `search`, `events`, `batch` | Stable-id object access, search, event subscription, batching |
 
 Each resource gets its own section, with request/response schemas, an OpenAPI
 document and conformance tests, before its capability flag is turned on.
 
-## 10. Security requirements
+## 13. Security requirements
 
 * Authenticate every request except capabilities/health.
 * Re-check authorization on every response, including cached ones.

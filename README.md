@@ -9,11 +9,13 @@ objects relate (object graph) and how they should be delivered (adaptive
 delivery, delta transfer), within the limits of the hardware it runs on
 (resource governor). The first integration target is **StudentHub**.
 
-> **Status: 0.1.0, stage 1 (standalone foundation).** The storage engine,
-> metadata store, SigV4 security and the core S3 API are implemented and
-> tested against the official AWS SDK for Rust and boto3. The intelligence
-> layer (intents, adaptive delivery, delta transfer, media engine, …) is
-> designed but **not implemented yet** — see [ROADMAP.md](ROADMAP.md).
+> **Status: 0.1.0 (pre-release), stages 1–4 complete.** The storage engine,
+> metadata store, SigV4 security, the core S3 API, production hardening,
+> the intelligence layer (intents, media engine, adaptive delivery, object
+> graph) and transfer efficiency (delta transfer, deduplication,
+> compression, encryption at rest, SDKs) are implemented and tested.
+> Scale-out (PostgreSQL, cluster, portable objects, console) is next — see
+> [ROADMAP.md](ROADMAP.md).
 > Full Amazon S3 compatibility is not claimed; see the
 > [compatibility table](docs/api/s3-compatibility.md).
 
@@ -40,6 +42,15 @@ delivery, delta transfer), within the limits of the hardware it runs on
   BlurHash/ThumbHash placeholders. Media manifests, adaptive delivery
   (DPR, formats, Save-Data, byte budgets) with instant on-demand
   renditions, and an object graph with safe deletion plans.
+* **Transfer efficiency:** delta transfer with content-defined chunks
+  (only changed chunks move, up and down), resumable uploads, prefetch
+  budgets that follow the node's load, and deduplication of identical
+  content within a tenant.
+* **Data at rest:** Zstandard compression for compressible types and
+  envelope encryption (AES-256-GCM, local keyring or HashiCorp Vault
+  Transit, KEK rotation without rewriting data) — both keep range reads
+  cheap.
+* **SDKs:** Rust, JavaScript, Python, Go, Kotlin and Swift in [sdks/](sdks/).
 * **Adaptive governor:** cgroup-aware load sampling, operating modes with
   hysteresis and priority classes keep background work out of the way of
   clients.
@@ -94,8 +105,22 @@ AWS SDK for Rust / JavaScript: set the endpoint, the region and
 `forcePathStyle: true`.
 
 Jafari extension: send `x-jafari-intent: social-feed` (or another intent name)
-on uploads. It is validated, stored, returned on reads and emitted in
-events. Intent *policies* arrive in a later stage.
+on uploads. The intent's policy admits the write and schedules its media
+renditions; see [JTP-SPEC §4](docs/protocols/JTP-SPEC.md).
+
+### Use the Jafari SDKs
+
+The SDKs add what S3 cannot express — delta transfer, resumable uploads,
+manifests, adaptive delivery URLs, prefetch budgets:
+
+```js
+import { JafariClient } from "@jafari/storage";
+const jafari = new JafariClient({ endpoint, accessKey, secretKey });
+await jafari.uploadDelta("docs", "report.pdf", bytes);   // only changed chunks
+const url = jafari.deliveryUrl("media", "cover.jpg", { width: 640, dpr: 2 });
+```
+
+See each SDK's README in [sdks/](sdks/).
 
 ### Docker
 
@@ -122,6 +147,8 @@ jafari-storage quota set (--bucket b | --tenant t) [--max-bytes 10GiB] [--max-ob
 jafari-storage quota clear (--bucket b | --tenant t)
 jafari-storage audit [--action a] [--actor id] [--outcome o] [--hours n] [--json]
                                           security audit log, newest first
+jafari-storage encryption status|rotate|rewrap
+                                          KEK usage, rotate the KEK, re-wrap old data keys
 jafari-storage config                     print effective configuration (secrets redacted)
 ```
 
@@ -148,8 +175,16 @@ JAFARI_SERVER__TLS__CERT_FILE=/etc/letsencrypt/live/s3.example.com/fullchain.pem
 JAFARI_SERVER__TLS__KEY_FILE=/etc/letsencrypt/live/s3.example.com/privkey.pem
 ```
 
-**Back up the master key.** It seals access-key secrets; object data does
-not depend on it, but existing keys cannot be used without it.
+**Encryption at rest** (off by default; new blobs only):
+
+```bash
+JAFARI_ENCRYPTION__ENABLED=true
+JAFARI_ENCRYPTION__PROVIDER=local          # or vault (see [encryption.vault])
+```
+
+**Back up the master key.** It seals access-key secrets and, with the local
+key provider, the KEKs: encrypted objects are unreadable without it. With
+Vault, back up the Transit key instead.
 
 ## Repository layout
 
@@ -162,9 +197,13 @@ crates/
   storage-auth       SigV4, aws-chunked decoding, sealed secrets, policies
   storage-s3         S3 API handlers and XML
   storage-api        gateway: data/admin routers, connection handling, metrics
+  storage-jtp        JTP resources (intents, manifests, delivery, graph, delta, uploads)
+  storage-media      sandboxed Media Engine (libvips, FFmpeg)
+  storage-kms        key providers for encryption at rest (local keyring, Vault Transit)
 services/
   storage-server     configuration, recovery, maintenance, `jafari-storage` binary
 tests/s3-compatibility  end-to-end tests with the official AWS SDK for Rust
+sdks/    rust  js  python  go  kotlin  swift, shared CDC vectors, e2e harness
 config/  deployments/  docs/
 ```
 

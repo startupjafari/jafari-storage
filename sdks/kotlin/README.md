@@ -1,0 +1,21 @@
+# Jafari Storage SDK for Kotlin (JVM)
+
+JVM 21, `java.net.http`; dependencies Bouncy Castle (BLAKE3) and `org.json`.
+Calls are blocking — run them on `Dispatchers.IO` from coroutines.
+
+```kotlin
+import dev.jafari.storage.*
+
+val client = JafariClient("https://storage.example.com", accessKey, secretKey)
+val r = client.uploadDelta("docs", "report.pdf", bytes, WriteOptions(contentType = "application/pdf"))
+println("sent ${r.uploadedChunks}/${r.chunks} chunks")
+val fresh = client.downloadDelta("docs", "report.pdf", oldBytes).data
+
+val url = client.deliveryUrl("media", "cover.jpg", width = 640, dpr = 2.0)
+
+val upload = client.resumable("media", "clip.mov", WriteOptions(contentType = "video/quicktime"))
+upload.upload(video)   // later: client.resume(upload.id, upload.partSize).upload(video)
+```
+
+Tests: `gradle test` (end-to-end with `JAFARI_ENDPOINT`, see
+[../README.md](../README.md)).
