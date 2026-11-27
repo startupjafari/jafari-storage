@@ -1,0 +1,1481 @@
+//! SQLite implementation of the metadata store.
+
+mod rows;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
+};
+use sqlx::{AssertSqlSafe, Row, Sqlite, Transaction};
+use storage_core::errors::{Result, StorageError};
+use storage_core::events::{OutboxEvent, StorageEvent};
+use storage_core::ports::{
+    AttachPart, CommitVersion, CommittedVersion, DeleteObjectOutcome, DeleteObjectRequest,
+    KeyStart, MetadataStore, NewBlob, SegmentSource, StoreStats, VersionStart,
+};
+use storage_core::types::ids::{NULL_VERSION_ID, new_version_id};
+use storage_core::types::{
+    AccessKey, BlobId, BlobRecord, Bucket, BucketId, KeyStatus, MultipartPart, MultipartUpload,
+    ObjectId, ObjectSummary, ObjectVersion, Segment, Tag, TenantId, UserId, VersionSummary,
+    VersioningState,
+};
+
+use rows::*;
+
+type Tx = Transaction<'static, Sqlite>;
+
+/// SQLite `synchronous` setting (only meaningful in WAL mode).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqliteSync {
+    /// Every commit is fsynced: an acknowledged write survives power loss.
+    Full,
+    /// Commits are durable across process crashes; the last transactions may
+    /// roll back on power loss (the database is never corrupted).
+    Normal,
+}
+
+#[derive(Debug, Clone)]
+pub struct SqliteConfig {
+    pub path: PathBuf,
+    pub sync: SqliteSync,
+    pub max_readers: u32,
+    pub busy_timeout: Duration,
+}
+
+impl SqliteConfig {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            sync: SqliteSync::Full,
+            max_readers: 8,
+            busy_timeout: Duration::from_secs(10),
+        }
+    }
+}
+
+/// Metadata store for standalone deployments.
+///
+/// All mutations go through a single writer connection, which serializes
+/// transactions without lock contention (SQLite allows one writer at a time
+/// anyway). Reads use a separate pool and run concurrently thanks to WAL.
+pub struct SqliteMetadataStore {
+    writer: SqlitePool,
+    reader: SqlitePool,
+}
+
+fn db(err: sqlx::Error) -> StorageError {
+    StorageError::Metadata(err.to_string())
+}
+
+fn now_ms() -> i64 {
+    Utc::now().timestamp_millis()
+}
+
+impl SqliteMetadataStore {
+    pub async fn open(config: SqliteConfig) -> Result<Self> {
+        if let Some(parent) = config.path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let options = SqliteConnectOptions::new()
+            .filename(&config.path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(match config.sync {
+                SqliteSync::Full => SqliteSynchronous::Full,
+                SqliteSync::Normal => SqliteSynchronous::Normal,
+            })
+            .busy_timeout(config.busy_timeout)
+            .foreign_keys(true)
+            .pragma("temp_store", "memory");
+
+        let writer = SqlitePoolOptions::new()
+            .max_connections(1)
+            .min_connections(1)
+            .acquire_timeout(Duration::from_secs(60))
+            .connect_with(options.clone())
+            .await
+            .map_err(db)?;
+        sqlx::migrate!("./migrations/sqlite")
+            .run(&writer)
+            .await
+            .map_err(|err| StorageError::Metadata(format!("migration failed: {err}")))?;
+        let reader = SqlitePoolOptions::new()
+            .max_connections(config.max_readers.max(1))
+            .acquire_timeout(Duration::from_secs(30))
+            .connect_with(options)
+            .await
+            .map_err(db)?;
+        Ok(Self { writer, reader })
+    }
+
+    pub async fn close(&self) {
+        self.writer.close().await;
+        self.reader.close().await;
+    }
+
+    /// Write a transactionally consistent copy of the database to `target`
+    /// while the server keeps running (`VACUUM INTO`).
+    pub async fn backup_to(&self, target: &Path) -> Result<()> {
+        if target.exists() {
+            return Err(StorageError::invalid_argument(format!(
+                "backup target {} already exists",
+                target.display()
+            )));
+        }
+        sqlx::query("VACUUM INTO ?")
+            .bind(target.to_string_lossy().into_owned())
+            .execute(&self.reader)
+            .await
+            .map_err(db)?;
+        Ok(())
+    }
+
+    async fn begin(&self) -> Result<Tx> {
+        self.writer.begin().await.map_err(db)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Transaction helpers
+// ---------------------------------------------------------------------------
+
+async fn push_event(tx: &mut Tx, event: &StorageEvent) -> Result<()> {
+    let payload = serde_json::to_string(event)
+        .map_err(|e| StorageError::internal(format!("cannot encode event: {e}")))?;
+    sqlx::query("INSERT INTO outbox_events (event_type, payload, created_at) VALUES (?, ?, ?)")
+        .bind(event.kind())
+        .bind(payload)
+        .bind(now_ms())
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+
+async fn bucket_versioning(
+    tx: &mut Tx,
+    bucket_id: &BucketId,
+    bucket_name: &str,
+) -> Result<VersioningState> {
+    let raw: Option<String> = sqlx::query_scalar("SELECT versioning FROM buckets WHERE id = ?")
+        .bind(bucket_id.as_str())
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db)?;
+    let raw = raw.ok_or_else(|| StorageError::NoSuchBucket {
+        bucket: bucket_name.to_owned(),
+    })?;
+    VersioningState::parse(&raw).ok_or_else(|| StorageError::internal("invalid versioning state"))
+}
+
+/// Delete one version row, releasing its blob references.
+async fn remove_version(tx: &mut Tx, seq: i64, now: i64) -> Result<()> {
+    sqlx::query(
+        "UPDATE blobs SET ref_count = ref_count - 1, updated_at = ?
+         WHERE id IN (SELECT blob_id FROM version_segments WHERE version_seq = ?)",
+    )
+    .bind(now)
+    .bind(seq)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    sqlx::query("DELETE FROM version_segments WHERE version_seq = ?")
+        .bind(seq)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    sqlx::query("DELETE FROM object_versions WHERE seq = ?")
+        .bind(seq)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+
+/// Release all parts of an upload and forget it.
+async fn release_upload(tx: &mut Tx, upload_id: &str, now: i64) -> Result<bool> {
+    sqlx::query(
+        "UPDATE blobs SET ref_count = ref_count - 1, updated_at = ?
+         WHERE id IN (SELECT blob_id FROM multipart_parts
+                      WHERE upload_id = ? AND blob_id IS NOT NULL)",
+    )
+    .bind(now)
+    .bind(upload_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    sqlx::query("DELETE FROM multipart_parts WHERE upload_id = ?")
+        .bind(upload_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    let removed = sqlx::query("DELETE FROM multipart_uploads WHERE upload_id = ?")
+        .bind(upload_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?
+        .rows_affected();
+    Ok(removed > 0)
+}
+
+async fn object_id_for(
+    tx: &mut Tx,
+    tenant_id: &TenantId,
+    bucket_id: &BucketId,
+    key: &str,
+    now: i64,
+) -> Result<ObjectId> {
+    let existing: Option<String> =
+        sqlx::query_scalar("SELECT id FROM objects WHERE bucket_id = ? AND object_key = ?")
+            .bind(bucket_id.as_str())
+            .bind(key)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db)?;
+    if let Some(id) = existing {
+        return Ok(ObjectId::from_raw(id));
+    }
+    let id = ObjectId::generate();
+    sqlx::query(
+        "INSERT INTO objects (id, tenant_id, bucket_id, object_key, created_at) VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(id.as_str())
+    .bind(tenant_id.as_str())
+    .bind(bucket_id.as_str())
+    .bind(key)
+    .bind(now)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(id)
+}
+
+/// Forget the logical object once its last version is gone.
+async fn drop_object_if_empty(tx: &mut Tx, bucket_id: &BucketId, key: &str) -> Result<()> {
+    sqlx::query(
+        "DELETE FROM objects WHERE bucket_id = ?1 AND object_key = ?2
+         AND NOT EXISTS (SELECT 1 FROM object_versions WHERE bucket_id = ?1 AND object_key = ?2)",
+    )
+    .bind(bucket_id.as_str())
+    .bind(key)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
+async fn clear_latest(tx: &mut Tx, bucket_id: &BucketId, key: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE object_versions SET is_latest = 0
+         WHERE bucket_id = ? AND object_key = ? AND is_latest = 1",
+    )
+    .bind(bucket_id.as_str())
+    .bind(key)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
+async fn null_version_seq(tx: &mut Tx, bucket_id: &BucketId, key: &str) -> Result<Option<i64>> {
+    sqlx::query_scalar(
+        "SELECT seq FROM object_versions WHERE bucket_id = ? AND object_key = ? AND version_id = ?",
+    )
+    .bind(bucket_id.as_str())
+    .bind(key)
+    .bind(NULL_VERSION_ID)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)
+}
+
+struct NewVersionRow<'a> {
+    object_id: &'a ObjectId,
+    tenant_id: &'a TenantId,
+    bucket_id: &'a BucketId,
+    key: &'a str,
+    version_id: &'a str,
+    is_delete_marker: bool,
+    size: u64,
+    etag: &'a str,
+    content_hash: Option<&'a str>,
+    checksum: Option<(&'a str, &'a str)>,
+    attributes: String,
+    tags: Option<String>,
+    parts_count: Option<u32>,
+    storage_class: &'a str,
+    intent: Option<&'a str>,
+    last_modified: i64,
+}
+
+async fn insert_version(tx: &mut Tx, row: NewVersionRow<'_>) -> Result<i64> {
+    sqlx::query_scalar(
+        "INSERT INTO object_versions (
+             object_id, tenant_id, bucket_id, object_key, version_id, is_latest,
+             is_delete_marker, size, etag, content_hash, checksum_algorithm, checksum_value,
+             attributes, tags, parts_count, storage_class, intent, last_modified)
+         VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         RETURNING seq",
+    )
+    .bind(row.object_id.as_str())
+    .bind(row.tenant_id.as_str())
+    .bind(row.bucket_id.as_str())
+    .bind(row.key)
+    .bind(row.version_id)
+    .bind(row.is_delete_marker)
+    .bind(row.size as i64)
+    .bind(row.etag)
+    .bind(row.content_hash)
+    .bind(row.checksum.map(|c| c.0))
+    .bind(row.checksum.map(|c| c.1))
+    .bind(row.attributes)
+    .bind(row.tags)
+    .bind(row.parts_count.map(i64::from))
+    .bind(row.storage_class)
+    .bind(row.intent)
+    .bind(row.last_modified)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)
+}
+
+fn to_json<T: serde::Serialize>(value: &T) -> Result<String> {
+    serde_json::to_string(value).map_err(|e| StorageError::internal(format!("json encode: {e}")))
+}
+
+fn tags_json(tags: &[Tag]) -> Result<Option<String>> {
+    if tags.is_empty() {
+        Ok(None)
+    } else {
+        to_json(&tags).map(Some)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MetadataStore
+// ---------------------------------------------------------------------------
+
+#[async_trait]
+impl MetadataStore for SqliteMetadataStore {
+    fn backend_name(&self) -> &'static str {
+        "sqlite"
+    }
+
+    async fn ping(&self) -> Result<()> {
+        sqlx::query("SELECT 1")
+            .execute(&self.reader)
+            .await
+            .map_err(db)?;
+        Ok(())
+    }
+
+    async fn stats(&self) -> Result<StoreStats> {
+        let row = sqlx::query(
+            "SELECT
+                (SELECT COUNT(*) FROM buckets),
+                (SELECT COUNT(*) FROM object_versions),
+                (SELECT COUNT(*) FROM blobs),
+                (SELECT COALESCE(SUM(size), 0) FROM blobs),
+                (SELECT COUNT(*) FROM blobs WHERE state = 'pending'),
+                (SELECT COUNT(*) FROM blobs WHERE state != 'pending' AND ref_count = 0),
+                (SELECT COUNT(*) FROM multipart_uploads),
+                (SELECT COUNT(*) FROM outbox_events WHERE processed_at IS NULL)",
+        )
+        .fetch_one(&self.reader)
+        .await
+        .map_err(db)?;
+        let get =
+            |i: usize| -> Result<u64> { Ok(row.try_get::<i64, _>(i).map_err(db)?.max(0) as u64) };
+        Ok(StoreStats {
+            buckets: get(0)?,
+            object_versions: get(1)?,
+            blobs: get(2)?,
+            blob_bytes: get(3)?,
+            pending_blobs: get(4)?,
+            garbage_blobs: get(5)?,
+            multipart_uploads: get(6)?,
+            outbox_backlog: get(7)?,
+        })
+    }
+
+    // ---- identity ---------------------------------------------------------
+
+    async fn ensure_tenant(&self, id: &TenantId, name: &str) -> Result<()> {
+        sqlx::query("INSERT OR IGNORE INTO tenants (id, name, created_at) VALUES (?, ?, ?)")
+            .bind(id.as_str())
+            .bind(name)
+            .bind(now_ms())
+            .execute(&self.writer)
+            .await
+            .map_err(db)?;
+        Ok(())
+    }
+
+    async fn ensure_user(&self, id: &UserId, tenant_id: &TenantId, name: &str) -> Result<()> {
+        sqlx::query(
+            "INSERT OR IGNORE INTO users (id, tenant_id, name, created_at) VALUES (?, ?, ?, ?)",
+        )
+        .bind(id.as_str())
+        .bind(tenant_id.as_str())
+        .bind(name)
+        .bind(now_ms())
+        .execute(&self.writer)
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+
+    async fn insert_access_key(&self, key: &AccessKey) -> Result<()> {
+        let scope = key.bucket_scope.as_ref().map(to_json).transpose()?;
+        sqlx::query(
+            "INSERT INTO access_keys (access_key_id, tenant_id, user_id, sealed_secret, role,
+                                      status, bucket_scope, description, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&key.access_key_id)
+        .bind(key.tenant_id.as_str())
+        .bind(key.user_id.as_str())
+        .bind(&key.sealed_secret)
+        .bind(key.role.as_str())
+        .bind(key.status.as_str())
+        .bind(scope)
+        .bind(&key.description)
+        .bind(key.created_at.timestamp_millis())
+        .execute(&self.writer)
+        .await
+        .map_err(|err| match &err {
+            sqlx::Error::Database(e) if e.is_unique_violation() => {
+                StorageError::invalid_argument("access key id already exists")
+            }
+            _ => db(err),
+        })?;
+        Ok(())
+    }
+
+    async fn get_access_key(&self, access_key_id: &str) -> Result<Option<AccessKey>> {
+        sqlx::query(AssertSqlSafe(format!(
+            "SELECT {ACCESS_KEY_COLUMNS} FROM access_keys WHERE access_key_id = ?"
+        )))
+        .bind(access_key_id)
+        .fetch_optional(&self.reader)
+        .await
+        .map_err(db)?
+        .map(|row| access_key_from_row(&row))
+        .transpose()
+    }
+
+    async fn list_access_keys(&self) -> Result<Vec<AccessKey>> {
+        sqlx::query(AssertSqlSafe(format!(
+            "SELECT {ACCESS_KEY_COLUMNS} FROM access_keys ORDER BY created_at"
+        )))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(access_key_from_row)
+        .collect()
+    }
+
+    async fn set_access_key_status(&self, access_key_id: &str, status: KeyStatus) -> Result<bool> {
+        let n = sqlx::query("UPDATE access_keys SET status = ? WHERE access_key_id = ?")
+            .bind(status.as_str())
+            .bind(access_key_id)
+            .execute(&self.writer)
+            .await
+            .map_err(db)?
+            .rows_affected();
+        Ok(n > 0)
+    }
+
+    async fn delete_access_key(&self, access_key_id: &str) -> Result<bool> {
+        let n = sqlx::query("DELETE FROM access_keys WHERE access_key_id = ?")
+            .bind(access_key_id)
+            .execute(&self.writer)
+            .await
+            .map_err(db)?
+            .rows_affected();
+        Ok(n > 0)
+    }
+
+    // ---- buckets ----------------------------------------------------------
+
+    async fn insert_bucket(&self, bucket: &Bucket) -> Result<()> {
+        let mut tx = self.begin().await?;
+        let owner: Option<String> =
+            sqlx::query_scalar("SELECT tenant_id FROM buckets WHERE name = ?")
+                .bind(&bucket.name)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
+        match owner {
+            Some(tenant) if tenant == bucket.tenant_id.as_str() => {
+                return Err(StorageError::BucketAlreadyOwnedByYou {
+                    bucket: bucket.name.clone(),
+                });
+            }
+            Some(_) => {
+                return Err(StorageError::BucketAlreadyExists {
+                    bucket: bucket.name.clone(),
+                });
+            }
+            None => {}
+        }
+        sqlx::query(
+            "INSERT INTO buckets (id, tenant_id, owner_id, name, region, versioning, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(bucket.id.as_str())
+        .bind(bucket.tenant_id.as_str())
+        .bind(bucket.owner_id.as_str())
+        .bind(&bucket.name)
+        .bind(&bucket.region)
+        .bind(bucket.versioning.as_str())
+        .bind(bucket.created_at.timestamp_millis())
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        push_event(
+            &mut tx,
+            &StorageEvent::BucketCreated {
+                tenant_id: bucket.tenant_id.to_string(),
+                bucket: bucket.name.clone(),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(db)
+    }
+
+    async fn get_bucket(&self, name: &str) -> Result<Option<Bucket>> {
+        sqlx::query(AssertSqlSafe(format!(
+            "SELECT {BUCKET_COLUMNS} FROM buckets WHERE name = ?"
+        )))
+        .bind(name)
+        .fetch_optional(&self.reader)
+        .await
+        .map_err(db)?
+        .map(|row| bucket_from_row(&row))
+        .transpose()
+    }
+
+    async fn list_buckets(&self, tenant_id: Option<&TenantId>) -> Result<Vec<Bucket>> {
+        let rows = match tenant_id {
+            Some(tenant) => {
+                sqlx::query(AssertSqlSafe(format!(
+                    "SELECT {BUCKET_COLUMNS} FROM buckets WHERE tenant_id = ? ORDER BY name"
+                )))
+                .bind(tenant.as_str())
+                .fetch_all(&self.reader)
+                .await
+            }
+            None => {
+                sqlx::query(AssertSqlSafe(format!(
+                    "SELECT {BUCKET_COLUMNS} FROM buckets ORDER BY name"
+                )))
+                .fetch_all(&self.reader)
+                .await
+            }
+        }
+        .map_err(db)?;
+        rows.iter().map(bucket_from_row).collect()
+    }
+
+    async fn delete_bucket(&self, bucket: &Bucket) -> Result<()> {
+        let mut tx = self.begin().await?;
+        let non_empty: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM object_versions WHERE bucket_id = ? LIMIT 1")
+                .bind(bucket.id.as_str())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
+        if non_empty.is_some() {
+            return Err(StorageError::BucketNotEmpty {
+                bucket: bucket.name.clone(),
+            });
+        }
+        let uploads: Vec<String> =
+            sqlx::query_scalar("SELECT upload_id FROM multipart_uploads WHERE bucket_id = ?")
+                .bind(bucket.id.as_str())
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db)?;
+        let now = now_ms();
+        for upload_id in uploads {
+            release_upload(&mut tx, &upload_id, now).await?;
+        }
+        sqlx::query("DELETE FROM objects WHERE bucket_id = ?")
+            .bind(bucket.id.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        sqlx::query("DELETE FROM buckets WHERE id = ?")
+            .bind(bucket.id.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        push_event(
+            &mut tx,
+            &StorageEvent::BucketDeleted {
+                tenant_id: bucket.tenant_id.to_string(),
+                bucket: bucket.name.clone(),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(db)
+    }
+
+    async fn set_bucket_versioning(
+        &self,
+        bucket_id: &BucketId,
+        state: VersioningState,
+    ) -> Result<()> {
+        sqlx::query("UPDATE buckets SET versioning = ? WHERE id = ?")
+            .bind(state.as_str())
+            .bind(bucket_id.as_str())
+            .execute(&self.writer)
+            .await
+            .map_err(db)?;
+        Ok(())
+    }
+
+    // ---- blobs ------------------------------------------------------------
+
+    async fn insert_pending_blob(&self, blob: &NewBlob) -> Result<()> {
+        let now = now_ms();
+        sqlx::query(
+            "INSERT INTO blobs (id, tenant_id, size, blake3, state, ref_count, created_at, updated_at)
+             VALUES (?, ?, ?, ?, 'pending', 0, ?, ?)",
+        )
+        .bind(blob.id.as_str())
+        .bind(blob.tenant_id.as_str())
+        .bind(blob.size as i64)
+        .bind(&blob.blake3)
+        .bind(now)
+        .bind(now)
+        .execute(&self.writer)
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+
+    async fn delete_pending_blob(&self, id: &BlobId) -> Result<()> {
+        sqlx::query("DELETE FROM blobs WHERE id = ? AND state = 'pending'")
+            .bind(id.as_str())
+            .execute(&self.writer)
+            .await
+            .map_err(db)?;
+        Ok(())
+    }
+
+    async fn list_pending_blobs(
+        &self,
+        created_before: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<BlobRecord>> {
+        sqlx::query(AssertSqlSafe(format!(
+            "SELECT {BLOB_COLUMNS} FROM blobs
+             WHERE state = 'pending' AND created_at < ? ORDER BY created_at LIMIT ?"
+        )))
+        .bind(created_before.timestamp_millis())
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(blob_from_row)
+        .collect()
+    }
+
+    async fn claim_garbage_blobs(
+        &self,
+        idle_since: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<BlobRecord>> {
+        sqlx::query(AssertSqlSafe(format!(
+            "UPDATE blobs SET state = 'deleting', updated_at = ?
+             WHERE id IN (SELECT id FROM blobs
+                          WHERE state = 'active' AND ref_count = 0 AND updated_at < ?
+                          LIMIT ?)
+             RETURNING {BLOB_COLUMNS}"
+        )))
+        .bind(now_ms())
+        .bind(idle_since.timestamp_millis())
+        .bind(i64::from(limit))
+        .fetch_all(&self.writer)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(blob_from_row)
+        .collect()
+    }
+
+    async fn list_deleting_blobs(&self, limit: u32) -> Result<Vec<BlobRecord>> {
+        sqlx::query(AssertSqlSafe(format!(
+            "SELECT {BLOB_COLUMNS} FROM blobs WHERE state = 'deleting' LIMIT ?"
+        )))
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(blob_from_row)
+        .collect()
+    }
+
+    async fn purge_blobs(&self, ids: &[BlobId]) -> Result<()> {
+        let mut tx = self.begin().await?;
+        for id in ids {
+            // Only unreferenced rows can be forgotten; the foreign keys from
+            // segments/parts make this fail loudly if an invariant was broken.
+            sqlx::query(
+                "DELETE FROM blobs WHERE id = ? AND ref_count = 0 AND state IN ('deleting', 'pending')",
+            )
+            .bind(id.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
+        tx.commit().await.map_err(db)
+    }
+
+    async fn scan_blobs(&self, after: Option<&BlobId>, limit: u32) -> Result<Vec<BlobRecord>> {
+        sqlx::query(AssertSqlSafe(format!(
+            "SELECT {BLOB_COLUMNS} FROM blobs WHERE id > ? ORDER BY id LIMIT ?"
+        )))
+        .bind(after.map_or("", |b| b.as_str()))
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(blob_from_row)
+        .collect()
+    }
+
+    // ---- objects ----------------------------------------------------------
+
+    async fn commit_version(&self, commit: CommitVersion) -> Result<CommittedVersion> {
+        let now = now_ms();
+        let mut tx = self.begin().await?;
+        let versioning = bucket_versioning(&mut tx, &commit.bucket_id, &commit.bucket_name).await?;
+
+        if let Some(upload_id) = &commit.completes_upload {
+            let found: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM multipart_uploads WHERE upload_id = ? AND bucket_id = ? AND object_key = ?",
+            )
+            .bind(upload_id)
+            .bind(commit.bucket_id.as_str())
+            .bind(&commit.key)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+            if found.is_none() {
+                return Err(StorageError::NoSuchUpload {
+                    upload_id: upload_id.clone(),
+                });
+            }
+        }
+
+        // Preconditions are evaluated inside the transaction, so they are
+        // atomic with respect to concurrent writers of the same key.
+        let latest: Option<(String, bool)> = sqlx::query_as(
+            "SELECT etag, is_delete_marker FROM object_versions
+             WHERE bucket_id = ? AND object_key = ? AND is_latest = 1",
+        )
+        .bind(commit.bucket_id.as_str())
+        .bind(&commit.key)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        let live_etag = latest.and_then(|(etag, marker)| (!marker).then_some(etag));
+        if commit.precondition.if_none_match_any && live_etag.is_some() {
+            return Err(StorageError::PreconditionFailed);
+        }
+        if let Some(candidates) = &commit.precondition.if_match {
+            match &live_etag {
+                None => {
+                    return Err(StorageError::NoSuchKey {
+                        bucket: commit.bucket_name.clone(),
+                        key: commit.key.clone(),
+                        delete_marker_version: None,
+                    });
+                }
+                Some(etag) if !storage_core::object::etag_matches(candidates, etag) => {
+                    return Err(StorageError::PreconditionFailed);
+                }
+                Some(_) => {}
+            }
+        }
+
+        let object_id = object_id_for(
+            &mut tx,
+            &commit.tenant_id,
+            &commit.bucket_id,
+            &commit.key,
+            now,
+        )
+        .await?;
+        let version_id = match versioning {
+            VersioningState::Enabled => new_version_id(),
+            VersioningState::Unversioned | VersioningState::Suspended => {
+                // At most one "null" version per key: the new write replaces it.
+                if let Some(seq) = null_version_seq(&mut tx, &commit.bucket_id, &commit.key).await?
+                {
+                    remove_version(&mut tx, seq, now).await?;
+                }
+                NULL_VERSION_ID.to_owned()
+            }
+        };
+        clear_latest(&mut tx, &commit.bucket_id, &commit.key).await?;
+
+        let seq = insert_version(
+            &mut tx,
+            NewVersionRow {
+                object_id: &object_id,
+                tenant_id: &commit.tenant_id,
+                bucket_id: &commit.bucket_id,
+                key: &commit.key,
+                version_id: &version_id,
+                is_delete_marker: false,
+                size: commit.size,
+                etag: &commit.etag,
+                content_hash: commit.content_hash.as_deref(),
+                checksum: commit
+                    .checksum
+                    .as_ref()
+                    .map(|c| (c.algorithm.as_str(), c.value.as_str())),
+                attributes: to_json(&commit.attributes)?,
+                tags: tags_json(&commit.tags)?,
+                parts_count: commit.parts_count,
+                storage_class: commit.attributes.storage_class(),
+                intent: commit.attributes.intent.as_deref(),
+                last_modified: now,
+            },
+        )
+        .await?;
+
+        for (ordinal, source) in commit.segments.iter().enumerate() {
+            let (blob_id, sql) = match source {
+                SegmentSource::Pending(id) => (
+                    id,
+                    "UPDATE blobs SET state = 'active', ref_count = 1, updated_at = ?
+                     WHERE id = ? AND state = 'pending'",
+                ),
+                SegmentSource::Existing(id) => (
+                    id,
+                    "UPDATE blobs SET ref_count = ref_count + 1, updated_at = ?
+                     WHERE id = ? AND state = 'active'",
+                ),
+            };
+            let updated = sqlx::query(sql)
+                .bind(now)
+                .bind(blob_id.as_str())
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?
+                .rows_affected();
+            if updated != 1 {
+                return Err(StorageError::internal(format!(
+                    "blob {blob_id} is not available for referencing"
+                )));
+            }
+            sqlx::query(
+                "INSERT INTO version_segments (version_seq, ordinal, blob_id) VALUES (?, ?, ?)",
+            )
+            .bind(seq)
+            .bind(ordinal as i64)
+            .bind(blob_id.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
+
+        if let Some(upload_id) = &commit.completes_upload {
+            release_upload(&mut tx, upload_id, now).await?;
+        }
+
+        push_event(
+            &mut tx,
+            &StorageEvent::ObjectCreated {
+                tenant_id: commit.tenant_id.to_string(),
+                bucket: commit.bucket_name.clone(),
+                key: commit.key.clone(),
+                object_id: object_id.to_string(),
+                version_id: version_id.clone(),
+                size: commit.size,
+                etag: commit.etag.clone(),
+                intent: commit.attributes.intent.clone(),
+            },
+        )
+        .await?;
+        tx.commit().await.map_err(db)?;
+
+        Ok(CommittedVersion {
+            object_id,
+            version_id,
+            last_modified: ts(now),
+            versioning,
+        })
+    }
+
+    async fn get_version(
+        &self,
+        bucket_id: &BucketId,
+        key: &str,
+        version_id: Option<&str>,
+    ) -> Result<Option<ObjectVersion>> {
+        // One read transaction = one consistent snapshot for row + segments.
+        let mut tx = self.reader.begin().await.map_err(db)?;
+        let row = match version_id {
+            None => {
+                sqlx::query(AssertSqlSafe(format!(
+                    "SELECT {VERSION_COLUMNS} FROM object_versions
+                 WHERE bucket_id = ? AND object_key = ? AND is_latest = 1"
+                )))
+                .bind(bucket_id.as_str())
+                .bind(key)
+                .fetch_optional(&mut *tx)
+                .await
+            }
+            Some(version_id) => {
+                sqlx::query(AssertSqlSafe(format!(
+                    "SELECT {VERSION_COLUMNS} FROM object_versions
+                 WHERE bucket_id = ? AND object_key = ? AND version_id = ?"
+                )))
+                .bind(bucket_id.as_str())
+                .bind(key)
+                .bind(version_id)
+                .fetch_optional(&mut *tx)
+                .await
+            }
+        }
+        .map_err(db)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let mut version = version_from_row(&row)?;
+        let segments = sqlx::query(
+            "SELECT s.blob_id, b.size, b.blake3 FROM version_segments s
+             JOIN blobs b ON b.id = s.blob_id
+             WHERE s.version_seq = ? ORDER BY s.ordinal",
+        )
+        .bind(version.seq)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        version.segments = segments
+            .iter()
+            .map(|r| -> Result<Segment> {
+                let id: String = r.try_get(0).map_err(db)?;
+                Ok(Segment {
+                    blob_id: BlobId::parse(&id)
+                        .ok_or_else(|| StorageError::internal("invalid blob id in metadata"))?,
+                    size: r.try_get::<i64, _>(1).map_err(db)? as u64,
+                    blake3: r.try_get(2).map_err(db)?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(Some(version))
+    }
+
+    async fn delete_object(&self, request: DeleteObjectRequest) -> Result<DeleteObjectOutcome> {
+        let now = now_ms();
+        let mut tx = self.begin().await?;
+        let versioning =
+            bucket_versioning(&mut tx, &request.bucket_id, &request.bucket_name).await?;
+        let DeleteObjectRequest {
+            tenant_id,
+            bucket_id,
+            bucket_name,
+            key,
+            version_id,
+        } = request;
+
+        let outcome = if let Some(version_id) = version_id {
+            // Permanent deletion of one specific version.
+            let found: Option<(i64, bool, bool)> = sqlx::query_as(
+                "SELECT seq, is_latest, is_delete_marker FROM object_versions
+                 WHERE bucket_id = ? AND object_key = ? AND version_id = ?",
+            )
+            .bind(bucket_id.as_str())
+            .bind(&key)
+            .bind(&version_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+            match found {
+                None => DeleteObjectOutcome {
+                    version_id: Some(version_id),
+                    delete_marker: false,
+                },
+                Some((seq, was_latest, was_marker)) => {
+                    remove_version(&mut tx, seq, now).await?;
+                    if was_latest {
+                        sqlx::query(
+                            "UPDATE object_versions SET is_latest = 1 WHERE seq =
+                               (SELECT MAX(seq) FROM object_versions
+                                WHERE bucket_id = ? AND object_key = ?)",
+                        )
+                        .bind(bucket_id.as_str())
+                        .bind(&key)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(db)?;
+                    }
+                    drop_object_if_empty(&mut tx, &bucket_id, &key).await?;
+                    push_event(
+                        &mut tx,
+                        &StorageEvent::ObjectDeleted {
+                            tenant_id: tenant_id.to_string(),
+                            bucket: bucket_name.clone(),
+                            key: key.clone(),
+                            version_id: version_id.clone(),
+                        },
+                    )
+                    .await?;
+                    DeleteObjectOutcome {
+                        version_id: Some(version_id),
+                        delete_marker: was_marker,
+                    }
+                }
+            }
+        } else if versioning == VersioningState::Unversioned {
+            if let Some(seq) = null_version_seq(&mut tx, &bucket_id, &key).await? {
+                remove_version(&mut tx, seq, now).await?;
+                drop_object_if_empty(&mut tx, &bucket_id, &key).await?;
+                push_event(
+                    &mut tx,
+                    &StorageEvent::ObjectDeleted {
+                        tenant_id: tenant_id.to_string(),
+                        bucket: bucket_name.clone(),
+                        key: key.clone(),
+                        version_id: NULL_VERSION_ID.to_owned(),
+                    },
+                )
+                .await?;
+            }
+            DeleteObjectOutcome::default()
+        } else {
+            // Versioned delete: place a delete marker on top.
+            let marker_id = if versioning == VersioningState::Enabled {
+                new_version_id()
+            } else {
+                if let Some(seq) = null_version_seq(&mut tx, &bucket_id, &key).await? {
+                    remove_version(&mut tx, seq, now).await?;
+                }
+                NULL_VERSION_ID.to_owned()
+            };
+            let object_id = object_id_for(&mut tx, &tenant_id, &bucket_id, &key, now).await?;
+            clear_latest(&mut tx, &bucket_id, &key).await?;
+            insert_version(
+                &mut tx,
+                NewVersionRow {
+                    object_id: &object_id,
+                    tenant_id: &tenant_id,
+                    bucket_id: &bucket_id,
+                    key: &key,
+                    version_id: &marker_id,
+                    is_delete_marker: true,
+                    size: 0,
+                    etag: "",
+                    content_hash: None,
+                    checksum: None,
+                    attributes: "{}".to_owned(),
+                    tags: None,
+                    parts_count: None,
+                    storage_class: "STANDARD",
+                    intent: None,
+                    last_modified: now,
+                },
+            )
+            .await?;
+            push_event(
+                &mut tx,
+                &StorageEvent::DeleteMarkerCreated {
+                    tenant_id: tenant_id.to_string(),
+                    bucket: bucket_name.clone(),
+                    key: key.clone(),
+                    version_id: marker_id.clone(),
+                },
+            )
+            .await?;
+            DeleteObjectOutcome {
+                version_id: Some(marker_id),
+                delete_marker: true,
+            }
+        };
+        tx.commit().await.map_err(db)?;
+        Ok(outcome)
+    }
+
+    async fn scan_objects(
+        &self,
+        bucket_id: &BucketId,
+        start: &KeyStart,
+        end: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<ObjectSummary>> {
+        let sql = format!(
+            "SELECT object_key, size, etag, last_modified, storage_class FROM object_versions
+             WHERE bucket_id = ? AND is_latest = 1 AND is_delete_marker = 0
+               AND object_key {} ? {}
+             ORDER BY object_key LIMIT ?",
+            if start.inclusive { ">=" } else { ">" },
+            if end.is_some() {
+                "AND object_key < ?"
+            } else {
+                ""
+            },
+        );
+        let mut query = sqlx::query(AssertSqlSafe(sql))
+            .bind(bucket_id.as_str())
+            .bind(&start.key);
+        if let Some(end) = end {
+            query = query.bind(end);
+        }
+        query
+            .bind(i64::from(limit))
+            .fetch_all(&self.reader)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(object_summary_from_row)
+            .collect()
+    }
+
+    async fn scan_versions(
+        &self,
+        bucket_id: &BucketId,
+        start: &VersionStart,
+        end: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<VersionSummary>> {
+        let mut out = Vec::new();
+        if let Some(after_seq) = start.after_seq {
+            // Remaining (older) versions of the cursor key first.
+            let rows = sqlx::query(AssertSqlSafe(format!(
+                "SELECT {VERSION_SUMMARY_COLUMNS} FROM object_versions
+                 WHERE bucket_id = ? AND object_key = ? AND seq < ?
+                 ORDER BY seq DESC LIMIT ?"
+            )))
+            .bind(bucket_id.as_str())
+            .bind(&start.key)
+            .bind(after_seq)
+            .bind(i64::from(limit))
+            .fetch_all(&self.reader)
+            .await
+            .map_err(db)?;
+            for row in &rows {
+                out.push(version_summary_from_row(row)?);
+            }
+        }
+        let remaining = limit as usize - out.len().min(limit as usize);
+        if remaining > 0 {
+            let inclusive = start.after_seq.is_none() && start.inclusive_key;
+            let sql = format!(
+                "SELECT {VERSION_SUMMARY_COLUMNS} FROM object_versions
+                 WHERE bucket_id = ? AND object_key {} ? {}
+                 ORDER BY object_key, seq DESC LIMIT ?",
+                if inclusive { ">=" } else { ">" },
+                if end.is_some() {
+                    "AND object_key < ?"
+                } else {
+                    ""
+                },
+            );
+            let mut query = sqlx::query(AssertSqlSafe(sql))
+                .bind(bucket_id.as_str())
+                .bind(&start.key);
+            if let Some(end) = end {
+                query = query.bind(end);
+            }
+            let rows = query
+                .bind(remaining as i64)
+                .fetch_all(&self.reader)
+                .await
+                .map_err(db)?;
+            for row in &rows {
+                out.push(version_summary_from_row(row)?);
+            }
+        }
+        Ok(out)
+    }
+
+    async fn set_version_tags(
+        &self,
+        bucket_id: &BucketId,
+        key: &str,
+        version_id: &str,
+        tags: &[Tag],
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE object_versions SET tags = ?
+             WHERE bucket_id = ? AND object_key = ? AND version_id = ? AND is_delete_marker = 0",
+        )
+        .bind(tags_json(tags)?)
+        .bind(bucket_id.as_str())
+        .bind(key)
+        .bind(version_id)
+        .execute(&self.writer)
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+
+    // ---- multipart --------------------------------------------------------
+
+    async fn insert_upload(&self, upload: &MultipartUpload) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO multipart_uploads (upload_id, tenant_id, bucket_id, owner_id, object_key,
+                                            attributes, tags, checksum_algorithm, initiated)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&upload.upload_id)
+        .bind(upload.tenant_id.as_str())
+        .bind(upload.bucket_id.as_str())
+        .bind(upload.owner_id.as_str())
+        .bind(&upload.key)
+        .bind(to_json(&upload.attributes)?)
+        .bind(tags_json(&upload.tags)?)
+        .bind(upload.checksum_algorithm.map(|a| a.as_str()))
+        .bind(upload.initiated.timestamp_millis())
+        .execute(&self.writer)
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+
+    async fn get_upload(&self, upload_id: &str) -> Result<Option<MultipartUpload>> {
+        sqlx::query(AssertSqlSafe(format!(
+            "SELECT {UPLOAD_COLUMNS} FROM multipart_uploads WHERE upload_id = ?"
+        )))
+        .bind(upload_id)
+        .fetch_optional(&self.reader)
+        .await
+        .map_err(db)?
+        .map(|row| upload_from_row(&row))
+        .transpose()
+    }
+
+    async fn attach_part(&self, part: AttachPart) -> Result<()> {
+        let now = now_ms();
+        let mut tx = self.begin().await?;
+        let exists: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM multipart_uploads WHERE upload_id = ?")
+                .bind(&part.upload_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
+        if exists.is_none() {
+            return Err(StorageError::NoSuchUpload {
+                upload_id: part.upload_id,
+            });
+        }
+        if let Some(blob) = &part.blob {
+            let updated = sqlx::query(
+                "UPDATE blobs SET state = 'active', ref_count = 1, updated_at = ?
+                 WHERE id = ? AND state = 'pending'",
+            )
+            .bind(now)
+            .bind(blob.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?
+            .rows_affected();
+            if updated != 1 {
+                return Err(StorageError::internal(format!(
+                    "part blob {blob} is not pending"
+                )));
+            }
+        }
+        // Release the blob of a previous upload of the same part number.
+        sqlx::query(
+            "UPDATE blobs SET ref_count = ref_count - 1, updated_at = ?
+             WHERE id = (SELECT blob_id FROM multipart_parts WHERE upload_id = ? AND part_number = ?)",
+        )
+        .bind(now)
+        .bind(&part.upload_id)
+        .bind(i64::from(part.part_number))
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        sqlx::query(
+            "INSERT INTO multipart_parts (upload_id, part_number, blob_id, size, etag, blake3,
+                                          checksum_algorithm, checksum_value, last_modified)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (upload_id, part_number) DO UPDATE SET
+                blob_id = excluded.blob_id, size = excluded.size, etag = excluded.etag,
+                blake3 = excluded.blake3, checksum_algorithm = excluded.checksum_algorithm,
+                checksum_value = excluded.checksum_value, last_modified = excluded.last_modified",
+        )
+        .bind(&part.upload_id)
+        .bind(i64::from(part.part_number))
+        .bind(part.blob.as_ref().map(|b| b.as_str()))
+        .bind(part.size as i64)
+        .bind(&part.etag)
+        .bind(&part.blake3)
+        .bind(part.checksum.as_ref().map(|c| c.algorithm.as_str()))
+        .bind(part.checksum.as_ref().map(|c| c.value.as_str()))
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)
+    }
+
+    async fn list_parts(
+        &self,
+        upload_id: &str,
+        after_part: u32,
+        limit: u32,
+    ) -> Result<Vec<MultipartPart>> {
+        sqlx::query(AssertSqlSafe(format!(
+            "SELECT {PART_COLUMNS} FROM multipart_parts
+             WHERE upload_id = ? AND part_number > ? ORDER BY part_number LIMIT ?"
+        )))
+        .bind(upload_id)
+        .bind(i64::from(after_part))
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(part_from_row)
+        .collect()
+    }
+
+    async fn abort_upload(&self, upload_id: &str) -> Result<bool> {
+        let mut tx = self.begin().await?;
+        let removed = release_upload(&mut tx, upload_id, now_ms()).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(removed)
+    }
+
+    async fn list_uploads(
+        &self,
+        bucket_id: &BucketId,
+        prefix: &str,
+        after_key: Option<&str>,
+        after_upload_id: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<MultipartUpload>> {
+        let end = storage_core::object::prefix_successor(prefix);
+        let (cursor_sql, key) = match (after_key, after_upload_id) {
+            (Some(key), Some(_)) => (
+                "AND (object_key > ?2 OR (object_key = ?2 AND upload_id > ?3))",
+                key,
+            ),
+            (Some(key), None) => ("AND object_key > ?2", key),
+            (None, _) => ("AND object_key >= ?2", prefix),
+        };
+        let sql = format!(
+            "SELECT {UPLOAD_COLUMNS} FROM multipart_uploads
+             WHERE bucket_id = ?1 {cursor_sql} AND object_key >= ?4 {}
+             ORDER BY object_key, upload_id LIMIT ?5",
+            if end.is_some() {
+                "AND object_key < ?6"
+            } else {
+                ""
+            },
+        );
+        let mut query = sqlx::query(AssertSqlSafe(sql))
+            .bind(bucket_id.as_str())
+            .bind(key)
+            .bind(after_upload_id.unwrap_or(""))
+            .bind(prefix)
+            .bind(i64::from(limit));
+        if let Some(end) = &end {
+            query = query.bind(end);
+        }
+        query
+            .fetch_all(&self.reader)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(upload_from_row)
+            .collect()
+    }
+
+    async fn list_stale_uploads(
+        &self,
+        initiated_before: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<String>> {
+        sqlx::query_scalar(
+            "SELECT upload_id FROM multipart_uploads WHERE initiated < ? ORDER BY initiated LIMIT ?",
+        )
+        .bind(initiated_before.timestamp_millis())
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)
+    }
+
+    // ---- outbox -----------------------------------------------------------
+
+    async fn fetch_outbox(&self, limit: u32) -> Result<Vec<OutboxEvent>> {
+        sqlx::query(
+            "SELECT id, payload, created_at, attempts FROM outbox_events
+             WHERE processed_at IS NULL AND attempts < ? ORDER BY id LIMIT ?",
+        )
+        .bind(i64::from(OUTBOX_MAX_ATTEMPTS))
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(outbox_from_row)
+        .collect()
+    }
+
+    async fn complete_outbox(&self, ids: &[i64]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let now = now_ms();
+        let mut tx = self.begin().await?;
+        for id in ids {
+            sqlx::query("UPDATE outbox_events SET processed_at = ? WHERE id = ?")
+                .bind(now)
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+        }
+        tx.commit().await.map_err(db)
+    }
+
+    async fn fail_outbox(&self, id: i64, error: &str) -> Result<()> {
+        sqlx::query(
+            "UPDATE outbox_events SET attempts = attempts + 1, last_error = ? WHERE id = ?",
+        )
+        .bind(error)
+        .bind(id)
+        .execute(&self.writer)
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+
+    async fn prune_outbox(&self, processed_before: DateTime<Utc>) -> Result<u64> {
+        Ok(sqlx::query(
+            "DELETE FROM outbox_events WHERE processed_at IS NOT NULL AND processed_at < ?",
+        )
+        .bind(processed_before.timestamp_millis())
+        .execute(&self.writer)
+        .await
+        .map_err(db)?
+        .rows_affected())
+    }
+}
+
+/// Events that failed this many times stay in the table as dead letters
+/// (visible to operators) and are no longer retried.
+pub const OUTBOX_MAX_ATTEMPTS: u32 = 10;
+
+#[cfg(test)]
+mod tests;

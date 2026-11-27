@@ -1,0 +1,69 @@
+# Jafari Storage — Roadmap
+
+Section numbers (§) refer to the product specification. Status:
+✅ done · 🟡 partial · ⬜ planned.
+
+## Stage 1 — Standalone foundation (0.1.0) — current
+
+| Area | Status | Notes |
+|---|---|---|
+| Workspace, toolchain pin, lints, crate boundaries (§8) | ✅ | 8 crates, acyclic; ports in core |
+| Storage Core entities & invariants (§9) | 🟡 | Tenant, user, access key, bucket, object, version, blob, segment, upload, part, outbox. Not yet: storage node, replica, intent policy, relation, variant, lifecycle rule, background job, audit event, health report |
+| Storage Engine: streaming, atomic writes, crash recovery, orphan cleanup, disk-full guard (§10) | ✅ | Journalled two-phase write, fsync policy, verify-on-read |
+| Metadata: SQLite WAL, controlled write queue, migrations, backup (§5.2, §25) | ✅ | PostgreSQL ⬜ |
+| S3 API core set (§11) | 🟡 | See [compatibility table](docs/api/s3-compatibility.md). Missing: bucket policies, CORS, lifecycle config, UploadPartCopy, virtual-hosted style |
+| SigV4 incl. presigned and streaming (§11, §28) | ✅ | |
+| Secrets sealed at rest, roles, bucket scopes, separate admin plane (§28) | ✅ | OIDC, RBAC tables, audit log ⬜ |
+| Resource governor — transfer admission & load shedding (§17) | 🟡 | Adaptive modes ⬜ |
+| Transactional outbox + dispatcher (§12.5) | ✅ | |
+| Garbage collection with grace period, multipart expiry (§16.5, §29) | ✅ | Mark-and-sweep reconciliation ⬜ |
+| Integrity scrubber (CLI) (§21) | 🟡 | Periodic, governor-throttled scrubbing and health passports ⬜ |
+| Metrics, health, structured logs (§5.7) | ✅ | OpenTelemetry tracing export ⬜ |
+| Docker, Compose, systemd, CI (§5.7) | ✅ | Helm/Kubernetes ⬜ |
+| JTP capabilities endpoint, JTP-SPEC draft (§24) | 🟡 | |
+
+## Stage 2 — Production hardening for StudentHub
+
+- Native TLS 1.3 via rustls (today: terminate TLS at Caddy or Nginx).
+- Audit log (`audit_events`) for key, policy and admin actions, and authentication failures (§28).
+- Bucket policies with explicit deny; CORS configuration and preflight; presigned POST.
+- Lifecycle rules (expiration, noncurrent version cleanup) with dry run and Legal Hold precedence (§29).
+- Periodic integrity scrubber throttled by the governor; `quarantine/` handling; object health states (§21).
+- Group commit in the SQLite writer (batching `pending` journal inserts).
+- Incremental store counters (objects, bytes per bucket/tenant) instead of periodic aggregate queries; per-tenant quotas.
+- Rate limiting per access key; failed-auth throttling.
+- `cargo-fuzz` targets: SigV4 parser, `aws-chunked` decoder, XML bodies, range and header parsing.
+- Criterion and k6 benchmarks (upload, download, multipart, mixed workload).
+- S3 compatibility runs with the Ceph `s3-tests` suite, plus AWS CLI, rclone and MinIO client smoke tests.
+
+## Stage 3 — Intelligence layer v1
+
+- **Jafari Intent** (§12): intent registry, versioned policies compiled to actions, outbox-driven workers, idempotent jobs.
+- **Media Engine** (§23): sandboxed workers (libvips, FFmpeg) with CPU, memory, time and pixel limits; thumbnails, WebP/AVIF, BlurHash/ThumbHash.
+- **Instant Media** (§18) and **Adaptive Delivery** (§13): variant registry, delivery scoring, bounded transformation profiles, JTP `/delivery` and `/manifests`.
+- **Object Graph** (§16): `object_relations` table, bounded traversal, cycle checks, safe-deletion planning with dry run.
+- **Resource Governor v2** (§17): EMA-smoothed signals, Performance/Balanced/Protection/Critical/Recovery modes with hysteresis, priority classes 0–4, cgroup awareness.
+
+## Stage 4 — Transfer efficiency
+
+- **Delta Transfer** (§14): FastCDC (256 KiB / 1 MiB / 4 MiB starting parameters, tuned by benchmarks), chunk manifests, tenant-scoped chunk registry, JTP `/delta`.
+- **Deduplication** (§26): object-level and chunk-level within a tenant scope, with reference-counted registries and background reconciliation.
+- **Compression** (§27): Zstandard for compressible types, with a block layout that preserves range reads.
+- **Encryption at rest** (§28): envelope encryption (DEK/KEK), chunked AEAD with range support, KMS integration, key rotation.
+- Resumable uploads (JTP `/uploads`), client cache negotiation and prefetch budgets (§15, §24).
+- SDKs (§8): JavaScript (with prefetch scheduler), Rust, Python; then Go, Swift, Kotlin.
+
+## Stage 5 — Scale-out
+
+- PostgreSQL metadata store with the same `MetadataStore` contract (§5.2).
+- **Portable Objects** (§19): backend registry (remote node, S3, R2, MinIO), placement registry, resumable migration with rollback and residency rules.
+- **Cluster** (§30): storage nodes, replication workers, placement, rebalancing, self-healing (§21.4).
+- Smart Cache L1/L2 (§22), Semantic Search with FTS5/PG FTS then local embeddings (§20).
+- Console (§5.6): React, TypeScript, Vite, TanStack.
+
+## Principles that gate every stage
+
+- A feature is advertised (S3 table, JTP capabilities) only once it is
+  implemented **and** covered by tests.
+- No home-grown cryptography, transport or compression.
+- Integrity before speed: a feature that can lose or corrupt data does not ship.

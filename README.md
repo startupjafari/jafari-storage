@@ -1,0 +1,167 @@
+# Jafari Storage
+
+**Beyond Object Storage.** *Store smarter. Deliver faster.*
+
+Jafari Storage is a self-hosted, S3-compatible object storage engine written
+in Rust by Jafari Technologies. The long-term goal is an intelligent file
+infrastructure: storage that understands why an object exists (intents), how
+objects relate (object graph) and how they should be delivered (adaptive
+delivery, delta transfer), within the limits of the hardware it runs on
+(resource governor). The first integration target is **StudentHub**.
+
+> **Status: 0.1.0, stage 1 (standalone foundation).** The storage engine,
+> metadata store, SigV4 security and the core S3 API are implemented and
+> tested against the official AWS SDK for Rust and boto3. The intelligence
+> layer (intents, adaptive delivery, delta transfer, media engine, …) is
+> designed but **not implemented yet** — see [ROADMAP.md](ROADMAP.md).
+> Full Amazon S3 compatibility is not claimed; see the
+> [compatibility table](docs/api/s3-compatibility.md).
+
+## What works today
+
+* **S3 API (path-style):** buckets, objects, ranges, conditional reads and
+  writes, metadata, tagging, copy, batch delete, ListObjects V1/V2, multipart
+  uploads, versioning with delete markers, presigned URLs.
+* **Security:** AWS SigV4 (header, presigned, signed and unsigned
+  `aws-chunked` streaming with trailers), verified as the payload streams.
+  Secrets are sealed with AES-256-GCM. Roles and per-key bucket scopes are
+  enforced, the admin plane is separate, and secrets never reach the logs.
+* **Integrity first:** streaming writes are hashed with BLAKE3, fsynced and
+  atomically placed behind a journal, with crash recovery on start-up.
+  Verify-on-read refuses to serve corrupted bytes, and `jafari-storage verify`
+  scrubs everything.
+* **Efficiency:** bodies stream with back-pressure (no whole-object
+  buffering), multipart completion and CopyObject are metadata-only
+  (reference-counted blobs), and indexed cursor pagination is used everywhere.
+* **Operations:** Prometheus metrics, health probes, an admin API, GC with a
+  grace period, expiry of abandoned uploads, online metadata backup, graceful
+  shutdown, a data-directory lock, Docker and systemd units.
+
+## Quick start
+
+Requirements: Linux, macOS or WSL2 with Rust 1.100+ (pinned in
+`rust-toolchain.toml`).
+
+```bash
+cargo build --release -p storage-server
+
+# create the data directory, master key and a first owner key (printed once)
+./target/release/jafari-storage --config config/development.toml init
+
+# run
+./target/release/jafari-storage --config config/development.toml serve
+```
+
+Data plane: `http://127.0.0.1:9000` (S3 and JTP). Control plane:
+`http://127.0.0.1:9001` (`/health/ready`, `/metrics`, `/admin/v1/*`).
+
+### Use it from S3 clients
+
+AWS CLI:
+
+```bash
+export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… AWS_DEFAULT_REGION=us-east-1
+aws --endpoint-url http://127.0.0.1:9000 s3 mb s3://studenthub
+aws --endpoint-url http://127.0.0.1:9000 s3 cp ./photo.jpg s3://studenthub/posts/123/photo.jpg
+```
+
+boto3 (`signature_version="s3v4"` is needed for presigned URLs, because SigV2
+is intentionally unsupported):
+
+```python
+import boto3
+from botocore.config import Config
+
+s3 = boto3.client(
+    "s3",
+    endpoint_url="http://127.0.0.1:9000",
+    region_name="us-east-1",
+    config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+)
+```
+
+AWS SDK for Rust / JavaScript: set the endpoint, the region and
+`forcePathStyle: true`.
+
+Jafari extension: send `x-jafari-intent: social-feed` (or another intent name)
+on uploads. It is validated, stored, returned on reads and emitted in
+events. Intent *policies* arrive in a later stage.
+
+### Docker
+
+```bash
+cp .env.example .env    # set real secrets
+docker compose -f deployments/compose/docker-compose.yml --env-file .env up -d
+```
+
+## CLI
+
+```text
+jafari-storage serve                      run the server (default)
+jafari-storage init                       initialise and print the first owner key
+jafari-storage keys create --role owner|read-write|read-only [--bucket b]...
+jafari-storage keys list | disable <id> | enable <id> | delete <id>
+jafari-storage verify                     re-read every blob and check BLAKE3
+jafari-storage gc                         one garbage-collection pass (server stopped)
+jafari-storage backup <file>              consistent metadata backup (safe while running)
+jafari-storage config                     print effective configuration (secrets redacted)
+```
+
+## Configuration
+
+Defaults are overridden by a TOML file (`--config` or `JAFARI_CONFIG`), which
+is overridden by `JAFARI_*` environment variables, using `__` between section
+and key. Every key is documented in [config/default.toml](config/default.toml).
+
+```bash
+JAFARI_SERVER__LISTEN=0.0.0.0:9000
+JAFARI_ADMIN__TOKEN=…                      # enables /admin/v1
+JAFARI_BOOTSTRAP__ROOT_ACCESS_KEY=…        # optional bootstrap owner key
+JAFARI_BOOTSTRAP__ROOT_SECRET_KEY=…
+JAFARI_SECURITY__MASTER_KEY=…              # base64, 32 bytes (else a key file is generated)
+```
+
+**Back up the master key.** It seals access-key secrets; object data does
+not depend on it, but existing keys cannot be used without it.
+
+## Repository layout
+
+```text
+crates/
+  storage-core       domain model, invariants, ports, services, listing, governor
+  storage-checksum   S3 checksums and hashing helpers
+  storage-engine     local file-system blob store (staging, fsync, atomic rename, verify)
+  storage-metadata   SQLite metadata store (WAL, single writer, migrations)
+  storage-auth       SigV4, aws-chunked decoding, sealed secrets, policies
+  storage-s3         S3 API handlers and XML
+  storage-api        gateway: data/admin routers, connection handling, metrics
+services/
+  storage-server     configuration, recovery, maintenance, `jafari-storage` binary
+tests/s3-compatibility  end-to-end tests with the official AWS SDK for Rust
+config/  deployments/  docs/
+```
+
+## Testing
+
+```bash
+cargo test --workspace        # unit + integration (starts in-process servers)
+cargo clippy --workspace --all-targets
+```
+
+The suite includes the official AWS SigV4 test vectors, metadata invariant
+tests (reference counts, versioning, GC safety), engine crash and corruption
+tests, and an end-to-end S3 suite through `aws-sdk-s3`. That suite covers
+streaming checksums, presigned URLs, multipart, versioning, recovery after
+simulated crashes, concurrent writers, GC and on-disk corruption detection.
+
+## Documentation
+
+* [ARCHITECTURE.md](ARCHITECTURE.md) — design, write protocol, recovery, data model
+* [docs/api/s3-compatibility.md](docs/api/s3-compatibility.md) — S3 compatibility table
+* [docs/protocols/JTP-SPEC.md](docs/protocols/JTP-SPEC.md) — Jafari Transfer Protocol (draft)
+* [ROADMAP.md](ROADMAP.md) · [SECURITY.md](SECURITY.md) · [DEVELOPMENT.md](DEVELOPMENT.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md)
+
+## License
+
+Proposed: Apache License 2.0 (see [LICENSE](LICENSE)). The final licensing
+decision rests with the owner, Mehman Jafari.

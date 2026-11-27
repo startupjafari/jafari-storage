@@ -1,0 +1,249 @@
+//! The storage service: orchestration of the durable write and read paths.
+
+use std::sync::Arc;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+
+use crate::errors::{Result, StorageError};
+use crate::object::{ExpectedChecksum, PayloadIntegrity};
+use crate::ports::{BlobStore, MetadataStore, NewBlob, StagedBlob, WriteOptions};
+use crate::types::{BlobId, Bucket, ByteStream, ObjectChecksum, RequestContext, TenantId};
+
+/// Hard limits enforced by the core, independent of the protocol in use.
+#[derive(Debug, Clone)]
+pub struct CoreLimits {
+    pub max_object_size: u64,
+    pub max_part_size: u64,
+    pub min_part_size: u64,
+    pub max_parts: u32,
+    /// Verify BLAKE3 while streaming whole blobs to clients.
+    pub verify_on_read: bool,
+}
+
+impl Default for CoreLimits {
+    fn default() -> Self {
+        Self {
+            max_object_size: 5 * 1024 * 1024 * 1024 * 1024,
+            max_part_size: 5 * 1024 * 1024 * 1024,
+            min_part_size: 5 * 1024 * 1024,
+            max_parts: 10_000,
+            verify_on_read: true,
+        }
+    }
+}
+
+/// Jafari Storage Core service. Cheap to share behind an `Arc`.
+pub struct StorageCore {
+    pub(crate) meta: Arc<dyn MetadataStore>,
+    pub(crate) blobs: Arc<dyn BlobStore>,
+    pub(crate) limits: CoreLimits,
+    pub(crate) region: String,
+}
+
+/// Result of the ingest pipeline: a durable, placed, *pending* blob (or none
+/// for empty payloads) plus the digests computed on the way.
+pub(crate) struct Ingested {
+    pub blob: Option<StagedBlob>,
+    pub size: u64,
+    pub md5: [u8; 16],
+    pub blake3: String,
+    pub checksum: Option<ObjectChecksum>,
+}
+
+impl StorageCore {
+    pub fn new(
+        meta: Arc<dyn MetadataStore>,
+        blobs: Arc<dyn BlobStore>,
+        limits: CoreLimits,
+        region: impl Into<String>,
+    ) -> Self {
+        Self {
+            meta,
+            blobs,
+            limits,
+            region: region.into(),
+        }
+    }
+
+    pub fn metadata(&self) -> &Arc<dyn MetadataStore> {
+        &self.meta
+    }
+
+    pub fn blob_store(&self) -> &Arc<dyn BlobStore> {
+        &self.blobs
+    }
+
+    pub fn limits(&self) -> &CoreLimits {
+        &self.limits
+    }
+
+    pub fn region(&self) -> &str {
+        &self.region
+    }
+
+    /// Resolve a bucket by name and enforce tenant isolation.
+    pub async fn bucket_for(&self, ctx: &RequestContext, name: &str) -> Result<Bucket> {
+        let bucket =
+            self.meta
+                .get_bucket(name)
+                .await?
+                .ok_or_else(|| StorageError::NoSuchBucket {
+                    bucket: name.to_owned(),
+                })?;
+        if bucket.tenant_id != ctx.tenant_id {
+            return Err(StorageError::AccessDenied(
+                "bucket belongs to another tenant".into(),
+            ));
+        }
+        Ok(bucket)
+    }
+
+    /// The durable ingest pipeline:
+    ///
+    /// 1. stream the payload into staging while hashing (bounded memory),
+    /// 2. verify size and every digest the client committed to,
+    /// 3. journal the blob as `pending` in the metadata store,
+    /// 4. atomically place it in permanent storage.
+    ///
+    /// The caller must then reference the blob in a metadata transaction or
+    /// call [`StorageCore::release_pending`]. If the process crashes in between,
+    /// start-up recovery finds the `pending` journal entry and removes the bytes.
+    pub(crate) async fn ingest(
+        &self,
+        tenant_id: &TenantId,
+        body: ByteStream,
+        expected_size: Option<u64>,
+        max_size: u64,
+        integrity: &PayloadIntegrity,
+    ) -> Result<Ingested> {
+        if let Some(size) = expected_size
+            && size > max_size
+        {
+            return Err(StorageError::EntityTooLarge { max: max_size });
+        }
+        let options = WriteOptions {
+            expected_size,
+            max_size,
+            compute_md5: true,
+            compute_sha256: integrity.sha256.is_some(),
+            checksum: integrity.checksum.as_ref().map(|c| c.algorithm),
+        };
+        let staged = self.blobs.stage(body, options).await?;
+
+        let verified = verify_integrity(&staged, integrity);
+        let checksum = match verified {
+            Ok(checksum) => checksum,
+            Err(err) => {
+                self.discard_staged(&staged.blob_id).await;
+                return Err(err);
+            }
+        };
+        let md5 = staged
+            .md5
+            .ok_or_else(|| StorageError::internal("engine did not compute md5"))?;
+
+        if staged.size == 0 {
+            // Empty objects need no physical blob.
+            self.discard_staged(&staged.blob_id).await;
+            return Ok(Ingested {
+                blob: None,
+                size: 0,
+                md5,
+                blake3: staged.blake3,
+                checksum,
+            });
+        }
+
+        let journal = NewBlob {
+            id: staged.blob_id.clone(),
+            tenant_id: tenant_id.clone(),
+            size: staged.size,
+            blake3: staged.blake3.clone(),
+        };
+        if let Err(err) = self.meta.insert_pending_blob(&journal).await {
+            self.discard_staged(&staged.blob_id).await;
+            return Err(err);
+        }
+        if let Err(err) = self.blobs.place(&staged).await {
+            self.release_pending(&staged.blob_id).await;
+            return Err(err);
+        }
+        Ok(Ingested {
+            size: staged.size,
+            md5,
+            blake3: staged.blake3.clone(),
+            checksum,
+            blob: Some(staged),
+        })
+    }
+
+    async fn discard_staged(&self, blob_id: &BlobId) {
+        if let Err(err) = self.blobs.discard_staged(blob_id).await {
+            tracing::warn!(%blob_id, error = %err, "failed to discard staged blob; recovery will remove it");
+        }
+    }
+
+    /// Best-effort cleanup of a pending blob whose commit failed. Anything left
+    /// behind is reclaimed by recovery, so failures are only logged.
+    pub(crate) async fn release_pending(&self, blob_id: &BlobId) {
+        if let Err(err) = self.blobs.delete(blob_id).await {
+            tracing::warn!(%blob_id, error = %err, "failed to delete uncommitted blob; recovery will retry");
+            return;
+        }
+        if let Err(err) = self.meta.delete_pending_blob(blob_id).await {
+            tracing::warn!(%blob_id, error = %err, "failed to forget uncommitted blob; recovery will retry");
+        }
+    }
+}
+
+/// Compare everything the client committed to against what was computed.
+fn verify_integrity(
+    staged: &StagedBlob,
+    integrity: &PayloadIntegrity,
+) -> Result<Option<ObjectChecksum>> {
+    if let Some(expected) = integrity.content_md5
+        && staged.md5 != Some(expected)
+    {
+        return Err(StorageError::BadDigest);
+    }
+    if let Some(expected) = integrity.sha256
+        && staged.sha256 != Some(expected)
+    {
+        return Err(StorageError::ContentSha256Mismatch);
+    }
+    let Some(spec) = &integrity.checksum else {
+        return Ok(None);
+    };
+    let computed = staged
+        .checksum
+        .clone()
+        .ok_or_else(|| StorageError::internal("engine did not compute requested checksum"))?;
+    let expected = match &spec.expected {
+        ExpectedChecksum::ComputeOnly => None,
+        ExpectedChecksum::Value(value) => Some(value.clone()),
+        ExpectedChecksum::Trailer(slot) => Some(slot.get().cloned().ok_or_else(|| {
+            StorageError::MalformedBody(format!(
+                "the {} trailer was announced but not sent",
+                spec.algorithm.header_name()
+            ))
+        })?),
+    };
+    if let Some(expected) = expected {
+        let expected_raw = BASE64.decode(expected.trim()).map_err(|_| {
+            StorageError::InvalidArgument(format!(
+                "value for {} is not valid base64",
+                spec.algorithm.header_name()
+            ))
+        })?;
+        let computed_raw = BASE64
+            .decode(&computed.value)
+            .map_err(|_| StorageError::internal("computed checksum is not base64"))?;
+        if expected_raw != computed_raw {
+            return Err(StorageError::ChecksumMismatch {
+                algorithm: spec.algorithm.as_str(),
+            });
+        }
+    }
+    Ok(Some(computed))
+}

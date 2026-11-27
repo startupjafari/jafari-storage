@@ -1,0 +1,221 @@
+//! Minimal, allocation-friendly XML writer plus request-document parsing.
+//!
+//! Responses are written by hand to control the exact S3 wire format.
+//! Request documents are parsed with quick-xml, which does not resolve
+//! external entities or DTDs (no XXE), and body size is capped upstream.
+
+use std::fmt::Write as _;
+use std::time::SystemTime;
+
+use chrono::{DateTime, Utc};
+use serde::de::DeserializeOwned;
+
+use crate::error::S3Error;
+
+pub const S3_NAMESPACE: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
+
+pub struct XmlWriter {
+    buf: String,
+}
+
+impl XmlWriter {
+    pub fn new() -> Self {
+        Self {
+            buf: String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"),
+        }
+    }
+
+    /// Open the root element with the S3 namespace.
+    pub fn root(&mut self, name: &str) {
+        let _ = write!(self.buf, "<{name} xmlns=\"{S3_NAMESPACE}\">");
+    }
+
+    pub fn open(&mut self, name: &str) {
+        let _ = write!(self.buf, "<{name}>");
+    }
+
+    pub fn close(&mut self, name: &str) {
+        let _ = write!(self.buf, "</{name}>");
+    }
+
+    pub fn element(&mut self, name: &str, text: &str) {
+        self.open(name);
+        escape_into(&mut self.buf, text);
+        self.close(name);
+    }
+
+    pub fn text(&mut self, text: &str) {
+        escape_into(&mut self.buf, text);
+    }
+
+    pub fn element_opt(&mut self, name: &str, text: Option<&str>) {
+        if let Some(text) = text {
+            self.element(name, text);
+        }
+    }
+
+    pub fn finish(self) -> String {
+        self.buf
+    }
+}
+
+fn escape_into(out: &mut String, text: &str) {
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            '\t' | '\n' | '\r' => out.push(ch),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "&#x{:X};", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+}
+
+/// `2026-01-01T12:00:00.000Z`
+pub fn iso8601(time: DateTime<Utc>) -> String {
+    time.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+}
+
+/// RFC 7231 HTTP-date.
+pub fn http_date(time: DateTime<Utc>) -> String {
+    httpdate::fmt_http_date(SystemTime::from(time))
+}
+
+pub fn quoted_etag(etag: &str) -> String {
+    format!("\"{etag}\"")
+}
+
+/// Parse a request XML document into `T`.
+pub fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, S3Error> {
+    let text = std::str::from_utf8(body)
+        .map_err(|_| S3Error::malformed_xml("The XML you provided was not valid UTF-8."))?;
+    if text.contains("<!DOCTYPE") || text.contains("<!ENTITY") {
+        return Err(S3Error::malformed_xml(
+            "Document type declarations are not allowed.",
+        ));
+    }
+    quick_xml::de::from_str(text).map_err(|err| {
+        tracing::debug!(error = %err, "malformed XML request body");
+        S3Error::malformed_xml(
+            "The XML you provided was not well-formed or did not validate against our published schema.",
+        )
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Request documents
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, serde::Deserialize)]
+pub struct CreateBucketConfiguration {
+    #[serde(rename = "LocationConstraint")]
+    pub location_constraint: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct VersioningConfiguration {
+    #[serde(rename = "Status")]
+    pub status: Option<String>,
+    #[serde(rename = "MfaDelete")]
+    pub mfa_delete: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct Delete {
+    #[serde(rename = "Object", default)]
+    pub objects: Vec<ObjectIdentifier>,
+    #[serde(rename = "Quiet")]
+    pub quiet: Option<bool>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct ObjectIdentifier {
+    #[serde(rename = "Key")]
+    pub key: String,
+    #[serde(rename = "VersionId")]
+    pub version_id: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct CompleteMultipartUpload {
+    #[serde(rename = "Part", default)]
+    pub parts: Vec<CompletedPart>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct CompletedPart {
+    #[serde(rename = "PartNumber")]
+    pub part_number: u32,
+    #[serde(rename = "ETag")]
+    pub etag: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct Tagging {
+    #[serde(rename = "TagSet")]
+    pub tag_set: TagSet,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct TagSet {
+    #[serde(rename = "Tag", default)]
+    pub tags: Vec<TagXml>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct TagXml {
+    #[serde(rename = "Key")]
+    pub key: String,
+    #[serde(rename = "Value", default)]
+    pub value: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escapes_text() {
+        let mut xml = XmlWriter::new();
+        xml.element("Key", "a<b>&\"c'\u{1}");
+        assert!(
+            xml.finish()
+                .ends_with("<Key>a&lt;b&gt;&amp;&quot;c&apos;&#x1;</Key>")
+        );
+    }
+
+    #[test]
+    fn parses_delete_document() {
+        let doc: Delete = parse(
+            br#"<Delete xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Quiet>true</Quiet>
+                <Object><Key>a</Key></Object><Object><Key>b</Key><VersionId>v1</VersionId></Object></Delete>"#,
+        )
+        .unwrap();
+        assert_eq!(doc.objects.len(), 2);
+        assert_eq!(doc.quiet, Some(true));
+        assert_eq!(doc.objects[1].version_id.as_deref(), Some("v1"));
+    }
+
+    #[test]
+    fn rejects_entities() {
+        let result: Result<Delete, _> = parse(
+            br#"<?xml version="1.0"?><!DOCTYPE x [<!ENTITY e SYSTEM "file:///etc/passwd">]><Delete><Object><Key>&e;</Key></Object></Delete>"#,
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn parses_complete_multipart() {
+        let doc: CompleteMultipartUpload = parse(
+            br#"<CompleteMultipartUpload><Part><ETag>"abc"</ETag><PartNumber>1</PartNumber><ChecksumCRC32>x</ChecksumCRC32></Part></CompleteMultipartUpload>"#,
+        )
+        .unwrap();
+        assert_eq!(doc.parts[0].part_number, 1);
+        assert_eq!(doc.parts[0].etag, "\"abc\"");
+    }
+}

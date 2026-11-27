@@ -1,0 +1,48 @@
+# Jafari Storage — systemd unit (standalone mode).
+#
+# Install:
+#   useradd --system --home /var/lib/jafari --shell /usr/sbin/nologin jafari
+#   install -m 0755 target/release/jafari-storage /usr/local/bin/
+#   install -m 0640 -o root -g jafari config/standalone.toml /etc/jafari/config.toml
+#   install -m 0600 -o root -g root .env /etc/jafari/jafari.env   # secrets
+#   systemctl enable --now jafari-storage
+
+[Unit]
+Description=Jafari Storage — intelligent object storage
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jafari
+Group=jafari
+Environment=JAFARI_CONFIG=/etc/jafari/config.toml
+EnvironmentFile=-/etc/jafari/jafari.env
+ExecStart=/usr/local/bin/jafari-storage serve
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=45s
+LimitNOFILE=1048576
+
+StateDirectory=jafari
+WorkingDirectory=/var/lib/jafari
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/jafari
+
+[Install]
+WantedBy=multi-user.target

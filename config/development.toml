@@ -1,0 +1,20 @@
+# Jafari Storage — local development profile.
+#   cargo run -p storage-server -- --config config/development.toml
+
+[server]
+listen = "127.0.0.1:9000"
+
+[admin]
+listen = "127.0.0.1:9001"
+
+[storage]
+data_dir = "./data"
+durability = "relaxed"
+min_free_bytes = 0
+
+[maintenance]
+gc_grace_period_secs = 60
+
+[logging]
+level = "debug,sqlx=warn,hyper=info,jafari::access=info"
+format = "pretty"

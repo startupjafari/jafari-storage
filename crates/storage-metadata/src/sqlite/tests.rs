@@ -1,0 +1,365 @@
+//! Invariant tests for the SQLite metadata store: versioning semantics,
+//! reference counting and garbage-collection safety.
+
+use chrono::{Duration, Utc};
+use storage_core::ports::{
+    AttachPart, CommitVersion, DeleteObjectRequest, KeyStart, MetadataStore, NewBlob,
+    SegmentSource, VersionStart, WritePrecondition,
+};
+use storage_core::types::{
+    BlobId, Bucket, BucketId, MultipartUpload, ObjectAttributes, TenantId, UserId, VersioningState,
+};
+
+use super::{SqliteConfig, SqliteMetadataStore};
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    store: SqliteMetadataStore,
+    tenant: TenantId,
+    bucket: Bucket,
+}
+
+async fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteMetadataStore::open(SqliteConfig::new(dir.path().join("meta.db")))
+        .await
+        .unwrap();
+    let tenant = TenantId::from_raw("ten_test");
+    let user = UserId::from_raw("usr_test");
+    store.ensure_tenant(&tenant, "test").await.unwrap();
+    store.ensure_user(&user, &tenant, "test").await.unwrap();
+    let bucket = Bucket {
+        id: BucketId::generate(),
+        tenant_id: tenant.clone(),
+        owner_id: user,
+        name: "bucket".into(),
+        region: "us-east-1".into(),
+        versioning: VersioningState::Unversioned,
+        created_at: Utc::now(),
+    };
+    store.insert_bucket(&bucket).await.unwrap();
+    Fixture {
+        _dir: dir,
+        store,
+        tenant,
+        bucket,
+    }
+}
+
+impl Fixture {
+    async fn pending_blob(&self) -> BlobId {
+        let id = BlobId::generate();
+        self.store
+            .insert_pending_blob(&NewBlob {
+                id: id.clone(),
+                tenant_id: self.tenant.clone(),
+                size: 10,
+                blake3: "00".into(),
+            })
+            .await
+            .unwrap();
+        id
+    }
+
+    fn commit(&self, key: &str, segments: Vec<SegmentSource>) -> CommitVersion {
+        CommitVersion {
+            tenant_id: self.tenant.clone(),
+            bucket_id: self.bucket.id.clone(),
+            bucket_name: self.bucket.name.clone(),
+            key: key.into(),
+            size: 10 * segments.len() as u64,
+            etag: "etag".into(),
+            content_hash: None,
+            checksum: None,
+            attributes: ObjectAttributes::default(),
+            tags: Vec::new(),
+            segments,
+            parts_count: None,
+            precondition: WritePrecondition::default(),
+            completes_upload: None,
+        }
+    }
+
+    async fn put(&self, key: &str) -> (BlobId, String) {
+        let blob = self.pending_blob().await;
+        let committed = self
+            .store
+            .commit_version(self.commit(key, vec![SegmentSource::Pending(blob.clone())]))
+            .await
+            .unwrap();
+        (blob, committed.version_id)
+    }
+
+    async fn ref_count(&self, blob: &BlobId) -> i64 {
+        sqlx::query_scalar("SELECT ref_count FROM blobs WHERE id = ?")
+            .bind(blob.as_str())
+            .fetch_one(&self.store.reader)
+            .await
+            .unwrap()
+    }
+
+    async fn delete(
+        &self,
+        key: &str,
+        version: Option<&str>,
+    ) -> storage_core::ports::DeleteObjectOutcome {
+        self.store
+            .delete_object(DeleteObjectRequest {
+                tenant_id: self.tenant.clone(),
+                bucket_id: self.bucket.id.clone(),
+                bucket_name: self.bucket.name.clone(),
+                key: key.into(),
+                version_id: version.map(str::to_owned),
+            })
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn overwrite_in_unversioned_bucket_releases_old_blob() {
+    let f = fixture().await;
+    let (first, v1) = f.put("k").await;
+    assert_eq!(v1, "null");
+    let (second, _) = f.put("k").await;
+    assert_eq!(f.ref_count(&first).await, 0);
+    assert_eq!(f.ref_count(&second).await, 1);
+
+    let latest = f
+        .store
+        .get_version(&f.bucket.id, "k", None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(latest.segments[0].blob_id, second);
+    assert_eq!(f.store.stats().await.unwrap().object_versions, 1);
+}
+
+#[tokio::test]
+async fn versioned_bucket_keeps_history_and_delete_markers() {
+    let f = fixture().await;
+    f.store
+        .set_bucket_versioning(&f.bucket.id, VersioningState::Enabled)
+        .await
+        .unwrap();
+    let (b1, v1) = f.put("k").await;
+    let (b2, v2) = f.put("k").await;
+    assert_ne!(v1, v2);
+    assert_eq!(f.ref_count(&b1).await, 1);
+    assert_eq!(f.ref_count(&b2).await, 1);
+
+    let marker = f.delete("k", None).await;
+    assert!(marker.delete_marker);
+    let latest = f
+        .store
+        .get_version(&f.bucket.id, "k", None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(latest.is_delete_marker);
+    // Listing hides the key, version listing shows everything newest-first.
+    let objects = f
+        .store
+        .scan_objects(
+            &f.bucket.id,
+            &KeyStart {
+                key: String::new(),
+                inclusive: true,
+            },
+            None,
+            10,
+        )
+        .await
+        .unwrap();
+    assert!(objects.is_empty());
+    let versions = f
+        .store
+        .scan_versions(
+            &f.bucket.id,
+            &VersionStart {
+                key: String::new(),
+                after_seq: None,
+                inclusive_key: true,
+            },
+            None,
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(versions.len(), 3);
+    assert!(versions[0].is_delete_marker && versions[0].is_latest);
+    assert_eq!(versions[1].version_id, v2);
+    assert_eq!(versions[2].version_id, v1);
+
+    // Removing the marker promotes the previous version back to latest.
+    f.delete("k", marker.version_id.as_deref()).await;
+    let latest = f
+        .store
+        .get_version(&f.bucket.id, "k", None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(latest.version_id, v2);
+    assert!(latest.is_latest);
+
+    // Permanently deleting a version releases its blob.
+    f.delete("k", Some(&v1)).await;
+    assert_eq!(f.ref_count(&b1).await, 0);
+}
+
+#[tokio::test]
+async fn copy_shares_blobs_and_gc_waits_for_last_reference() {
+    let f = fixture().await;
+    let (blob, _) = f.put("src").await;
+    f.store
+        .commit_version(f.commit("dst", vec![SegmentSource::Existing(blob.clone())]))
+        .await
+        .unwrap();
+    assert_eq!(f.ref_count(&blob).await, 2);
+
+    f.delete("src", None).await;
+    assert_eq!(f.ref_count(&blob).await, 1);
+    let claimed = f
+        .store
+        .claim_garbage_blobs(Utc::now() + Duration::hours(1), 100)
+        .await
+        .unwrap();
+    assert!(
+        claimed.is_empty(),
+        "a referenced blob must never be claimed"
+    );
+
+    f.delete("dst", None).await;
+    // Within the grace period nothing is claimed…
+    let claimed = f
+        .store
+        .claim_garbage_blobs(Utc::now() - Duration::hours(1), 100)
+        .await
+        .unwrap();
+    assert!(claimed.is_empty());
+    // …afterwards the blob is claimed exactly once.
+    let claimed = f
+        .store
+        .claim_garbage_blobs(Utc::now() + Duration::hours(1), 100)
+        .await
+        .unwrap();
+    assert_eq!(claimed.len(), 1);
+    f.store
+        .purge_blobs(std::slice::from_ref(&blob))
+        .await
+        .unwrap();
+    assert_eq!(f.store.stats().await.unwrap().blobs, 0);
+}
+
+#[tokio::test]
+async fn preconditions_are_atomic() {
+    let f = fixture().await;
+    let mut commit = f.commit("k", vec![]);
+    commit.precondition.if_none_match_any = true;
+    f.store.commit_version(commit.clone()).await.unwrap();
+    assert!(matches!(
+        f.store.commit_version(commit).await,
+        Err(storage_core::StorageError::PreconditionFailed)
+    ));
+    let mut commit = f.commit("k", vec![]);
+    commit.precondition.if_match = Some(vec!["\"other\"".into()]);
+    assert!(matches!(
+        f.store.commit_version(commit).await,
+        Err(storage_core::StorageError::PreconditionFailed)
+    ));
+}
+
+#[tokio::test]
+async fn multipart_completion_keeps_chosen_parts_only() {
+    let f = fixture().await;
+    let upload = MultipartUpload {
+        upload_id: "up1".into(),
+        tenant_id: f.tenant.clone(),
+        bucket_id: f.bucket.id.clone(),
+        owner_id: f.bucket.owner_id.clone(),
+        key: "big".into(),
+        attributes: ObjectAttributes::default(),
+        tags: vec![],
+        checksum_algorithm: None,
+        initiated: Utc::now(),
+    };
+    f.store.insert_upload(&upload).await.unwrap();
+    let mut blobs = Vec::new();
+    for part_number in 1..=3 {
+        let blob = f.pending_blob().await;
+        f.store
+            .attach_part(AttachPart {
+                upload_id: "up1".into(),
+                part_number,
+                blob: Some(blob.clone()),
+                size: 10,
+                etag: format!("e{part_number}"),
+                blake3: "00".into(),
+                checksum: None,
+            })
+            .await
+            .unwrap();
+        blobs.push(blob);
+    }
+    // Re-uploading part 2 releases the first attempt.
+    let replacement = f.pending_blob().await;
+    f.store
+        .attach_part(AttachPart {
+            upload_id: "up1".into(),
+            part_number: 2,
+            blob: Some(replacement.clone()),
+            size: 10,
+            etag: "e2b".into(),
+            blake3: "00".into(),
+            checksum: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(f.ref_count(&blobs[1]).await, 0);
+
+    let mut commit = f.commit(
+        "big",
+        vec![
+            SegmentSource::Existing(blobs[0].clone()),
+            SegmentSource::Existing(replacement.clone()),
+        ],
+    );
+    commit.completes_upload = Some("up1".into());
+    f.store.commit_version(commit.clone()).await.unwrap();
+    assert_eq!(f.ref_count(&blobs[0]).await, 1);
+    assert_eq!(f.ref_count(&replacement).await, 1);
+    assert_eq!(f.ref_count(&blobs[2]).await, 0, "unused part is released");
+    assert!(f.store.get_upload("up1").await.unwrap().is_none());
+    // Completing twice fails cleanly.
+    assert!(matches!(
+        f.store.commit_version(commit).await,
+        Err(storage_core::StorageError::NoSuchUpload { .. })
+    ));
+}
+
+#[tokio::test]
+async fn bucket_delete_requires_empty_bucket() {
+    let f = fixture().await;
+    f.put("k").await;
+    assert!(matches!(
+        f.store.delete_bucket(&f.bucket).await,
+        Err(storage_core::StorageError::BucketNotEmpty { .. })
+    ));
+    f.delete("k", None).await;
+    f.store.delete_bucket(&f.bucket).await.unwrap();
+    assert!(f.store.get_bucket("bucket").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn outbox_records_events_transactionally() {
+    let f = fixture().await;
+    f.put("k").await;
+    let events = f.store.fetch_outbox(10).await.unwrap();
+    let kinds: Vec<_> = events.iter().map(|e| e.event.kind()).collect();
+    assert_eq!(kinds, ["BucketCreated", "ObjectCreated"]);
+    f.store
+        .complete_outbox(&events.iter().map(|e| e.id).collect::<Vec<_>>())
+        .await
+        .unwrap();
+    assert!(f.store.fetch_outbox(10).await.unwrap().is_empty());
+}

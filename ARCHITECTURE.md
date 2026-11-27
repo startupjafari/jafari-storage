@@ -1,0 +1,232 @@
+# Jafari Storage — Architecture
+
+This document describes the architecture as **implemented in 0.1.0**
+(standalone mode) and the seams prepared for what comes next. The target
+architecture for later phases is in [ROADMAP.md](ROADMAP.md).
+
+## 1. Shape of the system
+
+Jafari Storage is a **modular monolith**: one process, several crates with
+strict responsibilities and an acyclic dependency graph. The three planes from
+the product specification are separated logically today and can be split into
+processes later without changing the core.
+
+```text
+                  clients (AWS SDKs, boto3, Jafari SDK)
+                                 │
+        ┌──── data plane :9000 ──┴───────────┐     ┌── control plane :9001 ─┐
+        │ storage-s3  (S3 API, SigV4)        │     │ storage-api admin      │
+        │ storage-api (JTP capabilities)     │     │ /admin/v1  /metrics    │
+        └─────────────────┬──────────────────┘     │ /health/*              │
+                          │                        └───────────┬────────────┘
+                 ┌────────▼────────────────────────────────────▼───┐
+                 │ storage-core: StorageCore services, invariants, │
+                 │ resource governor, events · ports (traits)      │
+                 └───────┬──────────────────────────────┬──────────┘
+                         │ BlobStore                    │ MetadataStore
+                ┌────────▼─────────┐          ┌─────────▼──────────┐
+                │ storage-engine   │          │ storage-metadata   │
+                │ local FS, fsync, │          │ SQLite (WAL),      │
+                │ BLAKE3 verify    │          │ transactional      │
+                └──────────────────┘          └────────────────────┘
+```
+
+### Crates
+
+| Crate | Responsibility | Depends on |
+|---|---|---|
+| `storage-core` | Domain model, invariants, **ports** (`MetadataStore`, `BlobStore`), services (`StorageCore`), listing algorithm, governor, events | — |
+| `storage-checksum` | S3 checksums (CRC32/CRC32C/CRC64NVME/SHA1/SHA256), BLAKE3/MD5/SHA-256 helpers | core |
+| `storage-engine` | `FsBlobStore`: streaming staged writes, atomic placement, verified reads, recovery | core, checksum |
+| `storage-metadata` | `SqliteMetadataStore`: schema, migrations, transactional operations | core |
+| `storage-auth` | SigV4 (header, presigned, `aws-chunked`), sealed secrets, credential cache, policies | core |
+| `storage-s3` | S3 routing, operation handlers, XML, error mapping | core, auth, checksum |
+| `storage-api` | Gateway: data/admin routers, connection loop, metrics exporter | core, auth, s3 |
+| `storage-server` | Config, bootstrap, recovery, maintenance loops, `jafari-storage` binary | all |
+
+**Deviation from the target tree (spec §8):** the `MetadataStore` trait lives
+in `storage-core/src/ports`, not in `storage-metadata/src/traits`. The core
+orchestrates writes across both stores, so it must own both interfaces;
+putting the trait in the adapter crate would create a dependency cycle.
+This is the ports-and-adapters pattern, and it also forbids cycles by
+construction. Crates are only created once they hold real code.
+
+## 2. Durable write path
+
+A successful response means the object is durable according to the
+configured mode (`strict` by default). Renaming a file and committing a
+database transaction can never be one atomic operation, so the write is a
+**journalled two-phase protocol**:
+
+```text
+ client ──► 1. authenticate (SigV4), authorize, admit (governor)
+            2. STAGE   stream body → staging/<blob>.tmp
+                       hash on the fly: BLAKE3 (+ MD5, SHA-256, CRC as needed)
+                       enforce size; fsync file                         [strict]
+            3. VERIFY  Content-MD5, x-amz-content-sha256, x-amz-checksum-*,
+                       aws-chunked chunk/trailer signatures
+            4. JOURNAL INSERT blobs(id, state='pending')          ◄── tx #1
+            5. PLACE   rename(staging → blobs/ab/cd/<blob>); fsync dir   [strict]
+            6. COMMIT  one transaction:                           ◄── tx #2
+                         · bucket versioning + preconditions (If-Match, If-None-Match)
+                         · blob pending → active (ref_count = 1)
+                         · replace "null" version / clear is_latest
+                         · insert version + segments
+                         · outbox event ObjectCreated
+ client ◄── 7. 200 OK + ETag (+ x-amz-version-id, checksum)
+```
+
+**Crash recovery** runs before the node accepts traffic. Nothing can be in
+flight at that moment, so:
+
+| Crash after step | State on disk | Recovery action |
+|---|---|---|
+| 2–3 | file in `staging/` | delete every staging file |
+| 4 | staging file + `pending` row | delete file (both locations) and row |
+| 5 | placed file + `pending` row | same — pending rows are never referenced |
+| 6 | committed | nothing to do |
+| GC between claim and purge | `deleting` row, file maybe deleted | finish the deletion idempotently |
+
+A `pending` blob is never referenced by a version (activation and reference
+happen in the same transaction), so rolling it back can never lose committed
+data. The commit transaction re-checks that the blob is still `pending`, so a
+blob rolled back by a stale-pending sweep can never be committed later.
+
+### Physical layout
+
+```text
+<data_dir>/
+├── blobs/ab/cd/<32-hex blob id>   immutable blobs, 2-level sharding
+├── staging/<blob id>.tmp          in-flight writes only
+├── quarantine/                    reserved for scrubber quarantine
+├── metadata/jafari.db             SQLite (WAL)
+├── keys/master.key                0600, seals access-key secrets
+└── .lock                          exclusive lock held by the serving process
+```
+
+User input never reaches a path: names derive from validated random blob ids
+(`[0-9a-f]{32}`), so path traversal and name collisions are impossible by
+construction.
+
+## 3. Read path
+
+1. Resolve the version in **one read transaction** (row + ordered segments).
+2. Apply delete-marker semantics, conditional headers and the range.
+3. Build a lazy stream over the segments; files are opened one at a time.
+4. Stream in `read_buffer_bytes` chunks. Hyper only polls when the socket can
+   take more data, so memory per download stays bounded (back-pressure). A
+   client disconnect drops the stream and closes the file.
+5. For whole-blob reads the BLAKE3 digest and byte count are verified at the
+   end of each segment. A mismatch fails the stream: the client sees an
+   aborted transfer, never silently corrupted data, and the event is logged.
+
+The governor permit travels inside the response body stream and is released
+only when the last byte is sent.
+
+## 4. Data model
+
+```text
+tenants ─┬─ users ── access_keys (sealed secret, role, bucket scope)
+         └─ buckets ── objects (stable object id per key)
+                         └─ object_versions (seq, version_id, is_latest,
+                              │               is_delete_marker, etag, attrs…)
+                              └─ version_segments (ordinal) ──► blobs (ref_count, state)
+            multipart_uploads ── multipart_parts ──────────────► blobs
+            outbox_events (transactional outbox)
+```
+
+* **Objects reference blobs through ordered segments.** A simple PUT has one
+  segment; a multipart object has one per part; an empty object has none.
+  CompleteMultipartUpload is therefore metadata-only, and CopyObject is
+  zero-copy: it adds references instead of bytes.
+* **Reference counting** (`ref_count`) is maintained inside the same
+  transactions that add or remove references. Foreign keys from
+  `version_segments` and `multipart_parts` to `blobs` are a second safety net:
+  a referenced blob row can never be purged.
+* **Versioning** follows S3: one `null` version per key in unversioned or
+  suspended buckets, generated ids (UUIDv7 hex) when enabled. A partial
+  unique index enforces "at most one latest version per key".
+* **Timestamps** are UTC milliseconds; **identifiers** are prefixed and
+  time-ordered (`obj_…`, `bkt_…`) except blob ids, which are random so that
+  shards fill evenly.
+
+### Blob lifecycle and garbage collection
+
+```text
+stage ─► pending ──commit──► active ──ref_count=0, idle ≥ grace──► deleting ─► purged
+            └──── recovery / stale sweep ─────────────────────────────┘
+```
+
+The GC **claims** candidates with a single `UPDATE … RETURNING` (active,
+`ref_count = 0`, idle for at least `gc_grace_period_secs`), deletes the files,
+then purges the rows. A concurrent copy can only reference `active` blobs,
+so it cannot resurrect a blob being deleted. The grace period protects reads
+that resolved metadata just before the last reference disappeared.
+
+## 5. Listing
+
+Backends implement only ordered range scans (`scan_objects`, `scan_versions`).
+Common-prefix grouping lives in the core: when a key rolls up into a prefix,
+the scan jumps to the prefix's *successor* (the smallest string greater than
+every string with that prefix, computed per code point, which equals UTF-8
+byte order). Collapsing a "directory" of a million keys therefore costs one
+extra indexed query. Continuation tokens are opaque encodings of the
+next scan position. All scans use composite or partial indexes, never
+`OFFSET`.
+
+## 6. Metadata store (SQLite, standalone)
+
+* WAL journal; `synchronous=FULL` in strict mode.
+* **One writer connection** serializes all mutations. This is the "controlled
+  write queue": no `SQLITE_BUSY` storms, and transactions are short.
+* A separate reader pool serves concurrent reads.
+* Every domain mutation is one transaction behind a domain-level trait
+  method (`commit_version`, `attach_part`, `delete_object`, …), so a
+  PostgreSQL implementation can enforce the same invariants.
+* Online backup: `jafari-storage backup <file>` (`VACUUM INTO`).
+
+## 7. Security model
+
+* **Authentication:** AWS SigV4 only (header, presigned, and all three
+  `aws-chunked` streaming variants). Signatures are compared in constant time;
+  the clock-skew window and presign expiry are enforced; SigV2 is refused.
+* **Secrets at rest:** SigV4 needs the plaintext secret, so secrets are
+  sealed with AES-256-GCM under a 256-bit master key, with the access key id as
+  associated data. The master key comes from the environment or a 0600 file.
+* **Authorization:** role (`owner`, `read-write`, `read-only`) plus an
+  optional bucket scope per key, checked at the gateway. Tenant ownership is
+  re-checked by the core on every bucket resolution (defence in depth).
+* **Input hardening:** XML bodies are size-capped, and DTD/entity
+  declarations are rejected (no XXE). Header and metadata limits apply, and
+  header-read timeouts plus connection limits protect against slow-loris.
+  Headers the server cannot honour (SSE, object lock) are rejected instead of
+  ignored.
+* **Logging:** access logs record the path only. Query strings, which can carry
+  presigned signatures, are never logged, and neither are secrets.
+* **Separation:** admin and metrics listen on a separate, loopback-by-default
+  port with a bearer token.
+
+## 8. Resource governor (first iteration)
+
+Separate semaphores bound concurrent uploads and downloads. Admission waits at
+most `admission_timeout_ms`, then the request is shed with `503 SlowDown`
+instead of queueing without limit. Connection counts are capped per listener.
+The adaptive governor (EMA-smoothed CPU, memory, disk and latency signals,
+modes with hysteresis, priority classes for background work) builds on this
+type; see the roadmap.
+
+## 9. Events
+
+Mutations append to `outbox_events` **in the same transaction**, so an event
+cannot be lost between "metadata committed" and "work scheduled". A dispatcher
+delivers events at least once to subscribers. Failures are retried, and after
+10 attempts an event stays as a dead letter for operators. This is the
+integration point for the Intent engine, the media workers and indexing.
+
+## 10. Observability
+
+* `tracing` structured logs, pretty or JSON.
+* Prometheus metrics on the admin port: request counts and latency per S3
+  operation and status, bytes in and out, GC, integrity failures, store and
+  capacity gauges, and rejected connections.
+* `/health/live`, and `/health/ready` (metadata ping plus storage capacity).

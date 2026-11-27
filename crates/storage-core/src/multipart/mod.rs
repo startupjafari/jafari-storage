@@ -1,0 +1,436 @@
+//! Multipart uploads.
+//!
+//! Each part is stored as its own immutable blob. Completing an upload does
+//! **not** copy data: the new object version simply references the part blobs
+//! as ordered segments, so completion is a metadata-only transaction no matter
+//! how large the object is.
+
+use std::collections::HashMap;
+
+use chrono::Utc;
+use md5::{Digest, Md5};
+
+use crate::errors::{Result, StorageError};
+use crate::object::{PayloadIntegrity, common_prefix, exposed_version, normalize_etag};
+use crate::ports::{AttachPart, CommitVersion, SegmentSource, WritePrecondition};
+use crate::service::StorageCore;
+use crate::types::names::{validate_attributes, validate_object_key, validate_tags};
+use crate::types::{
+    Bucket, ByteStream, ChecksumAlgorithm, MultipartPart, MultipartUpload, ObjectAttributes,
+    ObjectChecksum, RequestContext, Tag, ids,
+};
+
+pub struct CreateUploadInput {
+    pub bucket: String,
+    pub key: String,
+    pub attributes: ObjectAttributes,
+    pub tags: Vec<Tag>,
+    pub checksum_algorithm: Option<ChecksumAlgorithm>,
+}
+
+pub struct UploadPartInput {
+    pub bucket: String,
+    pub key: String,
+    pub upload_id: String,
+    pub part_number: u32,
+    pub body: ByteStream,
+    pub content_length: Option<u64>,
+    pub integrity: PayloadIntegrity,
+}
+
+#[derive(Debug, Clone)]
+pub struct UploadPartOutput {
+    pub etag: String,
+    pub checksum: Option<ObjectChecksum>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CompletedPart {
+    pub part_number: u32,
+    pub etag: String,
+}
+
+pub struct CompleteUploadInput {
+    pub bucket: String,
+    pub key: String,
+    pub upload_id: String,
+    pub parts: Vec<CompletedPart>,
+    pub precondition: WritePrecondition,
+}
+
+#[derive(Debug, Clone)]
+pub struct CompleteUploadOutput {
+    pub bucket: Bucket,
+    pub etag: String,
+    pub size: u64,
+    pub version_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PartsPage {
+    pub bucket: Bucket,
+    pub upload: MultipartUpload,
+    pub parts: Vec<MultipartPart>,
+    pub is_truncated: bool,
+    pub next_part_number_marker: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ListUploadsQuery {
+    pub prefix: String,
+    pub delimiter: Option<String>,
+    pub key_marker: Option<String>,
+    pub upload_id_marker: Option<String>,
+    pub max_uploads: u32,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UploadsPage {
+    pub uploads: Vec<MultipartUpload>,
+    pub common_prefixes: Vec<String>,
+    pub is_truncated: bool,
+    pub next_key_marker: Option<String>,
+    pub next_upload_id_marker: Option<String>,
+}
+
+/// S3 multipart ETag: MD5 over the concatenated binary part MD5s, plus `-N`.
+pub fn multipart_etag(part_etags: &[&str]) -> Result<String> {
+    let mut hasher = Md5::new();
+    for etag in part_etags {
+        let raw = hex::decode(etag)
+            .map_err(|_| StorageError::internal(format!("stored part etag {etag} is not hex")))?;
+        hasher.update(&raw);
+    }
+    Ok(format!(
+        "{}-{}",
+        hex::encode(hasher.finalize()),
+        part_etags.len()
+    ))
+}
+
+impl StorageCore {
+    async fn upload_for(
+        &self,
+        ctx: &RequestContext,
+        bucket: &Bucket,
+        key: &str,
+        upload_id: &str,
+    ) -> Result<MultipartUpload> {
+        let no_such_upload = || StorageError::NoSuchUpload {
+            upload_id: upload_id.to_owned(),
+        };
+        let upload = self
+            .meta
+            .get_upload(upload_id)
+            .await?
+            .ok_or_else(no_such_upload)?;
+        if upload.bucket_id != bucket.id || upload.key != key || upload.tenant_id != ctx.tenant_id {
+            return Err(no_such_upload());
+        }
+        Ok(upload)
+    }
+
+    pub async fn create_multipart_upload(
+        &self,
+        ctx: &RequestContext,
+        input: CreateUploadInput,
+    ) -> Result<(Bucket, MultipartUpload)> {
+        validate_object_key(&input.key)?;
+        validate_attributes(&input.attributes)?;
+        validate_tags(&input.tags)?;
+        let bucket = self.bucket_for(ctx, &input.bucket).await?;
+        let upload = MultipartUpload {
+            upload_id: ids::new_upload_id(),
+            tenant_id: ctx.tenant_id.clone(),
+            bucket_id: bucket.id.clone(),
+            owner_id: ctx.user_id.clone(),
+            key: input.key,
+            attributes: input.attributes,
+            tags: input.tags,
+            checksum_algorithm: input.checksum_algorithm,
+            initiated: Utc::now(),
+        };
+        self.meta.insert_upload(&upload).await?;
+        Ok((bucket, upload))
+    }
+
+    pub async fn upload_part(
+        &self,
+        ctx: &RequestContext,
+        input: UploadPartInput,
+    ) -> Result<UploadPartOutput> {
+        if input.part_number == 0 || input.part_number > self.limits.max_parts {
+            return Err(StorageError::invalid_argument(format!(
+                "Part number must be an integer between 1 and {}, inclusive",
+                self.limits.max_parts
+            )));
+        }
+        let bucket = self.bucket_for(ctx, &input.bucket).await?;
+        self.upload_for(ctx, &bucket, &input.key, &input.upload_id)
+            .await?;
+
+        let ingested = self
+            .ingest(
+                &ctx.tenant_id,
+                input.body,
+                input.content_length,
+                self.limits.max_part_size,
+                &input.integrity,
+            )
+            .await?;
+        let etag = hex::encode(ingested.md5);
+        let blob_id = ingested.blob.as_ref().map(|b| b.blob_id.clone());
+        let attach = AttachPart {
+            upload_id: input.upload_id,
+            part_number: input.part_number,
+            blob: blob_id.clone(),
+            size: ingested.size,
+            etag: etag.clone(),
+            blake3: ingested.blake3,
+            checksum: ingested.checksum.clone(),
+        };
+        if let Err(err) = self.meta.attach_part(attach).await {
+            if let Some(blob_id) = &blob_id {
+                self.release_pending(blob_id).await;
+            }
+            return Err(err);
+        }
+        Ok(UploadPartOutput {
+            etag,
+            checksum: ingested.checksum,
+        })
+    }
+
+    pub async fn complete_multipart_upload(
+        &self,
+        ctx: &RequestContext,
+        input: CompleteUploadInput,
+    ) -> Result<CompleteUploadOutput> {
+        let bucket = self.bucket_for(ctx, &input.bucket).await?;
+        let upload = self
+            .upload_for(ctx, &bucket, &input.key, &input.upload_id)
+            .await?;
+        if input.parts.is_empty() {
+            return Err(StorageError::MalformedXml(
+                "you must specify at least one part".into(),
+            ));
+        }
+        if input
+            .parts
+            .windows(2)
+            .any(|w| w[0].part_number >= w[1].part_number)
+        {
+            return Err(StorageError::InvalidPartOrder);
+        }
+
+        let stored = self.all_parts(&input.upload_id).await?;
+        let by_number: HashMap<u32, &MultipartPart> =
+            stored.iter().map(|p| (p.part_number, p)).collect();
+
+        let mut chosen = Vec::with_capacity(input.parts.len());
+        for requested in &input.parts {
+            let part = by_number.get(&requested.part_number).ok_or_else(|| {
+                StorageError::InvalidPart(format!(
+                    "part {} was not uploaded",
+                    requested.part_number
+                ))
+            })?;
+            if normalize_etag(&requested.etag) != part.etag {
+                return Err(StorageError::InvalidPart(format!(
+                    "the ETag of part {} does not match",
+                    requested.part_number
+                )));
+            }
+            chosen.push(*part);
+        }
+        let last = chosen.len() - 1;
+        if chosen[..last]
+            .iter()
+            .any(|p| p.size < self.limits.min_part_size)
+        {
+            return Err(StorageError::EntityTooSmall);
+        }
+        let size: u64 = chosen.iter().map(|p| p.size).sum();
+        if size > self.limits.max_object_size {
+            return Err(StorageError::EntityTooLarge {
+                max: self.limits.max_object_size,
+            });
+        }
+        let etags: Vec<&str> = chosen.iter().map(|p| p.etag.as_str()).collect();
+        let etag = multipart_etag(&etags)?;
+
+        let committed = self
+            .meta
+            .commit_version(CommitVersion {
+                tenant_id: ctx.tenant_id.clone(),
+                bucket_id: bucket.id.clone(),
+                bucket_name: bucket.name.clone(),
+                key: input.key,
+                size,
+                etag: etag.clone(),
+                content_hash: None,
+                checksum: None,
+                attributes: upload.attributes,
+                tags: upload.tags,
+                segments: chosen
+                    .iter()
+                    .filter_map(|p| p.blob_id.clone().map(SegmentSource::Existing))
+                    .collect(),
+                parts_count: Some(chosen.len() as u32),
+                precondition: input.precondition,
+                completes_upload: Some(input.upload_id),
+            })
+            .await?;
+        Ok(CompleteUploadOutput {
+            etag,
+            size,
+            version_id: exposed_version(
+                committed.versioning.exposes_version_ids(),
+                committed.version_id,
+            ),
+            bucket,
+        })
+    }
+
+    async fn all_parts(&self, upload_id: &str) -> Result<Vec<MultipartPart>> {
+        let mut parts = Vec::new();
+        let mut after = 0;
+        loop {
+            let page = self.meta.list_parts(upload_id, after, 1000).await?;
+            let done = page.len() < 1000;
+            if let Some(last) = page.last() {
+                after = last.part_number;
+            }
+            parts.extend(page);
+            if done {
+                return Ok(parts);
+            }
+        }
+    }
+
+    pub async fn abort_multipart_upload(
+        &self,
+        ctx: &RequestContext,
+        bucket: &str,
+        key: &str,
+        upload_id: &str,
+    ) -> Result<()> {
+        let bucket = self.bucket_for(ctx, bucket).await?;
+        self.upload_for(ctx, &bucket, key, upload_id).await?;
+        if !self.meta.abort_upload(upload_id).await? {
+            return Err(StorageError::NoSuchUpload {
+                upload_id: upload_id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    pub async fn list_parts(
+        &self,
+        ctx: &RequestContext,
+        bucket: &str,
+        key: &str,
+        upload_id: &str,
+        part_number_marker: u32,
+        max_parts: u32,
+    ) -> Result<PartsPage> {
+        let bucket = self.bucket_for(ctx, bucket).await?;
+        let upload = self.upload_for(ctx, &bucket, key, upload_id).await?;
+        let max_parts = max_parts.clamp(1, 1000);
+        let mut parts = self
+            .meta
+            .list_parts(upload_id, part_number_marker, max_parts + 1)
+            .await?;
+        let is_truncated = parts.len() > max_parts as usize;
+        parts.truncate(max_parts as usize);
+        let next_part_number_marker = parts.last().map(|p| p.part_number);
+        Ok(PartsPage {
+            bucket,
+            upload,
+            parts,
+            is_truncated,
+            next_part_number_marker,
+        })
+    }
+
+    pub async fn list_multipart_uploads(
+        &self,
+        ctx: &RequestContext,
+        bucket: &str,
+        query: ListUploadsQuery,
+    ) -> Result<(Bucket, UploadsPage)> {
+        let bucket = self.bucket_for(ctx, bucket).await?;
+        let max = query.max_uploads.clamp(1, 1000) as usize;
+        let delimiter = query.delimiter.as_deref().filter(|d| !d.is_empty());
+        let mut after_key = query.key_marker.clone();
+        let mut after_upload = query
+            .key_marker
+            .as_ref()
+            .and(query.upload_id_marker.clone());
+        let mut page = UploadsPage::default();
+
+        'scan: loop {
+            let batch = self
+                .meta
+                .list_uploads(
+                    &bucket.id,
+                    &query.prefix,
+                    after_key.as_deref(),
+                    after_upload.as_deref(),
+                    1000,
+                )
+                .await?;
+            let exhausted = batch.len() < 1000;
+            for upload in batch {
+                after_key = Some(upload.key.clone());
+                after_upload = Some(upload.upload_id.clone());
+                if let Some(group) = common_prefix(&upload.key, &query.prefix, delimiter) {
+                    if page.common_prefixes.last().map(String::as_str) == Some(group) {
+                        continue;
+                    }
+                    if page.uploads.len() + page.common_prefixes.len() >= max {
+                        page.is_truncated = true;
+                        break 'scan;
+                    }
+                    page.next_key_marker = Some(group.to_owned());
+                    page.next_upload_id_marker = None;
+                    page.common_prefixes.push(group.to_owned());
+                    continue;
+                }
+                if page.uploads.len() + page.common_prefixes.len() >= max {
+                    page.is_truncated = true;
+                    break 'scan;
+                }
+                page.next_key_marker = Some(upload.key.clone());
+                page.next_upload_id_marker = Some(upload.upload_id.clone());
+                page.uploads.push(upload);
+            }
+            if exhausted {
+                break;
+            }
+        }
+        if !page.is_truncated {
+            page.next_key_marker = None;
+            page.next_upload_id_marker = None;
+        }
+        Ok((bucket, page))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multipart_etag_matches_s3_algorithm() {
+        // md5("a") and md5("b")
+        let parts = [
+            "0cc175b9c0f1b6a831c399e269772661",
+            "92eb5ffee6ae2fec3ad71c777531578f",
+        ];
+        let mut concat = hex::decode(parts[0]).unwrap();
+        concat.extend(hex::decode(parts[1]).unwrap());
+        let expected = format!("{}-2", hex::encode(Md5::digest(&concat)));
+        assert_eq!(multipart_etag(&parts).unwrap(), expected);
+    }
+}

@@ -1,0 +1,99 @@
+# S3 API compatibility — Jafari Storage 0.1.0
+
+Jafari Storage does **not** claim full Amazon S3 compatibility. This table
+lists what is implemented, how it is verified, and what is missing.
+
+**Verified with:** AWS SDK for Rust (`aws-sdk-s3` 1.162, `tests/s3-compatibility`)
+and boto3/botocore 1.44 (manual scenario). Addressing is **path-style only**
+(`http://host:9000/bucket/key`).
+
+Legend: ✅ implemented and covered by automated tests · 🟡 implemented with
+documented limitations · ⛔ answers `501 NotImplemented` · — not applicable.
+
+## Authentication
+
+| Feature | Status | Notes |
+|---|---|---|
+| SigV4 `Authorization` header | ✅ | AWS test vectors + SDK tests; constant-time comparison |
+| SigV4 presigned URLs (`X-Amz-*`) | ✅ | Max 7 days; expiry and not-yet-valid checks |
+| `UNSIGNED-PAYLOAD` / hex `x-amz-content-sha256` | ✅ | SHA-256 verified before the object is committed |
+| `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` (signed chunks) | ✅ | Chunk signatures verified as they stream (AWS test vector) |
+| `STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER` | ✅ | Chunk + trailer signatures |
+| `STREAMING-UNSIGNED-PAYLOAD-TRAILER` | ✅ | Default for current AWS SDKs |
+| Signature Version 2 (header or presigned) | ⛔ | Rejected on purpose. boto3: set `Config(signature_version="s3v4")` for presigning |
+| SigV4a (ECDSA) | ⛔ | |
+| Anonymous access / public buckets | ⛔ | Needs bucket policies |
+| Virtual-hosted-style addressing | ⛔ | Planned after DNS/TLS setup (spec §11) |
+
+## Buckets
+
+| Operation | Status | Notes |
+|---|---|---|
+| CreateBucket | ✅ | S3 naming rules; `LocationConstraint` must match the server region; `jtp`/`jafari` reserved |
+| DeleteBucket | ✅ | `BucketNotEmpty` if any version exists; aborts in-progress multipart uploads |
+| HeadBucket | ✅ | Returns `x-amz-bucket-region` |
+| ListBuckets | ✅ | `prefix`, `max-buckets`, `continuation-token` |
+| GetBucketLocation | ✅ | |
+| Get/PutBucketVersioning | ✅ | Enabled / Suspended; MFA delete ⛔ |
+| GetBucketPolicy / Cors / Lifecycle / Tagging / Encryption / Website / ObjectLock / Replication | 🟡 | Answer the S3 "not configured" error (e.g. `NoSuchBucketPolicy`) |
+| Put* for the sub-resources above, ACLs, logging, notifications, … | ⛔ | |
+
+## Objects
+
+| Operation | Status | Notes |
+|---|---|---|
+| PutObject | ✅ | Streaming, size-checked, `Content-MD5`, `x-amz-checksum-*`, `x-amz-meta-*`, `x-amz-tagging`, storage class |
+| Conditional PutObject (`If-None-Match: *`, `If-Match`) | ✅ | Evaluated atomically in the metadata transaction |
+| GetObject | ✅ | Streaming with back-pressure; end-to-end BLAKE3 verification |
+| Range requests | ✅ | Single range (`a-b`, `a-`, `-n`); multi-range ignored as in S3 |
+| Conditional reads (`If-Match`, `If-None-Match`, `If-(Un)Modified-Since`) | ✅ | 304 / 412 semantics per S3 |
+| `response-*` header overrides | ✅ | |
+| GetObject `partNumber` | ⛔ | |
+| HeadObject | ✅ | |
+| DeleteObject | ✅ | Delete markers in versioned buckets |
+| DeleteObjects | ✅ | Up to 1000 keys, quiet mode, per-key errors |
+| CopyObject | ✅ | Zero-copy (shared, reference-counted blobs); `COPY`/`REPLACE` directives; `x-amz-copy-source-if-*` |
+| ListObjects (V1) | ✅ | `marker`, `delimiter`, `encoding-type=url` |
+| ListObjectsV2 | ✅ | `continuation-token`, `start-after`, `fetch-owner`, `encoding-type=url` |
+| Get/Put/DeleteObjectTagging | ✅ | Up to 10 tags |
+| Object checksums (`x-amz-checksum-mode`) | 🟡 | CRC32, CRC32C, CRC64NVME, SHA1, SHA256 stored and returned for single-part objects; not computed for multipart objects |
+| Server-side encryption headers (SSE-S3/KMS/C) | ⛔ | Rejected rather than ignored, so nothing claims encryption that does not exist |
+| Object Lock / Legal Hold / Retention | ⛔ | |
+| SelectObjectContent, RestoreObject, GetObjectAttributes, ACLs | ⛔ | |
+
+## Multipart uploads
+
+| Operation | Status | Notes |
+|---|---|---|
+| CreateMultipartUpload | ✅ | Metadata, tags, checksum algorithm |
+| UploadPart | ✅ | Re-uploading a part number replaces it |
+| UploadPartCopy | ⛔ | |
+| CompleteMultipartUpload | ✅ | Validates order, ETags, 5 MiB minimum; S3-style `md5-of-md5s-N` ETag; metadata-only (no data copy) |
+| AbortMultipartUpload | ✅ | |
+| ListParts | ✅ | Pagination |
+| ListMultipartUploads | ✅ | `prefix`, `delimiter`, markers |
+| Automatic cleanup of abandoned uploads | ✅ | `maintenance.multipart_expiry_hours` |
+
+## Versioning
+
+| Feature | Status |
+|---|---|
+| Unversioned / Enabled / Suspended semantics (`null` version) | ✅ |
+| GET/HEAD/DELETE by `versionId` | ✅ |
+| Delete markers, `x-amz-delete-marker` | ✅ |
+| ListObjectVersions with markers and delimiter | ✅ |
+
+## Error format
+
+Errors use the S3 XML document (`Code`, `Message`, `Resource`, `RequestId`)
+and S3 status codes. Every response carries `x-amz-request-id`. `HEAD`
+errors carry no body, as in S3.
+
+## Known differences
+
+* ETag of single-part objects is the MD5 of the content (as in S3); clients
+  must not assume this for multipart objects.
+* Bucket names are unique per deployment (S3 global namespace semantics).
+* The server enforces the configured region in the SigV4 credential scope.
+* `x-jafari-intent` (Jafari extension) is accepted on writes, validated,
+  stored and returned on reads. Intent *policies* are not applied yet.

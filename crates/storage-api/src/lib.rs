@@ -1,0 +1,21 @@
+//! # Jafari Storage Gateway
+//!
+//! Composes the HTTP surfaces of a node and serves them:
+//!
+//! * **data plane** ([`data_router`]) — S3 API and JTP endpoints, exposed to
+//!   clients;
+//! * **control plane** ([`admin_router`]) — admin API, health and Prometheus
+//!   metrics, bound to a separate (by default loopback-only) listener so that
+//!   administration is never reachable through the public data port;
+//! * [`serve`] — a connection loop with connection limits, header-read
+//!   timeouts (slow-loris protection) and graceful shutdown.
+
+mod admin;
+mod data;
+mod metrics_exporter;
+mod serve;
+
+pub use admin::{AdminState, admin_router};
+pub use data::{NodeInfo, data_router};
+pub use metrics_exporter::{install_metrics, metrics_handle};
+pub use serve::{ServeOptions, serve};

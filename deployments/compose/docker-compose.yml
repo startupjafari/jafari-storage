@@ -1,0 +1,33 @@
+# Jafari Storage — single-node development / evaluation stack.
+#
+#   cp .env.example .env   # then set real secrets
+#   docker compose -f deployments/compose/docker-compose.yml --env-file .env up -d
+#
+# The admin/metrics port is published on the host's loopback interface only.
+
+name: jafari-storage
+
+services:
+  storage:
+    build:
+      context: ../..
+      dockerfile: deployments/docker/Dockerfile
+    image: jafari-storage:0.1.0
+    restart: unless-stopped
+    environment:
+      JAFARI_SERVER__REGION: ${JAFARI_SERVER__REGION:-us-east-1}
+      # Inside the container the admin listener must bind all interfaces;
+      # exposure is limited by the port mapping below.
+      JAFARI_ADMIN__LISTEN: 0.0.0.0:9001
+      JAFARI_ADMIN__TOKEN: ${JAFARI_ADMIN__TOKEN:?set JAFARI_ADMIN__TOKEN in .env}
+      JAFARI_BOOTSTRAP__ROOT_ACCESS_KEY: ${JAFARI_BOOTSTRAP__ROOT_ACCESS_KEY:?set in .env}
+      JAFARI_BOOTSTRAP__ROOT_SECRET_KEY: ${JAFARI_BOOTSTRAP__ROOT_SECRET_KEY:?set in .env}
+    ports:
+      - "9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - jafari-data:/var/lib/jafari/data
+    stop_grace_period: 45s
+
+volumes:
+  jafari-data:

@@ -1,0 +1,19 @@
+# Jafari Storage — single-server production profile.
+# Secrets come from the environment (see .env.example).
+
+[server]
+listen = "0.0.0.0:9000"
+region = "us-east-1"
+
+[admin]
+listen = "127.0.0.1:9001"
+
+[storage]
+data_dir = "/var/lib/jafari/data"
+durability = "strict"
+verify_on_read = true
+min_free_bytes = 2147483648   # keep 2 GiB free for metadata and recovery
+
+[logging]
+level = "info,jafari::access=info"
+format = "json"

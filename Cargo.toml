@@ -1,0 +1,103 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/storage-core",
+    "crates/storage-checksum",
+    "crates/storage-engine",
+    "crates/storage-metadata",
+    "crates/storage-auth",
+    "crates/storage-s3",
+    "crates/storage-api",
+    "services/storage-server",
+    "tests/s3-compatibility",
+]
+default-members = ["services/storage-server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+authors = ["Mehman Jafari"]
+repository = "https://github.com/startupjafari/jafari-storage"
+publish = false
+
+[workspace.dependencies]
+# Internal crates
+storage-core = { path = "crates/storage-core" }
+storage-checksum = { path = "crates/storage-checksum" }
+storage-engine = { path = "crates/storage-engine" }
+storage-metadata = { path = "crates/storage-metadata" }
+storage-auth = { path = "crates/storage-auth" }
+storage-s3 = { path = "crates/storage-s3" }
+storage-api = { path = "crates/storage-api" }
+storage-server = { path = "services/storage-server" }
+
+# Async runtime & HTTP
+tokio = { version = "1.54", features = ["full"] }
+tokio-util = { version = "0.7.20", features = ["io", "rt"] }
+bytes = "1.12"
+futures = "0.3.34"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "http2", "tokio", "json", "query", "matched-path"] }
+hyper = { version = "1.13", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1.21", features = ["server", "server-auto", "server-graceful", "tokio", "service"] }
+http = "1.5"
+tower = { version = "0.5.3", features = ["util"] }
+async-trait = "0.1.92"
+
+# Serialization & config
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+quick-xml = { version = "0.42", features = ["serialize"] }
+figment = { version = "0.10.19", features = ["toml", "env"] }
+
+# Storage
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+fs4 = { version = "1.1", features = ["sync"] }
+
+# Observability
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json", "fmt"] }
+metrics = "0.24.6"
+metrics-exporter-prometheus = { version = "0.18.3", default-features = false }
+
+# Errors, ids, time
+thiserror = "2.0"
+anyhow = "1.0"
+uuid = { version = "1.29", features = ["v4", "v7"] }
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock", "serde"] }
+httpdate = "1.0.3"
+
+# Hashing & crypto (audited implementations only — no home-grown primitives)
+blake3 = "1.8"
+md-5 = "0.11"
+sha2 = "0.11"
+sha1 = "0.11"
+hmac = "0.13"
+subtle = "2.6"
+hex = "0.4.3"
+base64 = "0.23"
+crc32fast = "1.5"
+crc32c = "0.6.9"
+crc64fast-nvme = "1.2"
+aes-gcm = "0.11"
+getrandom = "0.4"
+percent-encoding = "2.3"
+
+# CLI
+clap = { version = "4.6", features = ["derive", "env"] }
+
+# Testing
+tempfile = "3.27"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"

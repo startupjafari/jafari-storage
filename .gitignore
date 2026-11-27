@@ -1,0 +1,8 @@
+/target
+/data
+*.db
+*.db-shm
+*.db-wal
+.env
+node_modules/
+*.log

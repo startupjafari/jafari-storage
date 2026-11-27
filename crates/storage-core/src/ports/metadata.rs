@@ -1,0 +1,252 @@
+//! Metadata persistence port.
+//!
+//! Every method that mutates state is a *single transaction* in the backing
+//! store. Operations are expressed at the domain level ("commit this version",
+//! "attach this part") rather than as raw CRUD so that each backend can enforce
+//! the invariants atomically — reference counts, versioning semantics and
+//! outbox events never get out of step with each other.
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+
+use crate::errors::Result;
+use crate::events::OutboxEvent;
+use crate::types::{
+    AccessKey, BlobId, BlobRecord, Bucket, BucketId, KeyStatus, MultipartPart, MultipartUpload,
+    ObjectAttributes, ObjectChecksum, ObjectId, ObjectSummary, ObjectVersion, Tag, TenantId,
+    UserId, VersionSummary, VersioningState,
+};
+
+/// A blob that has been staged and is about to be placed.
+#[derive(Debug, Clone)]
+pub struct NewBlob {
+    pub id: BlobId,
+    pub tenant_id: TenantId,
+    pub size: u64,
+    pub blake3: String,
+}
+
+/// How a new version obtains its bytes.
+#[derive(Debug, Clone)]
+pub enum SegmentSource {
+    /// A freshly placed blob in `pending` state: it is activated with ref_count 1.
+    Pending(BlobId),
+    /// An existing active blob (copy, multipart completion): ref_count += 1.
+    Existing(BlobId),
+}
+
+/// Conditions evaluated atomically against the current latest version.
+#[derive(Debug, Clone, Default)]
+pub struct WritePrecondition {
+    /// `If-Match`: the current object must exist with one of these ETags.
+    pub if_match: Option<Vec<String>>,
+    /// `If-None-Match: *`: the key must not currently exist.
+    pub if_none_match_any: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommitVersion {
+    pub tenant_id: TenantId,
+    pub bucket_id: BucketId,
+    pub bucket_name: String,
+    pub key: String,
+    pub size: u64,
+    pub etag: String,
+    pub content_hash: Option<String>,
+    pub checksum: Option<ObjectChecksum>,
+    pub attributes: ObjectAttributes,
+    pub tags: Vec<Tag>,
+    pub segments: Vec<SegmentSource>,
+    pub parts_count: Option<u32>,
+    pub precondition: WritePrecondition,
+    /// Multipart upload consumed by this commit (its parts are released).
+    pub completes_upload: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommittedVersion {
+    pub object_id: ObjectId,
+    pub version_id: String,
+    pub last_modified: DateTime<Utc>,
+    pub versioning: VersioningState,
+}
+
+#[derive(Debug, Clone)]
+pub struct DeleteObjectRequest {
+    pub tenant_id: TenantId,
+    pub bucket_id: BucketId,
+    pub bucket_name: String,
+    pub key: String,
+    pub version_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DeleteObjectOutcome {
+    /// Version id that was removed or created (delete marker).
+    pub version_id: Option<String>,
+    /// The removed version was a delete marker, or a delete marker was created.
+    pub delete_marker: bool,
+}
+
+/// Lower bound for key-ordered scans.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyStart {
+    pub key: String,
+    pub inclusive: bool,
+}
+
+/// Lower bound for version scans: continue *after* `(key, seq)` in
+/// (key ASC, seq DESC) order, or at `key` (inclusive) when `seq` is `None`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionStart {
+    pub key: String,
+    pub after_seq: Option<i64>,
+    pub inclusive_key: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct AttachPart {
+    pub upload_id: String,
+    pub part_number: u32,
+    pub blob: Option<BlobId>,
+    pub size: u64,
+    pub etag: String,
+    pub blake3: String,
+    pub checksum: Option<ObjectChecksum>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct StoreStats {
+    pub buckets: u64,
+    pub object_versions: u64,
+    pub blobs: u64,
+    pub blob_bytes: u64,
+    pub pending_blobs: u64,
+    pub garbage_blobs: u64,
+    pub multipart_uploads: u64,
+    pub outbox_backlog: u64,
+}
+
+#[async_trait]
+pub trait MetadataStore: Send + Sync + 'static {
+    fn backend_name(&self) -> &'static str;
+
+    async fn ping(&self) -> Result<()>;
+
+    async fn stats(&self) -> Result<StoreStats>;
+
+    // ---- identity ---------------------------------------------------------
+    async fn ensure_tenant(&self, id: &TenantId, name: &str) -> Result<()>;
+    async fn ensure_user(&self, id: &UserId, tenant_id: &TenantId, name: &str) -> Result<()>;
+    async fn insert_access_key(&self, key: &AccessKey) -> Result<()>;
+    async fn get_access_key(&self, access_key_id: &str) -> Result<Option<AccessKey>>;
+    async fn list_access_keys(&self) -> Result<Vec<AccessKey>>;
+    async fn set_access_key_status(&self, access_key_id: &str, status: KeyStatus) -> Result<bool>;
+    async fn delete_access_key(&self, access_key_id: &str) -> Result<bool>;
+
+    // ---- buckets ----------------------------------------------------------
+    /// Fails with `BucketAlreadyExists` / `BucketAlreadyOwnedByYou`.
+    async fn insert_bucket(&self, bucket: &Bucket) -> Result<()>;
+    async fn get_bucket(&self, name: &str) -> Result<Option<Bucket>>;
+    async fn list_buckets(&self, tenant_id: Option<&TenantId>) -> Result<Vec<Bucket>>;
+    /// Fails with `BucketNotEmpty` if any version exists. In-progress multipart
+    /// uploads are aborted in the same transaction.
+    async fn delete_bucket(&self, bucket: &Bucket) -> Result<()>;
+    async fn set_bucket_versioning(
+        &self,
+        bucket_id: &BucketId,
+        state: VersioningState,
+    ) -> Result<()>;
+
+    // ---- blobs ------------------------------------------------------------
+    async fn insert_pending_blob(&self, blob: &NewBlob) -> Result<()>;
+    /// Remove a blob row that is still pending (failed write). Idempotent.
+    async fn delete_pending_blob(&self, id: &BlobId) -> Result<()>;
+    async fn list_pending_blobs(
+        &self,
+        created_before: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<BlobRecord>>;
+    /// Atomically move unreferenced active blobs whose last change predates
+    /// `idle_since` into the `deleting` state and return them.
+    async fn claim_garbage_blobs(
+        &self,
+        idle_since: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<BlobRecord>>;
+    async fn list_deleting_blobs(&self, limit: u32) -> Result<Vec<BlobRecord>>;
+    /// Forget blobs whose physical bytes have been removed.
+    async fn purge_blobs(&self, ids: &[BlobId]) -> Result<()>;
+    /// Page through every blob (for scrubbing), ordered by id.
+    async fn scan_blobs(&self, after: Option<&BlobId>, limit: u32) -> Result<Vec<BlobRecord>>;
+
+    // ---- objects ----------------------------------------------------------
+    async fn commit_version(&self, commit: CommitVersion) -> Result<CommittedVersion>;
+    /// `version_id = None` resolves the latest version (which may be a delete marker).
+    async fn get_version(
+        &self,
+        bucket_id: &BucketId,
+        key: &str,
+        version_id: Option<&str>,
+    ) -> Result<Option<ObjectVersion>>;
+    async fn delete_object(&self, request: DeleteObjectRequest) -> Result<DeleteObjectOutcome>;
+    /// Latest, non-deleted objects in key order within `[start, end)`.
+    async fn scan_objects(
+        &self,
+        bucket_id: &BucketId,
+        start: &KeyStart,
+        end: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<ObjectSummary>>;
+    /// All versions and delete markers in (key ASC, seq DESC) order.
+    async fn scan_versions(
+        &self,
+        bucket_id: &BucketId,
+        start: &VersionStart,
+        end: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<VersionSummary>>;
+    async fn set_version_tags(
+        &self,
+        bucket_id: &BucketId,
+        key: &str,
+        version_id: &str,
+        tags: &[Tag],
+    ) -> Result<()>;
+
+    // ---- multipart --------------------------------------------------------
+    async fn insert_upload(&self, upload: &MultipartUpload) -> Result<()>;
+    async fn get_upload(&self, upload_id: &str) -> Result<Option<MultipartUpload>>;
+    /// Activate the part's blob and attach it, releasing any blob previously
+    /// attached under the same part number.
+    async fn attach_part(&self, part: AttachPart) -> Result<()>;
+    async fn list_parts(
+        &self,
+        upload_id: &str,
+        after_part: u32,
+        limit: u32,
+    ) -> Result<Vec<MultipartPart>>;
+    /// Release all parts and forget the upload. Returns false if it did not exist.
+    async fn abort_upload(&self, upload_id: &str) -> Result<bool>;
+    /// Uploads ordered by (key, upload_id). With `after_key` only, continues
+    /// with keys strictly greater than it; with both, continues after the pair.
+    async fn list_uploads(
+        &self,
+        bucket_id: &BucketId,
+        prefix: &str,
+        after_key: Option<&str>,
+        after_upload_id: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<MultipartUpload>>;
+    async fn list_stale_uploads(
+        &self,
+        initiated_before: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<String>>;
+
+    // ---- outbox -----------------------------------------------------------
+    async fn fetch_outbox(&self, limit: u32) -> Result<Vec<OutboxEvent>>;
+    async fn complete_outbox(&self, ids: &[i64]) -> Result<()>;
+    async fn fail_outbox(&self, id: i64, error: &str) -> Result<()>;
+    async fn prune_outbox(&self, processed_before: DateTime<Utc>) -> Result<u64>;
+}

@@ -1,0 +1,135 @@
+//! # Jafari Storage — S3-compatible API
+//!
+//! Path-style S3 endpoint (`/{bucket}/{key}`) on top of [`StorageCore`].
+//!
+//! Request lifecycle:
+//!
+//! 1. parse the target (bucket, key, sub-resource) from the raw URI,
+//! 2. identify the S3 operation,
+//! 3. authenticate (SigV4 header / presigned / streaming) and authorize,
+//! 4. admit the transfer through the resource governor,
+//! 5. execute against the core and render the S3 XML response.
+//!
+//! Every response carries `x-amz-request-id`. Errors use the standard S3 XML
+//! error document and status codes.
+
+mod auth;
+mod error;
+mod handlers;
+mod headers;
+mod request;
+mod xml;
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::State;
+use axum::response::Response;
+use http::{HeaderValue, Method, Request};
+use storage_auth::CredentialStore;
+use storage_core::StorageCore;
+use storage_core::governor::TransferGovernor;
+
+pub use error::S3Error;
+pub use request::{Operation, RESERVED_PATH_PREFIXES};
+
+/// Configuration of the S3 front-end.
+#[derive(Debug, Clone)]
+pub struct S3Config {
+    pub region: String,
+    pub max_clock_skew: chrono::Duration,
+    /// Maximum size of XML request bodies (DeleteObjects, CompleteMultipartUpload, ...).
+    pub max_xml_body: usize,
+}
+
+impl Default for S3Config {
+    fn default() -> Self {
+        Self {
+            region: "us-east-1".into(),
+            max_clock_skew: chrono::Duration::minutes(15),
+            max_xml_body: 4 * 1024 * 1024,
+        }
+    }
+}
+
+pub struct S3State {
+    pub core: Arc<StorageCore>,
+    pub credentials: Arc<CredentialStore>,
+    pub governor: Arc<TransferGovernor>,
+    pub config: S3Config,
+}
+
+/// Build the S3 router. Mount it as the *fallback* of the data-plane router so
+/// that protocol prefixes (`/jtp/...`) take precedence.
+pub fn router(state: Arc<S3State>) -> Router {
+    Router::new().fallback(handle).with_state(state)
+}
+
+fn new_request_id() -> String {
+    let id = uuid::Uuid::new_v4()
+        .simple()
+        .to_string()
+        .to_ascii_uppercase();
+    id[..16].to_owned()
+}
+
+/// Single entry point for every S3 request.
+pub async fn handle(State(state): State<Arc<S3State>>, request: Request<Body>) -> Response {
+    let started = Instant::now();
+    let request_id = new_request_id();
+    let is_head = request.method() == Method::HEAD;
+    let (parts, body) = request.into_parts();
+
+    let (operation, result) = match request::Target::parse(&parts.uri) {
+        Ok(target) => {
+            let resource = target.resource();
+            match Operation::identify(&parts.method, &target, &parts.headers) {
+                Ok(operation) => {
+                    let ctx = handlers::Ctx {
+                        state: &state,
+                        target: &target,
+                        parts: &parts,
+                        request_id: &request_id,
+                    };
+                    let result = handlers::dispatch(ctx, operation, body).await;
+                    (
+                        operation.name(),
+                        result.map_err(|e| e.with_resource(resource)),
+                    )
+                }
+                Err(err) => ("Unknown", Err(err.with_resource(resource))),
+            }
+        }
+        Err(err) => ("Unknown", Err(err)),
+    };
+
+    let mut response = match result {
+        Ok(response) => response,
+        Err(err) => {
+            if err.status.is_server_error() {
+                tracing::error!(%request_id, operation, code = err.code, message = %err.message, "S3 request failed");
+            } else {
+                tracing::debug!(%request_id, operation, code = err.code, "S3 request rejected");
+            }
+            err.into_response(&request_id, is_head)
+        }
+    };
+    let headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(&request_id) {
+        headers.insert("x-amz-request-id", value.clone());
+        headers.insert("x-amz-id-2", value);
+    }
+    headers.insert(
+        http::header::SERVER,
+        HeaderValue::from_static("JafariStorage"),
+    );
+
+    let status = response.status().as_u16().to_string();
+    metrics::counter!("jafari_s3_requests_total", "operation" => operation, "status" => status)
+        .increment(1);
+    metrics::histogram!("jafari_s3_request_duration_seconds", "operation" => operation)
+        .record(started.elapsed().as_secs_f64());
+    response
+}

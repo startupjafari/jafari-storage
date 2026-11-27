@@ -1,0 +1,10 @@
+//! Ports: the interfaces the core requires from the outside world.
+//!
+//! They live here (not in the adapter crates) so that adapters depend on the
+//! core and never the other way round — the crate graph stays acyclic.
+
+mod blob;
+mod metadata;
+
+pub use blob::*;
+pub use metadata::*;

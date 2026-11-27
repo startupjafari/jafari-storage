@@ -1,0 +1,190 @@
+//! # Jafari Storage server
+//!
+//! Wires configuration, storage adapters, protocol front-ends and background
+//! maintenance into a running node (standalone mode).
+
+pub mod config;
+pub mod maintenance;
+pub mod runtime;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context;
+use storage_api::{AdminState, NodeInfo, ServeOptions};
+use storage_core::ports::MetadataStore;
+use storage_s3::{S3Config, S3State};
+use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+
+pub use config::Config;
+pub use runtime::Runtime;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// A running node.
+pub struct ServerHandle {
+    pub data_addr: SocketAddr,
+    pub admin_addr: Option<SocketAddr>,
+    pub runtime: Arc<Runtime>,
+    shutdown: CancellationToken,
+    tracker: TaskTracker,
+}
+
+impl ServerHandle {
+    /// Request a graceful shutdown (stop accepting, drain, stop background work).
+    pub fn shutdown(&self) {
+        self.shutdown.cancel();
+    }
+
+    /// Wait until every listener and background task has stopped.
+    pub async fn wait(self) {
+        self.tracker.close();
+        self.tracker.wait().await;
+        self.runtime.close().await;
+        tracing::info!("Jafari Storage stopped");
+    }
+}
+
+/// Open the node, run crash recovery, bind listeners and start serving.
+pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
+    storage_api::install_metrics();
+    let runtime = Arc::new(Runtime::open(config, true).await?);
+    let config = &runtime.config;
+
+    let report = runtime
+        .recover()
+        .await
+        .context("start-up recovery failed")?;
+    tracing::info!(
+        staging_files_removed = report.staging_files_removed,
+        pending_blobs_rolled_back = report.pending_blobs_rolled_back,
+        interrupted_deletions_completed = report.interrupted_deletions_completed,
+        "start-up recovery complete"
+    );
+    runtime.bootstrap_root_key().await?;
+    if runtime.metadata.list_access_keys().await?.is_empty() {
+        tracing::warn!(
+            "no access keys exist yet; create one with `jafari-storage keys create --role owner`"
+        );
+    }
+
+    let node = Arc::new(NodeInfo {
+        version: VERSION,
+        mode: "standalone",
+        region: config.server.region.clone(),
+        started_at: chrono::Utc::now(),
+    });
+    let s3 = Arc::new(S3State {
+        core: runtime.core.clone(),
+        credentials: runtime.credentials.clone(),
+        governor: runtime.governor.clone(),
+        config: S3Config {
+            region: config.server.region.clone(),
+            max_clock_skew: chrono::Duration::seconds(config.security.max_clock_skew_secs),
+            ..S3Config::default()
+        },
+    });
+
+    let shutdown = CancellationToken::new();
+    let tracker = TaskTracker::new();
+    let serve_options = |name| ServeOptions {
+        name,
+        max_connections: config.server.max_connections,
+        header_read_timeout: Duration::from_secs(config.server.header_read_timeout_secs),
+        shutdown_grace: Duration::from_secs(config.server.shutdown_grace_secs),
+    };
+
+    let data_listener = TcpListener::bind(&config.server.listen)
+        .await
+        .with_context(|| format!("cannot bind data listener on {}", config.server.listen))?;
+    let data_addr = data_listener.local_addr()?;
+    tracker.spawn(storage_api::serve(
+        data_listener,
+        storage_api::data_router(s3, node.clone()),
+        serve_options("data"),
+        shutdown.clone(),
+    ));
+
+    let admin_addr = if config.admin.enabled {
+        let listener = TcpListener::bind(&config.admin.listen)
+            .await
+            .with_context(|| format!("cannot bind admin listener on {}", config.admin.listen))?;
+        let addr = listener.local_addr()?;
+        let state = Arc::new(AdminState {
+            core: runtime.core.clone(),
+            credentials: runtime.credentials.clone(),
+            governor: runtime.governor.clone(),
+            node,
+            token_hash: config
+                .admin
+                .token
+                .as_ref()
+                .map(|t| AdminState::hash_token(t.expose())),
+            default_tenant: runtime.tenant.clone(),
+            default_user: runtime.user.clone(),
+        });
+        tracker.spawn(storage_api::serve(
+            listener,
+            storage_api::admin_router(state),
+            ServeOptions {
+                max_connections: 256,
+                ..serve_options("admin")
+            },
+            shutdown.clone(),
+        ));
+        Some(addr)
+    } else {
+        None
+    };
+
+    maintenance::spawn(runtime.clone(), &tracker, shutdown.clone());
+    tracing::info!(
+        version = VERSION,
+        %data_addr,
+        admin_addr = ?admin_addr,
+        data_dir = %config.storage.data_dir.display(),
+        durability = %config.storage.durability,
+        "Jafari Storage is ready"
+    );
+    Ok(ServerHandle {
+        data_addr,
+        admin_addr,
+        runtime,
+        shutdown,
+        tracker,
+    })
+}
+
+/// Serve until SIGINT/SIGTERM, then shut down gracefully.
+pub async fn run(config: Config) -> anyhow::Result<()> {
+    let handle = start(config).await?;
+    shutdown_signal().await;
+    tracing::info!("shutdown requested; draining connections");
+    handle.shutdown();
+    handle.wait().await;
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+}

@@ -1,0 +1,33 @@
+# syntax=docker/dockerfile:1.7
+#
+# Jafari Storage — container image (standalone mode).
+#
+#   docker build -f deployments/docker/Dockerfile -t jafari-storage:0.1.0 .
+#
+# Multi-stage build; the runtime image contains only the binary, its config
+# and a non-root user. Data lives in the /var/lib/jafari/data volume.
+
+FROM rust:1.100-trixie AS build
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release --locked -p storage-server \
+ && cp target/release/jafari-storage /usr/local/bin/jafari-storage
+
+FROM debian:trixie-slim
+RUN useradd --system --uid 10001 --user-group --home-dir /var/lib/jafari --create-home jafari \
+ && mkdir -p /var/lib/jafari/data \
+ && chown -R jafari:jafari /var/lib/jafari
+COPY --from=build /usr/local/bin/jafari-storage /usr/local/bin/jafari-storage
+COPY config/standalone.toml /etc/jafari/config.toml
+
+USER jafari
+ENV JAFARI_CONFIG=/etc/jafari/config.toml \
+    JAFARI_STORAGE__DATA_DIR=/var/lib/jafari/data \
+    JAFARI_LOGGING__FORMAT=json
+VOLUME ["/var/lib/jafari/data"]
+# 9000: S3 + JTP (data plane). 9001: admin, health, metrics (control plane).
+EXPOSE 9000 9001
+ENTRYPOINT ["/usr/local/bin/jafari-storage"]
+CMD ["serve"]

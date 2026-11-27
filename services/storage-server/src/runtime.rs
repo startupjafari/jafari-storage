@@ -1,0 +1,274 @@
+//! Opening a node: data directory, master key, stores, core services, and
+//! start-up crash recovery.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use chrono::Utc;
+use storage_auth::credentials::NewKeyRequest;
+use storage_auth::secrets::{self, MASTER_KEY_LEN};
+use storage_auth::{CredentialStore, SecretSealer};
+use storage_core::governor::{GovernorLimits, TransferGovernor};
+use storage_core::ports::{BlobStore, MetadataStore};
+use storage_core::types::{Role, TenantId, UserId};
+use storage_core::{CoreLimits, StorageCore};
+use storage_engine::{Durability, FsBlobStore, FsBlobStoreConfig};
+use storage_metadata::{SqliteConfig, SqliteMetadataStore, SqliteSync};
+
+use crate::config::Config;
+
+/// Standalone mode has a single built-in tenant and administrative user.
+pub const DEFAULT_TENANT: &str = "ten_default";
+pub const DEFAULT_USER: &str = "usr_root";
+
+pub struct Runtime {
+    pub config: Config,
+    pub core: Arc<StorageCore>,
+    pub metadata: Arc<SqliteMetadataStore>,
+    pub blobs: Arc<FsBlobStore>,
+    pub credentials: Arc<CredentialStore>,
+    pub governor: Arc<TransferGovernor>,
+    pub tenant: TenantId,
+    pub user: UserId,
+    /// Exclusive lock on the data directory while serving.
+    _lock: Option<File>,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RecoveryReport {
+    pub staging_files_removed: u64,
+    pub pending_blobs_rolled_back: u64,
+    pub interrupted_deletions_completed: u64,
+}
+
+fn lock_data_dir(data_dir: &Path) -> anyhow::Result<File> {
+    let path = data_dir.join(".lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("cannot open lock file {}", path.display()))?;
+    if file.try_lock().is_err() {
+        bail!(
+            "data directory {} is in use by another Jafari Storage process",
+            data_dir.display()
+        );
+    }
+    Ok(file)
+}
+
+fn decode_master_key(encoded: &str, source: &str) -> anyhow::Result<[u8; MASTER_KEY_LEN]> {
+    let raw = BASE64
+        .decode(encoded.trim())
+        .with_context(|| format!("master key from {source} is not valid base64"))?;
+    raw.try_into().map_err(|_| {
+        anyhow::anyhow!("master key from {source} must decode to {MASTER_KEY_LEN} bytes")
+    })
+}
+
+/// Load the master key (config/env first, then key file), creating the file
+/// with owner-only permissions on first start.
+fn load_master_key(config: &Config) -> anyhow::Result<[u8; MASTER_KEY_LEN]> {
+    if let Some(key) = &config.security.master_key {
+        return decode_master_key(key.expose(), "configuration");
+    }
+    let path = config.master_key_path();
+    if path.exists() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path)?.permissions().mode();
+            if mode & 0o077 != 0 {
+                tracing::warn!(path = %path.display(), "master key file is accessible by other users; chmod 600 it");
+            }
+        }
+        let encoded = fs::read_to_string(&path)
+            .with_context(|| format!("cannot read master key {}", path.display()))?;
+        return decode_master_key(&encoded, &path.display().to_string());
+    }
+    let key = secrets::generate_master_key()?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&path)
+        .with_context(|| format!("cannot create master key {}", path.display()))?;
+    file.write_all(BASE64.encode(key).as_bytes())?;
+    file.sync_all()?;
+    tracing::warn!(
+        path = %path.display(),
+        "generated a new master key — back it up: it is required to use existing access keys"
+    );
+    Ok(key)
+}
+
+impl Runtime {
+    /// Open the node. `exclusive` takes the data-directory lock (serving and
+    /// destructive maintenance); read-mostly CLI commands open shared.
+    pub async fn open(config: Config, exclusive: bool) -> anyhow::Result<Self> {
+        let data_dir = config.storage.data_dir.clone();
+        fs::create_dir_all(&data_dir)
+            .with_context(|| format!("cannot create data directory {}", data_dir.display()))?;
+        let lock = if exclusive {
+            Some(lock_data_dir(&data_dir)?)
+        } else {
+            None
+        };
+        let master_key = load_master_key(&config)?;
+        let strict = config.storage.durability == "strict";
+
+        let metadata = Arc::new(
+            SqliteMetadataStore::open(SqliteConfig {
+                path: config.sqlite_path(),
+                sync: if strict {
+                    SqliteSync::Full
+                } else {
+                    SqliteSync::Normal
+                },
+                max_readers: config.metadata.max_readers,
+                busy_timeout: Duration::from_secs(10),
+            })
+            .await
+            .context("cannot open metadata store")?,
+        );
+        let blobs = Arc::new(
+            FsBlobStore::open(FsBlobStoreConfig {
+                root: config.blob_root(),
+                durability: if strict {
+                    Durability::Strict
+                } else {
+                    Durability::Relaxed
+                },
+                read_buffer_size: config.storage.read_buffer_bytes,
+                write_queue_depth: config.storage.write_queue_depth,
+                min_free_bytes: config.storage.min_free_bytes,
+            })
+            .await
+            .context("cannot open blob store")?,
+        );
+
+        let tenant = TenantId::from_raw(DEFAULT_TENANT);
+        let user = UserId::from_raw(DEFAULT_USER);
+        metadata.ensure_tenant(&tenant, "default").await?;
+        metadata.ensure_user(&user, &tenant, "root").await?;
+
+        let core = Arc::new(StorageCore::new(
+            metadata.clone() as Arc<dyn MetadataStore>,
+            blobs.clone() as Arc<dyn BlobStore>,
+            CoreLimits {
+                max_object_size: config.storage.max_object_size,
+                max_part_size: config.storage.max_part_size,
+                min_part_size: config.storage.min_part_size,
+                max_parts: 10_000,
+                verify_on_read: config.storage.verify_on_read,
+            },
+            config.server.region.clone(),
+        ));
+        let credentials = Arc::new(CredentialStore::new(
+            metadata.clone() as Arc<dyn MetadataStore>,
+            SecretSealer::new(&master_key),
+            Duration::from_secs(config.security.credential_cache_ttl_secs),
+        ));
+        let transfer = &config.governor.transfer;
+        let governor = Arc::new(TransferGovernor::new(GovernorLimits {
+            max_concurrent_uploads: transfer.max_concurrent_uploads,
+            max_concurrent_downloads: transfer.max_concurrent_downloads,
+            admission_timeout: Duration::from_millis(transfer.admission_timeout_ms),
+        }));
+        Ok(Self {
+            config,
+            core,
+            metadata,
+            blobs,
+            credentials,
+            governor,
+            tenant,
+            user,
+            _lock: lock,
+        })
+    }
+
+    /// Bring storage back to a consistent state after an unclean shutdown.
+    ///
+    /// Must run before the node accepts traffic: at that point nothing is in
+    /// flight, so every staging file and every `pending` blob belongs to a
+    /// write that never committed and can be rolled back safely.
+    pub async fn recover(&self) -> anyhow::Result<RecoveryReport> {
+        let mut report = RecoveryReport {
+            staging_files_removed: self.blobs.recover_staging().await?,
+            ..Default::default()
+        };
+        let horizon = Utc::now() + chrono::Duration::days(1);
+        loop {
+            let pending = self.metadata.list_pending_blobs(horizon, 500).await?;
+            if pending.is_empty() {
+                break;
+            }
+            for blob in pending {
+                self.blobs.delete(&blob.id).await?;
+                self.metadata.delete_pending_blob(&blob.id).await?;
+                report.pending_blobs_rolled_back += 1;
+            }
+        }
+        loop {
+            let deleting = self.metadata.list_deleting_blobs(500).await?;
+            if deleting.is_empty() {
+                break;
+            }
+            for blob in &deleting {
+                self.blobs.delete(&blob.id).await?;
+            }
+            let ids: Vec<_> = deleting.into_iter().map(|b| b.id).collect();
+            self.metadata.purge_blobs(&ids).await?;
+            report.interrupted_deletions_completed += ids.len() as u64;
+        }
+        Ok(report)
+    }
+
+    /// Provision bootstrap owner credentials from configuration, if set.
+    pub async fn bootstrap_root_key(&self) -> anyhow::Result<()> {
+        let (Some(access_key), Some(secret)) = (
+            &self.config.bootstrap.root_access_key,
+            &self.config.bootstrap.root_secret_key,
+        ) else {
+            return Ok(());
+        };
+        if self.metadata.get_access_key(access_key).await?.is_some() {
+            return Ok(());
+        }
+        self.credentials
+            .issue(NewKeyRequest {
+                tenant_id: self.tenant.clone(),
+                user_id: self.user.clone(),
+                role: Role::Owner,
+                bucket_scope: None,
+                description: Some("bootstrap root key".into()),
+                fixed: Some((access_key.clone(), secret.expose().to_owned())),
+            })
+            .await?;
+        Ok(())
+    }
+
+    pub async fn close(&self) {
+        self.metadata.close().await;
+    }
+}

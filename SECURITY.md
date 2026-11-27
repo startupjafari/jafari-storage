@@ -1,0 +1,58 @@
+# Security Policy
+
+## Reporting a vulnerability
+
+Please report suspected vulnerabilities privately to the maintainer
+(Mehman Jafari, Jafari Technologies) rather than in public issues. Include
+the affected version, the configuration involved, reproduction steps and the
+impact you observed. We aim to acknowledge reports within 3 working days.
+
+## Supported versions
+
+| Version | Supported |
+|---|---|
+| 0.1.x | ✅ (pre-release: fixes land on `main`) |
+
+## Security model (0.1.0)
+
+**Implemented**
+
+* AWS SigV4 authentication for every S3 request (header, presigned, and
+  streaming chunk/trailer signatures), with constant-time signature
+  comparison, clock-skew enforcement (15 minutes by default) and presigned
+  expiry of at most 7 days. Anonymous access and SigV2 are refused.
+* Access-key secrets are sealed at rest with AES-256-GCM under a 256-bit
+  master key; the key id is bound as associated data. Secrets are shown once
+  at creation and never listed or logged.
+* Role-based authorization (`owner`, `read-write`, `read-only`) with optional
+  per-key bucket scope. Tenant isolation is enforced again in the core.
+* The admin API runs on a separate listener (loopback by default) and needs a
+  bearer token of at least 16 characters, compared in constant time.
+* Path traversal is impossible by construction: object keys never become
+  file paths.
+* XML hardening: DTD and entity declarations are rejected and bodies are
+  size-capped. Header-read timeouts and connection limits guard against
+  slow clients, and load is shed with `503 SlowDown`.
+* Integrity: BLAKE3 on every blob, verified on read and by `jafari-storage verify`.
+* Unsupported security headers (SSE-*, object lock) are rejected rather than
+  silently ignored.
+* Logs never contain secrets, tokens or query strings (presigned signatures).
+
+**Not yet implemented — plan deployments accordingly**
+
+* **No native TLS yet.** Put the data port behind a TLS-terminating proxy
+  (Caddy or Nginx) and keep the admin port private.
+* No encryption at rest for object data (planned with envelope encryption and KMS).
+* No audit log, bucket policies, OIDC or per-key rate limiting yet.
+* No per-tenant quotas yet.
+
+## Operational guidance
+
+* Generate the master key yourself (`openssl rand -base64 32`), provide it
+  as `JAFARI_SECURITY__MASTER_KEY` from a secret store, and back it up
+  separately from the data. If you let the server generate
+  `<data_dir>/keys/master.key`, keep it `0600` (the server warns otherwise).
+* Never commit `.env`. The repository ignores it.
+* Prefer `read-only` or bucket-scoped keys for applications; reserve
+  `owner` keys for administration.
+* Run as an unprivileged user (see `deployments/systemd` and the Dockerfile).

@@ -1,0 +1,240 @@
+//! Background maintenance: garbage collection, multipart expiry, outbox
+//! delivery, integrity verification and metrics gauges.
+//!
+//! All loops work in small batches and stop promptly on shutdown. They run
+//! in-process for standalone mode; the same functions back the separate
+//! `maintenance-worker` planned for distributed mode.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Utc;
+use storage_core::events::{EventSubscriber, LoggingSubscriber};
+use storage_core::ports::{BlobHealth, BlobStore, MetadataStore};
+use storage_core::types::BlobState;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+
+use crate::runtime::Runtime;
+
+const GC_BATCH: u32 = 500;
+const GC_MAX_BATCHES_PER_PASS: usize = 20;
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct GcReport {
+    pub blobs_deleted: u64,
+    pub bytes_reclaimed: u64,
+    pub stale_pending_removed: u64,
+    pub uploads_expired: u64,
+}
+
+/// One garbage-collection pass.
+pub async fn gc_pass(runtime: &Runtime) -> anyhow::Result<GcReport> {
+    let mut report = GcReport::default();
+    let maintenance = &runtime.config.maintenance;
+    let meta = &runtime.metadata;
+    let blobs = &runtime.blobs;
+
+    // 1. Unreferenced blobs past the grace period. Claiming flips them to
+    //    `deleting` atomically, so a concurrent copy can never resurrect a
+    //    blob whose file is about to disappear.
+    let idle_since =
+        Utc::now() - chrono::Duration::seconds(maintenance.gc_grace_period_secs as i64);
+    for _ in 0..GC_MAX_BATCHES_PER_PASS {
+        let claimed = meta.claim_garbage_blobs(idle_since, GC_BATCH).await?;
+        if claimed.is_empty() {
+            break;
+        }
+        let mut purged = Vec::with_capacity(claimed.len());
+        for blob in claimed {
+            match blobs.delete(&blob.id).await {
+                Ok(()) => {
+                    report.blobs_deleted += 1;
+                    report.bytes_reclaimed += blob.size;
+                    purged.push(blob.id);
+                }
+                // Stays in `deleting`; retried by the next pass / recovery.
+                Err(err) => {
+                    tracing::warn!(blob_id = %blob.id, error = %err, "failed to delete blob")
+                }
+            }
+        }
+        meta.purge_blobs(&purged).await?;
+    }
+
+    // 2. Pending blobs whose writer vanished without cleaning up.
+    let stale =
+        Utc::now() - chrono::Duration::seconds(maintenance.pending_blob_timeout_secs as i64);
+    for blob in meta.list_pending_blobs(stale, GC_BATCH).await? {
+        blobs.delete(&blob.id).await?;
+        meta.delete_pending_blob(&blob.id).await?;
+        report.stale_pending_removed += 1;
+    }
+
+    // 3. Abandoned multipart uploads (S3 "incomplete multipart cleanup").
+    let expiry = Utc::now() - chrono::Duration::hours(maintenance.multipart_expiry_hours as i64);
+    for upload_id in meta.list_stale_uploads(expiry, 100).await? {
+        if meta.abort_upload(&upload_id).await? {
+            report.uploads_expired += 1;
+        }
+    }
+
+    if report.blobs_deleted + report.stale_pending_removed + report.uploads_expired > 0 {
+        tracing::info!(?report, "garbage collection pass");
+    }
+    metrics::counter!("jafari_gc_blobs_deleted_total").increment(report.blobs_deleted);
+    metrics::counter!("jafari_gc_bytes_reclaimed_total").increment(report.bytes_reclaimed);
+    Ok(report)
+}
+
+/// Deliver pending outbox events to subscribers (at-least-once).
+pub async fn outbox_pass(
+    meta: &dyn MetadataStore,
+    subscribers: &[Arc<dyn EventSubscriber>],
+) -> anyhow::Result<usize> {
+    let events = meta.fetch_outbox(100).await?;
+    let mut done = Vec::with_capacity(events.len());
+    for event in &events {
+        let mut failure = None;
+        for subscriber in subscribers {
+            if let Err(err) = subscriber.handle(event).await {
+                failure = Some(format!("{}: {err}", subscriber.name()));
+                break;
+            }
+        }
+        match failure {
+            None => done.push(event.id),
+            Some(error) => {
+                tracing::warn!(event_id = event.id, %error, "event delivery failed; will retry");
+                meta.fail_outbox(event.id, &error).await?;
+            }
+        }
+    }
+    meta.complete_outbox(&done).await?;
+    metrics::counter!("jafari_events_delivered_total").increment(done.len() as u64);
+    Ok(done.len())
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct VerifyReport {
+    pub checked: u64,
+    pub healthy: u64,
+    pub missing: u64,
+    pub corrupted: u64,
+    pub bytes_read: u64,
+}
+
+/// Integrity scrub: re-read every active blob and compare its BLAKE3.
+pub async fn verify_all(
+    meta: &dyn MetadataStore,
+    blobs: &dyn BlobStore,
+    mut on_problem: impl FnMut(&str, &BlobHealth),
+) -> anyhow::Result<VerifyReport> {
+    let mut report = VerifyReport::default();
+    let mut after = None;
+    loop {
+        let page = meta.scan_blobs(after.as_ref(), 500).await?;
+        let Some(last) = page.last() else {
+            break;
+        };
+        after = Some(last.id.clone());
+        for blob in page.iter().filter(|b| b.state == BlobState::Active) {
+            report.checked += 1;
+            let health = blobs.verify(&blob.id, blob.size, &blob.blake3).await?;
+            match &health {
+                BlobHealth::Healthy => {
+                    report.healthy += 1;
+                    report.bytes_read += blob.size;
+                }
+                BlobHealth::Missing => report.missing += 1,
+                BlobHealth::SizeMismatch { .. } | BlobHealth::Corrupted { .. } => {
+                    report.corrupted += 1;
+                }
+            }
+            if health != BlobHealth::Healthy {
+                metrics::counter!("jafari_blob_integrity_failures_total").increment(1);
+                on_problem(blob.id.as_str(), &health);
+            }
+        }
+    }
+    Ok(report)
+}
+
+async fn every(
+    period: Duration,
+    shutdown: CancellationToken,
+    name: &'static str,
+    mut task: impl AsyncFnMut() -> anyhow::Result<()>,
+) {
+    let mut ticker = tokio::time::interval(period);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {}
+            () = shutdown.cancelled() => return,
+        }
+        if let Err(err) = task().await {
+            tracing::error!(task = name, error = %err, "background task failed");
+        }
+    }
+}
+
+/// Spawn all background loops on `tracker`.
+pub fn spawn(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: CancellationToken) {
+    let maintenance = runtime.config.maintenance.clone();
+
+    let rt = runtime.clone();
+    tracker.spawn(every(
+        Duration::from_secs(maintenance.gc_interval_secs.max(1)),
+        shutdown.clone(),
+        "gc",
+        async move || gc_pass(&rt).await.map(|_| ()),
+    ));
+
+    let rt = runtime.clone();
+    let subscribers: Vec<Arc<dyn EventSubscriber>> = vec![Arc::new(LoggingSubscriber)];
+    let retention = maintenance.outbox_retention_hours;
+    let mut last_prune = std::time::Instant::now();
+    tracker.spawn(every(
+        Duration::from_millis(maintenance.outbox_poll_interval_ms.max(10)),
+        shutdown.clone(),
+        "outbox",
+        async move || {
+            outbox_pass(rt.metadata.as_ref(), &subscribers).await?;
+            if last_prune.elapsed() > Duration::from_secs(3600) {
+                last_prune = std::time::Instant::now();
+                let cutoff = Utc::now() - chrono::Duration::hours(retention as i64);
+                rt.metadata.prune_outbox(cutoff).await?;
+            }
+            Ok(())
+        },
+    ));
+
+    // Store statistics use aggregate queries (O(n) in SQLite), so they are
+    // sampled sparingly; incremental counters are on the roadmap.
+    let rt = runtime;
+    tracker.spawn(every(
+        Duration::from_secs(60),
+        shutdown,
+        "gauges",
+        async move || {
+            if let Some(handle) = storage_api::metrics_handle() {
+                handle.run_upkeep();
+            }
+            let stats = rt.metadata.stats().await?;
+            metrics::gauge!("jafari_buckets").set(stats.buckets as f64);
+            metrics::gauge!("jafari_object_versions").set(stats.object_versions as f64);
+            metrics::gauge!("jafari_blobs").set(stats.blobs as f64);
+            metrics::gauge!("jafari_blob_bytes").set(stats.blob_bytes as f64);
+            metrics::gauge!("jafari_garbage_blobs").set(stats.garbage_blobs as f64);
+            metrics::gauge!("jafari_multipart_uploads").set(stats.multipart_uploads as f64);
+            metrics::gauge!("jafari_outbox_backlog").set(stats.outbox_backlog as f64);
+            if let Ok(capacity) = rt.blobs.capacity().await {
+                metrics::gauge!("jafari_storage_available_bytes")
+                    .set(capacity.available_bytes as f64);
+                metrics::gauge!("jafari_storage_total_bytes").set(capacity.total_bytes as f64);
+            }
+            Ok(())
+        },
+    ));
+}

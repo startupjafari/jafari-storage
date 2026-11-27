@@ -1,0 +1,197 @@
+//! Row ⇄ domain mapping.
+
+use chrono::{DateTime, Utc};
+use sqlx::Row;
+use sqlx::sqlite::SqliteRow;
+use storage_core::errors::{Result, StorageError};
+use storage_core::events::OutboxEvent;
+use storage_core::types::{
+    AccessKey, BlobId, BlobRecord, BlobState, Bucket, BucketId, ChecksumAlgorithm, KeyStatus,
+    MultipartPart, MultipartUpload, ObjectAttributes, ObjectChecksum, ObjectId, ObjectSummary,
+    ObjectVersion, Role, Tag, TenantId, UserId, VersionSummary, VersioningState,
+};
+
+use super::db;
+
+pub(super) const ACCESS_KEY_COLUMNS: &str = "access_key_id, tenant_id, user_id, sealed_secret, \
+     role, status, bucket_scope, description, created_at";
+pub(super) const BUCKET_COLUMNS: &str =
+    "id, tenant_id, owner_id, name, region, versioning, created_at";
+pub(super) const BLOB_COLUMNS: &str =
+    "id, tenant_id, size, blake3, state, ref_count, created_at, updated_at";
+pub(super) const VERSION_COLUMNS: &str = "seq, object_id, tenant_id, bucket_id, object_key, \
+     version_id, is_latest, is_delete_marker, size, etag, content_hash, checksum_algorithm, \
+     checksum_value, attributes, tags, parts_count, last_modified";
+pub(super) const VERSION_SUMMARY_COLUMNS: &str = "object_key, version_id, seq, is_latest, \
+     is_delete_marker, size, etag, last_modified, storage_class";
+pub(super) const UPLOAD_COLUMNS: &str = "upload_id, tenant_id, bucket_id, owner_id, object_key, \
+     attributes, tags, checksum_algorithm, initiated";
+pub(super) const PART_COLUMNS: &str = "upload_id, part_number, blob_id, size, etag, blake3, \
+     checksum_algorithm, checksum_value, last_modified";
+
+pub(super) fn ts(ms: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp_millis(ms).unwrap_or_default()
+}
+
+fn corrupt(what: &str) -> StorageError {
+    StorageError::Metadata(format!("corrupt metadata: invalid {what}"))
+}
+
+fn get<'r, T>(row: &'r SqliteRow, column: &str) -> Result<T>
+where
+    T: sqlx::Decode<'r, sqlx::Sqlite> + sqlx::Type<sqlx::Sqlite>,
+{
+    row.try_get(column).map_err(db)
+}
+
+fn json<T: serde::de::DeserializeOwned>(raw: &str, what: &str) -> Result<T> {
+    serde_json::from_str(raw).map_err(|_| corrupt(what))
+}
+
+fn checksum(algorithm: Option<String>, value: Option<String>) -> Result<Option<ObjectChecksum>> {
+    match (algorithm, value) {
+        (Some(algorithm), Some(value)) => Ok(Some(ObjectChecksum {
+            algorithm: ChecksumAlgorithm::parse(&algorithm).ok_or_else(|| corrupt("checksum"))?,
+            value,
+        })),
+        _ => Ok(None),
+    }
+}
+
+fn tags(raw: Option<String>) -> Result<Vec<Tag>> {
+    raw.map(|t| json(&t, "tags"))
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
+pub(super) fn access_key_from_row(row: &SqliteRow) -> Result<AccessKey> {
+    let scope: Option<String> = get(row, "bucket_scope")?;
+    Ok(AccessKey {
+        access_key_id: get(row, "access_key_id")?,
+        tenant_id: TenantId::from_raw(get::<String>(row, "tenant_id")?),
+        user_id: UserId::from_raw(get::<String>(row, "user_id")?),
+        sealed_secret: get(row, "sealed_secret")?,
+        role: Role::parse(&get::<String>(row, "role")?).ok_or_else(|| corrupt("role"))?,
+        status: KeyStatus::parse(&get::<String>(row, "status")?)
+            .ok_or_else(|| corrupt("key status"))?,
+        bucket_scope: scope.map(|s| json(&s, "bucket scope")).transpose()?,
+        description: get(row, "description")?,
+        created_at: ts(get(row, "created_at")?),
+    })
+}
+
+pub(super) fn bucket_from_row(row: &SqliteRow) -> Result<Bucket> {
+    Ok(Bucket {
+        id: BucketId::from_raw(get::<String>(row, "id")?),
+        tenant_id: TenantId::from_raw(get::<String>(row, "tenant_id")?),
+        owner_id: UserId::from_raw(get::<String>(row, "owner_id")?),
+        name: get(row, "name")?,
+        region: get(row, "region")?,
+        versioning: VersioningState::parse(&get::<String>(row, "versioning")?)
+            .ok_or_else(|| corrupt("versioning"))?,
+        created_at: ts(get(row, "created_at")?),
+    })
+}
+
+pub(super) fn blob_from_row(row: &SqliteRow) -> Result<BlobRecord> {
+    Ok(BlobRecord {
+        id: BlobId::parse(&get::<String>(row, "id")?).ok_or_else(|| corrupt("blob id"))?,
+        tenant_id: TenantId::from_raw(get::<String>(row, "tenant_id")?),
+        size: get::<i64>(row, "size")? as u64,
+        blake3: get(row, "blake3")?,
+        state: BlobState::parse(&get::<String>(row, "state")?)
+            .ok_or_else(|| corrupt("blob state"))?,
+        ref_count: get(row, "ref_count")?,
+        created_at: ts(get(row, "created_at")?),
+        updated_at: ts(get(row, "updated_at")?),
+    })
+}
+
+pub(super) fn version_from_row(row: &SqliteRow) -> Result<ObjectVersion> {
+    let attributes: ObjectAttributes = json(&get::<String>(row, "attributes")?, "attributes")?;
+    Ok(ObjectVersion {
+        object_id: ObjectId::from_raw(get::<String>(row, "object_id")?),
+        tenant_id: TenantId::from_raw(get::<String>(row, "tenant_id")?),
+        bucket_id: BucketId::from_raw(get::<String>(row, "bucket_id")?),
+        key: get(row, "object_key")?,
+        version_id: get(row, "version_id")?,
+        seq: get(row, "seq")?,
+        is_latest: get(row, "is_latest")?,
+        is_delete_marker: get(row, "is_delete_marker")?,
+        size: get::<i64>(row, "size")? as u64,
+        etag: get(row, "etag")?,
+        last_modified: ts(get(row, "last_modified")?),
+        attributes,
+        content_hash: get(row, "content_hash")?,
+        checksum: checksum(get(row, "checksum_algorithm")?, get(row, "checksum_value")?)?,
+        parts_count: get::<Option<i64>>(row, "parts_count")?.map(|n| n as u32),
+        tags: tags(get(row, "tags")?)?,
+        segments: Vec::new(),
+    })
+}
+
+pub(super) fn object_summary_from_row(row: &SqliteRow) -> Result<ObjectSummary> {
+    Ok(ObjectSummary {
+        key: get(row, "object_key")?,
+        size: get::<i64>(row, "size")? as u64,
+        etag: get(row, "etag")?,
+        last_modified: ts(get(row, "last_modified")?),
+        storage_class: get(row, "storage_class")?,
+    })
+}
+
+pub(super) fn version_summary_from_row(row: &SqliteRow) -> Result<VersionSummary> {
+    Ok(VersionSummary {
+        key: get(row, "object_key")?,
+        version_id: get(row, "version_id")?,
+        seq: get(row, "seq")?,
+        is_latest: get(row, "is_latest")?,
+        is_delete_marker: get(row, "is_delete_marker")?,
+        size: get::<i64>(row, "size")? as u64,
+        etag: get(row, "etag")?,
+        last_modified: ts(get(row, "last_modified")?),
+        storage_class: get(row, "storage_class")?,
+    })
+}
+
+pub(super) fn upload_from_row(row: &SqliteRow) -> Result<MultipartUpload> {
+    let algorithm: Option<String> = get(row, "checksum_algorithm")?;
+    Ok(MultipartUpload {
+        upload_id: get(row, "upload_id")?,
+        tenant_id: TenantId::from_raw(get::<String>(row, "tenant_id")?),
+        bucket_id: BucketId::from_raw(get::<String>(row, "bucket_id")?),
+        owner_id: UserId::from_raw(get::<String>(row, "owner_id")?),
+        key: get(row, "object_key")?,
+        attributes: json(&get::<String>(row, "attributes")?, "attributes")?,
+        tags: tags(get(row, "tags")?)?,
+        checksum_algorithm: algorithm
+            .map(|a| ChecksumAlgorithm::parse(&a).ok_or_else(|| corrupt("checksum algorithm")))
+            .transpose()?,
+        initiated: ts(get(row, "initiated")?),
+    })
+}
+
+pub(super) fn part_from_row(row: &SqliteRow) -> Result<MultipartPart> {
+    let blob: Option<String> = get(row, "blob_id")?;
+    Ok(MultipartPart {
+        upload_id: get(row, "upload_id")?,
+        part_number: get::<i64>(row, "part_number")? as u32,
+        blob_id: blob
+            .map(|b| BlobId::parse(&b).ok_or_else(|| corrupt("blob id")))
+            .transpose()?,
+        size: get::<i64>(row, "size")? as u64,
+        etag: get(row, "etag")?,
+        blake3: get(row, "blake3")?,
+        checksum: checksum(get(row, "checksum_algorithm")?, get(row, "checksum_value")?)?,
+        last_modified: ts(get(row, "last_modified")?),
+    })
+}
+
+pub(super) fn outbox_from_row(row: &SqliteRow) -> Result<OutboxEvent> {
+    Ok(OutboxEvent {
+        id: get(row, "id")?,
+        event: json(&get::<String>(row, "payload")?, "event payload")?,
+        created_at: ts(get(row, "created_at")?),
+        attempts: get::<i64>(row, "attempts")? as u32,
+    })
+}

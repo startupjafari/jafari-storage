@@ -1,0 +1,366 @@
+//! Layered configuration: built-in defaults → TOML file → `JAFARI_*` environment.
+//!
+//! Environment variables use `__` to separate sections, e.g.
+//! `JAFARI_SERVER__LISTEN=0.0.0.0:9000` or `JAFARI_ADMIN__TOKEN=…`.
+
+use std::fmt;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, bail};
+use figment::Figment;
+use figment::providers::{Env, Format, Serialized, Toml};
+use serde::{Deserialize, Serialize};
+
+/// A configuration value that must never appear in logs or debug output.
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub server: ServerConfig,
+    pub admin: AdminConfig,
+    pub storage: StorageConfig,
+    pub metadata: MetadataConfig,
+    pub security: SecurityConfig,
+    pub governor: GovernorConfig,
+    pub maintenance: MaintenanceConfig,
+    pub logging: LoggingConfig,
+    pub bootstrap: BootstrapConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ServerConfig {
+    /// Data-plane listener (S3 + JTP).
+    pub listen: String,
+    /// Region reported to and expected from S3 clients (SigV4 scope).
+    pub region: String,
+    pub max_connections: usize,
+    pub header_read_timeout_secs: u64,
+    pub shutdown_grace_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AdminConfig {
+    pub enabled: bool,
+    /// Control-plane listener. Keep it on loopback or a private network.
+    pub listen: String,
+    /// Bearer token for `/admin/v1`. Unset disables the admin API.
+    pub token: Option<Secret>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StorageConfig {
+    pub data_dir: PathBuf,
+    /// `strict` (fsync before acknowledging) or `relaxed`.
+    pub durability: String,
+    pub verify_on_read: bool,
+    pub min_free_bytes: u64,
+    pub max_object_size: u64,
+    pub max_part_size: u64,
+    pub min_part_size: u64,
+    pub read_buffer_bytes: usize,
+    pub write_queue_depth: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MetadataConfig {
+    pub backend: String,
+    /// Defaults to `<data_dir>/metadata/jafari.db`.
+    pub sqlite_path: Option<PathBuf>,
+    pub max_readers: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SecurityConfig {
+    /// Base64 master key (32 bytes). Takes precedence over the key file.
+    pub master_key: Option<Secret>,
+    /// Defaults to `<data_dir>/keys/master.key`; created on first start.
+    pub master_key_file: Option<PathBuf>,
+    pub max_clock_skew_secs: i64,
+    pub credential_cache_ttl_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GovernorConfig {
+    pub transfer: TransferGovernorConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TransferGovernorConfig {
+    pub max_concurrent_uploads: usize,
+    pub max_concurrent_downloads: usize,
+    pub admission_timeout_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MaintenanceConfig {
+    pub gc_interval_secs: u64,
+    /// Unreferenced blobs are kept at least this long before deletion.
+    pub gc_grace_period_secs: u64,
+    pub pending_blob_timeout_secs: u64,
+    pub multipart_expiry_hours: u64,
+    pub outbox_poll_interval_ms: u64,
+    pub outbox_retention_hours: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LoggingConfig {
+    /// `tracing` filter directive, e.g. `info` or `info,jafari::access=warn`.
+    pub level: String,
+    /// `pretty` or `json`.
+    pub format: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BootstrapConfig {
+    /// Owner credentials provisioned on start if the key does not exist yet.
+    pub root_access_key: Option<String>,
+    pub root_secret_key: Option<Secret>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            server: ServerConfig {
+                listen: "0.0.0.0:9000".into(),
+                region: "us-east-1".into(),
+                max_connections: 4096,
+                header_read_timeout_secs: 30,
+                shutdown_grace_secs: 30,
+            },
+            admin: AdminConfig {
+                enabled: true,
+                listen: "127.0.0.1:9001".into(),
+                token: None,
+            },
+            storage: StorageConfig {
+                data_dir: PathBuf::from("./data"),
+                durability: "strict".into(),
+                verify_on_read: true,
+                min_free_bytes: 512 * 1024 * 1024,
+                max_object_size: 5 * 1024 * 1024 * 1024 * 1024,
+                max_part_size: 5 * 1024 * 1024 * 1024,
+                min_part_size: 5 * 1024 * 1024,
+                read_buffer_bytes: 256 * 1024,
+                write_queue_depth: 8,
+            },
+            metadata: MetadataConfig {
+                backend: "sqlite".into(),
+                sqlite_path: None,
+                max_readers: 8,
+            },
+            security: SecurityConfig {
+                master_key: None,
+                master_key_file: None,
+                max_clock_skew_secs: 900,
+                credential_cache_ttl_secs: 30,
+            },
+            governor: GovernorConfig {
+                transfer: TransferGovernorConfig {
+                    max_concurrent_uploads: 128,
+                    max_concurrent_downloads: 256,
+                    admission_timeout_ms: 500,
+                },
+            },
+            maintenance: MaintenanceConfig {
+                gc_interval_secs: 60,
+                gc_grace_period_secs: 3600,
+                pending_blob_timeout_secs: 3600,
+                multipart_expiry_hours: 168,
+                outbox_poll_interval_ms: 1000,
+                outbox_retention_hours: 24,
+            },
+            logging: LoggingConfig {
+                level: "info".into(),
+                format: "pretty".into(),
+            },
+            bootstrap: BootstrapConfig::default(),
+        }
+    }
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Config::default().server
+    }
+}
+impl Default for AdminConfig {
+    fn default() -> Self {
+        Config::default().admin
+    }
+}
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Config::default().storage
+    }
+}
+impl Default for MetadataConfig {
+    fn default() -> Self {
+        Config::default().metadata
+    }
+}
+impl Default for SecurityConfig {
+    fn default() -> Self {
+        Config::default().security
+    }
+}
+impl Default for GovernorConfig {
+    fn default() -> Self {
+        Config::default().governor
+    }
+}
+impl Default for TransferGovernorConfig {
+    fn default() -> Self {
+        Config::default().governor.transfer
+    }
+}
+impl Default for MaintenanceConfig {
+    fn default() -> Self {
+        Config::default().maintenance
+    }
+}
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Config::default().logging
+    }
+}
+
+impl Config {
+    /// Load defaults, then the optional TOML file, then `JAFARI_*` variables.
+    pub fn load(path: Option<&Path>) -> anyhow::Result<Self> {
+        let mut figment = Figment::from(Serialized::defaults(Config::default()));
+        if let Some(path) = path {
+            if !path.exists() {
+                bail!("configuration file {} does not exist", path.display());
+            }
+            figment = figment.merge(Toml::file_exact(path));
+        }
+        figment = figment.merge(Env::prefixed("JAFARI_").split("__").ignore(&["config"]));
+        let config: Config = figment.extract().context("invalid configuration")?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        self.server.listen.parse::<SocketAddr>().with_context(|| {
+            format!(
+                "server.listen '{}' is not a socket address",
+                self.server.listen
+            )
+        })?;
+        if self.admin.enabled {
+            self.admin.listen.parse::<SocketAddr>().with_context(|| {
+                format!(
+                    "admin.listen '{}' is not a socket address",
+                    self.admin.listen
+                )
+            })?;
+        }
+        if self.server.region.trim().is_empty() {
+            bail!("server.region must not be empty");
+        }
+        if !matches!(self.storage.durability.as_str(), "strict" | "relaxed") {
+            bail!("storage.durability must be 'strict' or 'relaxed'");
+        }
+        if self.metadata.backend != "sqlite" {
+            bail!(
+                "metadata.backend '{}' is not available in this build (supported: sqlite)",
+                self.metadata.backend
+            );
+        }
+        if self.storage.min_part_size > self.storage.max_part_size {
+            bail!("storage.min_part_size must not exceed storage.max_part_size");
+        }
+        if self.storage.read_buffer_bytes < 4096 || self.storage.write_queue_depth == 0 {
+            bail!("storage.read_buffer_bytes must be >= 4096 and storage.write_queue_depth >= 1");
+        }
+        if !matches!(self.logging.format.as_str(), "pretty" | "json") {
+            bail!("logging.format must be 'pretty' or 'json'");
+        }
+        if self.bootstrap.root_access_key.is_some() != self.bootstrap.root_secret_key.is_some() {
+            bail!("bootstrap.root_access_key and bootstrap.root_secret_key must be set together");
+        }
+        if let Some(token) = &self.admin.token
+            && token.expose().len() < 16
+        {
+            bail!("admin.token must be at least 16 characters");
+        }
+        Ok(())
+    }
+
+    pub fn sqlite_path(&self) -> PathBuf {
+        self.metadata
+            .sqlite_path
+            .clone()
+            .unwrap_or_else(|| self.storage.data_dir.join("metadata").join("jafari.db"))
+    }
+
+    pub fn master_key_path(&self) -> PathBuf {
+        self.security
+            .master_key_file
+            .clone()
+            .unwrap_or_else(|| self.storage.data_dir.join("keys").join("master.key"))
+    }
+
+    pub fn blob_root(&self) -> PathBuf {
+        self.storage.data_dir.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_valid() {
+        Config::default().validate().unwrap();
+    }
+
+    #[test]
+    fn secrets_are_redacted_in_debug_output() {
+        let mut config = Config::default();
+        config.admin.token = Some(Secret("super-secret-admin-token".into()));
+        let rendered = format!("{config:?}");
+        assert!(!rendered.contains("super-secret"));
+        assert!(rendered.contains("<redacted>"));
+    }
+
+    #[test]
+    fn rejects_invalid_values() {
+        let mut config = Config::default();
+        config.storage.durability = "yolo".into();
+        assert!(config.validate().is_err());
+        let mut config = Config::default();
+        config.bootstrap.root_access_key = Some("ROOT".into());
+        assert!(config.validate().is_err());
+    }
+}

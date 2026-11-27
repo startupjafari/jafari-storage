@@ -1,0 +1,33 @@
+[package]
+name = "storage-auth"
+description = "Jafari Storage authentication & authorization: AWS SigV4 (header, presigned, streaming), sealed credentials, policies"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+storage-core.workspace = true
+aes-gcm.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+futures.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+hmac.workspace = true
+http.workspace = true
+httpdate.workspace = true
+percent-encoding.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true

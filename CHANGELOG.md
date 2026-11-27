@@ -1,0 +1,38 @@
+# Changelog
+
+All notable changes are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## [0.1.0] — unreleased
+
+Stage 1: standalone foundation.
+
+### Added
+
+- Workspace with `storage-core`, `storage-checksum`, `storage-engine`,
+  `storage-metadata`, `storage-auth`, `storage-s3`, `storage-api` and
+  `storage-server` (binary `jafari-storage`).
+- Storage engine: streaming staged writes with BLAKE3 (+ MD5/SHA-256/CRC)
+  hashing, fsync policy (`strict`/`relaxed`), atomic placement, sharded layout,
+  verify-on-read, free-space guard, staging recovery.
+- SQLite metadata store: WAL, single serialized writer, reader pool,
+  migrations, versioning semantics, reference-counted blobs, multipart parts,
+  transactional outbox, online backup (`VACUUM INTO`).
+- Journalled two-phase write protocol and start-up crash recovery.
+- S3 API (path-style): bucket CRUD, location, versioning; Put/Get/Head/Delete/
+  Copy object; DeleteObjects; ListObjects V1/V2; ListObjectVersions;
+  tagging; multipart upload; ranges; conditional reads and writes; checksums.
+- AWS SigV4: header, presigned, and `aws-chunked` signed/unsigned streaming
+  with trailers.
+- Access keys sealed with AES-256-GCM; roles and bucket scopes; credential cache.
+- Resource governor (transfer admission, load shedding), connection limits,
+  header-read timeouts, graceful shutdown.
+- Admin API, health probes, Prometheus metrics, JTP capability endpoint.
+- Background GC with grace period, stale-pending sweep, multipart expiry,
+  outbox delivery with dead letters.
+- CLI: `serve`, `init`, `keys`, `verify`, `gc`, `backup`, `config`.
+- `x-jafari-intent` header recorded with objects and events.
+- Docker image, Compose stack, hardened systemd unit, CI workflow.
+- Tests: AWS SigV4 vectors, metadata invariants, engine crash and corruption
+  cases, end-to-end S3 suite via the official AWS SDK for Rust.
