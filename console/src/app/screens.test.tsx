@@ -368,7 +368,7 @@ describe('form controls', () => {
     const name = within(dialog).getByLabelText('Name');
     expect(name).not.toHaveAttribute('aria-invalid');
     await u.click(within(dialog).getByRole('button', { name: 'Add backend' }));
-    expect(within(dialog).getByRole('alert')).toHaveTextContent('Name: 1-32');
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('1-32 characters');
     expect(name).toHaveAttribute('aria-invalid', 'true');
     await u.type(name, 'r2-eu');
     expect(within(dialog).getByRole('alert')).toHaveTextContent('Endpoint is required');

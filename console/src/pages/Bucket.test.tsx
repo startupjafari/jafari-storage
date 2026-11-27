@@ -190,7 +190,7 @@ describe('helpers', () => {
       skipCheck: false,
     };
     expect(validateBackend(ok)).toBeNull();
-    expect(validateBackend({ ...ok, name: 'R2 EU' })).toMatch(/Name/);
+    expect(validateBackend({ ...ok, name: 'R2 EU' })).toMatch(/1-32 characters/);
     expect(validateBackend({ ...ok, endpoint: 'ftp://x' })).toMatch(/http/);
     expect(validateBackend({ ...ok, jurisdiction: '' })).toMatch(/Jurisdiction/);
     expect(validateBackend({ ...ok, secretKey: '' })).toMatch(/secret/);
