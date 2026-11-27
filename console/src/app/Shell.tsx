@@ -25,54 +25,57 @@ import {
 import { api, keys } from '../api/endpoints';
 import { signOut } from '../api/auth';
 import { useTheme, type ThemeChoice } from '../lib/theme';
+import { LOCALES, LOCALE_INFO, useI18n, type Key } from '../i18n';
 import { cn } from '../lib/utils';
+import { formatDateTime } from '../lib/format';
 import { Button } from '../components/ui/button';
 import { Sheet, SheetClose, SheetContent } from '../components/ui/sheet';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../components/ui/tooltip';
 
 interface NavItem {
   to: string;
-  label: string;
+  label: Key;
   icon: LucideIcon;
   exact?: boolean;
 }
 
-const NAV: { group?: string; items: NavItem[] }[] = [
-  { items: [{ to: '/', label: 'Overview', icon: LayoutDashboard, exact: true }] },
+const NAV: { group?: Key; items: NavItem[] }[] = [
+  { items: [{ to: '/', label: 'nav.overview', icon: LayoutDashboard, exact: true }] },
   {
-    group: 'Data',
+    group: 'nav.groupData',
     items: [
-      { to: '/buckets', label: 'Buckets', icon: Boxes },
-      { to: '/search', label: 'Search', icon: Search },
-      { to: '/intents', label: 'Intents & jobs', icon: ListChecks },
+      { to: '/buckets', label: 'nav.buckets', icon: Boxes },
+      { to: '/search', label: 'nav.search', icon: Search },
+      { to: '/intents', label: 'nav.intents', icon: ListChecks },
     ],
   },
   {
-    group: 'Access & security',
+    group: 'nav.groupAccess',
     items: [
-      { to: '/access-keys', label: 'Access keys', icon: KeyRound },
-      { to: '/encryption', label: 'Encryption', icon: ShieldCheck },
-      { to: '/audit', label: 'Audit log', icon: ScrollText },
+      { to: '/access-keys', label: 'nav.accessKeys', icon: KeyRound },
+      { to: '/encryption', label: 'nav.encryption', icon: ShieldCheck },
+      { to: '/audit', label: 'nav.audit', icon: ScrollText },
     ],
   },
   {
-    group: 'Placement',
+    group: 'nav.groupPlacement',
     items: [
-      { to: '/cluster', label: 'Cluster', icon: Network },
-      { to: '/backends', label: 'Backends', icon: Cloud },
-      { to: '/migrations', label: 'Migrations', icon: ArrowRightLeft },
-      { to: '/cache', label: 'Smart Cache', icon: Zap },
+      { to: '/cluster', label: 'nav.cluster', icon: Network },
+      { to: '/backends', label: 'nav.backends', icon: Cloud },
+      { to: '/migrations', label: 'nav.migrations', icon: ArrowRightLeft },
+      { to: '/cache', label: 'nav.cache', icon: Zap },
     ],
   },
 ];
 
-const THEMES: { value: ThemeChoice; label: string; icon: LucideIcon }[] = [
-  { value: 'light', label: 'Light theme', icon: Sun },
-  { value: 'dark', label: 'Dark theme', icon: Moon },
-  { value: 'system', label: 'System theme', icon: Monitor },
+const THEMES: { value: ThemeChoice; label: Key; icon: LucideIcon }[] = [
+  { value: 'light', label: 'theme.light', icon: Sun },
+  { value: 'dark', label: 'theme.dark', icon: Moon },
+  { value: 'system', label: 'theme.system', icon: Monitor },
 ];
 
 function Brand() {
+  const { t } = useI18n();
   return (
     <Link
       to="/"
@@ -83,35 +86,69 @@ function Brand() {
       </span>
       <span className="flex min-w-0 flex-col">
         <span className="truncate text-base leading-tight font-bold">Jafari Storage</span>
-        <span className="truncate text-xs leading-tight text-muted-foreground">Admin console</span>
+        <span className="truncate text-xs leading-tight text-muted-foreground">{t('app.adminConsole')}</span>
       </span>
     </Link>
   );
 }
 
+const SEGMENT = 'flex h-7 items-center justify-center rounded-lg outline-none focus-visible:ring-4 focus-visible:ring-ring/20';
+const SEGMENT_ON = 'bg-background text-foreground shadow-sm';
+const SEGMENT_OFF = 'text-muted-foreground hover:text-foreground';
+
 export function ThemeSwitch() {
   const { choice, setChoice } = useTheme();
+  const { t } = useI18n();
   return (
-    <div role="group" aria-label="Theme" className="flex items-center gap-0.5 rounded-xl border border-border bg-muted/50 p-0.5">
-      {THEMES.map((t) => (
-        <Tooltip key={t.value}>
+    <div
+      role="group"
+      aria-label={t('theme.label')}
+      className="flex shrink-0 items-center gap-0.5 rounded-xl border border-border bg-muted/50 p-0.5"
+    >
+      {THEMES.map((theme) => (
+        <Tooltip key={theme.value}>
           <TooltipTrigger asChild>
             <button
               type="button"
-              aria-label={t.label}
-              aria-pressed={choice === t.value}
-              onClick={() => setChoice(t.value)}
-              className={cn(
-                'flex size-7 items-center justify-center rounded-lg outline-none focus-visible:ring-4 focus-visible:ring-ring/20',
-                choice === t.value
-                  ? 'bg-background text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground',
-              )}
+              aria-label={t(theme.label)}
+              aria-pressed={choice === theme.value}
+              onClick={() => setChoice(theme.value)}
+              className={cn(SEGMENT, 'w-7', choice === theme.value ? SEGMENT_ON : SEGMENT_OFF)}
             >
-              <t.icon className="size-3.5" aria-hidden />
+              <theme.icon className="size-3.5" aria-hidden />
             </button>
           </TooltipTrigger>
-          <TooltipContent>{t.label}</TooltipContent>
+          <TooltipContent>{t(theme.label)}</TooltipContent>
+        </Tooltip>
+      ))}
+    </div>
+  );
+}
+
+/** EN / RU / ҚАЗ: each button names its language in that language. */
+export function LanguageSwitch() {
+  const { locale, setLocale, t } = useI18n();
+  return (
+    <div
+      role="group"
+      aria-label={t('language.label')}
+      className="flex shrink-0 items-center gap-0.5 rounded-xl border border-border bg-muted/50 p-0.5"
+    >
+      {LOCALES.map((l) => (
+        <Tooltip key={l}>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              lang={l}
+              aria-label={LOCALE_INFO[l].name}
+              aria-pressed={locale === l}
+              onClick={() => setLocale(l)}
+              className={cn(SEGMENT, 'min-w-9 px-1.5 text-[0.6875rem] font-semibold tracking-wide', locale === l ? SEGMENT_ON : SEGMENT_OFF)}
+            >
+              {LOCALE_INFO[l].short}
+            </button>
+          </TooltipTrigger>
+          <TooltipContent lang={l}>{LOCALE_INFO[l].name}</TooltipContent>
         </Tooltip>
       ))}
     </div>
@@ -119,38 +156,45 @@ export function ThemeSwitch() {
 }
 
 function NodeChip() {
+  const { t, e, locale } = useI18n();
   const info = useQuery({ queryKey: keys.info, queryFn: () => api.info(), staleTime: 30_000 });
   if (!info.data) return null;
   const i = info.data;
+  const text = `v${i.version} · ${e('nodeMode', i.mode)} · ${i.region}`;
   return (
-    <div className="flex min-w-0 items-center gap-2 px-1 text-xs text-muted-foreground" title={`Started ${i.startedAt}`}>
+    <div
+      className="flex min-w-0 items-center gap-2 px-1 text-xs text-muted-foreground"
+      title={`${text}\n${t('shell.startedAt', { time: formatDateTime(i.startedAt, locale) })}`}
+    >
       <span className="size-2 shrink-0 rounded-full bg-success" aria-hidden />
       <span className="truncate">
-        <span className="sr-only">Node online: </span>v{i.version} · {i.mode} · {i.region}
+        <span className="sr-only">{t('shell.nodeOnline')} </span>
+        {text}
       </span>
     </div>
   );
 }
 
 function SidebarBody({ inSheet = false }: { inSheet?: boolean }) {
+  const { t } = useI18n();
   return (
     <>
       <div className="flex h-16 shrink-0 items-center justify-between gap-2 px-5">
         <Brand />
         {inSheet && (
           <SheetClose asChild>
-            <Button variant="ghost" size="md" icon aria-label="Close navigation" className="-mr-2">
+            <Button variant="ghost" size="md" icon aria-label={t('nav.close')} className="-mr-2">
               <X className="size-5" aria-hidden />
             </Button>
           </SheetClose>
         )}
       </div>
-      <nav aria-label="Main" className="flex flex-1 flex-col gap-1 overflow-y-auto px-3 pb-3">
+      <nav aria-label={t('nav.main')} className="flex flex-1 flex-col gap-1 overflow-y-auto px-3 pb-3">
         {NAV.map((section) => (
           <div key={section.group ?? 'top'} className="flex flex-col gap-0.5">
             {section.group && (
               <p className="px-3 pt-4 pb-1 text-[0.6875rem] font-semibold tracking-wide text-muted-foreground/80 uppercase">
-                {section.group}
+                {t(section.group)}
               </p>
             )}
             {section.items.map((item) => (
@@ -163,7 +207,9 @@ function SidebarBody({ inSheet = false }: { inSheet?: boolean }) {
                 className="flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium outline-none focus-visible:ring-4 focus-visible:ring-ring/20"
               >
                 <item.icon className="size-[1.125rem] shrink-0" aria-hidden />
-                <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                <span className="min-w-0 flex-1 truncate" title={t(item.label)}>
+                  {t(item.label)}
+                </span>
               </Link>
             ))}
           </div>
@@ -171,13 +217,14 @@ function SidebarBody({ inSheet = false }: { inSheet?: boolean }) {
       </nav>
       <div className="flex shrink-0 flex-col gap-3 border-t border-sidebar-border px-4 py-3">
         <NodeChip />
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <LanguageSwitch />
           <ThemeSwitch />
-          <Button variant="ghost" size="sm" onClick={() => signOut('manual')}>
-            <LogOut aria-hidden />
-            Sign out
-          </Button>
         </div>
+        <Button variant="ghost" size="sm" className="justify-start self-start" onClick={() => signOut('manual')}>
+          <LogOut aria-hidden />
+          {t('shell.signOut')}
+        </Button>
       </div>
     </>
   );
@@ -190,6 +237,7 @@ function SidebarBody({ inSheet = false }: { inSheet?: boolean }) {
  * always spans the page however long the content is.
  */
 export function Shell({ children }: { children: ReactNode }) {
+  const { t } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
 
@@ -202,7 +250,7 @@ export function Shell({ children }: { children: ReactNode }) {
         href="#main"
         className="sr-only z-[400] rounded-xl bg-primary px-4 py-2 text-sm font-medium text-primary-foreground focus:not-sr-only focus:fixed focus:top-3 focus:left-3"
       >
-        Skip to content
+        {t('nav.skip')}
       </a>
       {/* The column stretches to the full height of the page (its background
           spans however long the content is); the sidebar inside sticks to the
@@ -218,7 +266,7 @@ export function Shell({ children }: { children: ReactNode }) {
             variant="ghost"
             size="lg"
             icon
-            aria-label="Open navigation"
+            aria-label={t('nav.open')}
             aria-expanded={menuOpen}
             onClick={() => setMenuOpen(true)}
           >
@@ -232,7 +280,7 @@ export function Shell({ children }: { children: ReactNode }) {
       </div>
       <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
         <SheetContent
-          title="Navigation"
+          title={t('nav.navigation')}
           onOpenAutoFocus={(e) => {
             // Start on the current page's link rather than the first control.
             const current = (e.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>('[aria-current="page"]');

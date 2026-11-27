@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent, type ReactNode } from 'react';
 import type { Quota, UsageEntry } from '../api/types';
 import { exactBytes, formatBytes, formatNumber, parseBytes } from '../lib/format';
 import { ConfirmDialog } from './dialog';
@@ -7,25 +7,27 @@ import { Field } from './ui/field';
 import { Input } from './ui/input';
 import { Progress, usageTone } from './ui/progress';
 import { None } from './data';
+import { useI18n } from '../i18n';
 
 /** Usage against a quota, one line per limited dimension. */
 export function QuotaUsage({ entry }: { entry: UsageEntry | undefined }) {
-  if (!entry) return <None>unknown</None>;
+  const { t } = useI18n();
+  if (!entry) return <None>{t('quota.unknown')}</None>;
   const q = entry.quota;
-  if (!q) return <None>no quota</None>;
+  if (!q) return <None>{t('quota.none')}</None>;
   return (
     <div className="flex min-w-36 flex-col gap-2">
       {q.maxBytes !== null && (
         <QuotaLine
-          text={`${formatBytes(entry.bytes)} of ${formatBytes(q.maxBytes)}`}
-          label="Bytes used of quota"
+          text={t('quota.bytesOf', { used: formatBytes(entry.bytes), total: formatBytes(q.maxBytes) })}
+          label={t('quota.bytesLabel')}
           share={q.maxBytes > 0 ? entry.bytes / q.maxBytes : 1}
         />
       )}
       {q.maxObjects !== null && (
         <QuotaLine
-          text={`${formatNumber(entry.objects)} of ${formatNumber(q.maxObjects)} objects`}
-          label="Objects used of quota"
+          text={t('quota.objectsOf', { used: formatNumber(entry.objects), count: q.maxObjects })}
+          label={t('quota.objectsLabel')}
           share={q.maxObjects > 0 ? entry.objects / q.maxObjects : 1}
         />
       )}
@@ -48,12 +50,13 @@ interface Props {
   busy: boolean;
   onSave: (quota: Quota) => void;
   onClear: () => void;
-  /** What the quota applies to, for labels ("bucket photos"). */
-  subject: string;
+  /** What removing the quota means, for the confirmation ("Bucket photos will have no limit."). */
+  clearMessage: ReactNode;
 }
 
-export function QuotaEditor({ quota, busy, onSave, onClear, subject }: Props) {
-  const [bytes, setBytes] = useState(quota?.maxBytes != null ? exactBytes(quota.maxBytes) : '');
+export function QuotaEditor({ quota, busy, onSave, onClear, clearMessage }: Props) {
+  const { t, locale } = useI18n();
+  const [bytes, setBytes] = useState(quota?.maxBytes != null ? exactBytes(quota.maxBytes, locale) : '');
   const [objects, setObjects] = useState(quota?.maxObjects != null ? String(quota.maxObjects) : '');
   const [error, setError] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -68,19 +71,19 @@ export function QuotaEditor({ quota, busy, onSave, onClear, subject }: Props) {
     if (bytes.trim()) {
       maxBytes = parseBytes(bytes);
       if (maxBytes === null) {
-        setError('Max size: a number with an optional unit, e.g. 500 MiB or 2 TiB.');
+        setError(t('quota.errorSize'));
         return;
       }
     }
     if (objects.trim()) {
       if (!/^\d+$/.test(objects.trim())) {
-        setError('Max objects: a whole number.');
+        setError(t('quota.errorObjects'));
         return;
       }
       maxObjects = Number(objects.trim());
     }
     if (maxBytes === null && maxObjects === null) {
-      setError('Set a size and/or an object limit (use “Remove quota” to clear it).');
+      setError(t('quota.errorEmpty'));
       return;
     }
     setError(null);
@@ -90,22 +93,22 @@ export function QuotaEditor({ quota, busy, onSave, onClear, subject }: Props) {
   return (
     <form className="flex flex-col gap-4" onSubmit={submit} noValidate>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <Field id={bytesId} label="Max size" hint="With a unit: MiB, GiB, TiB.">
+        <Field id={bytesId} label={t('quota.maxSize')} hint={t('quota.maxSizeHint')}>
           <Input
             id={bytesId}
             value={bytes}
             onChange={(e) => setBytes(e.target.value)}
-            placeholder="e.g. 100 GiB"
+            placeholder={t('quota.maxSizePlaceholder')}
             aria-invalid={error ? true : undefined}
             aria-describedby={error ? errorId : undefined}
           />
         </Field>
-        <Field id={objectsId} label="Max objects" hint="Leave empty for no limit.">
+        <Field id={objectsId} label={t('quota.maxObjects')} hint={t('quota.maxObjectsHint')}>
           <Input
             id={objectsId}
             value={objects}
             onChange={(e) => setObjects(e.target.value)}
-            placeholder="e.g. 1000000"
+            placeholder={t('quota.maxObjectsPlaceholder')}
             inputMode="numeric"
             aria-invalid={error ? true : undefined}
             aria-describedby={error ? errorId : undefined}
@@ -120,19 +123,19 @@ export function QuotaEditor({ quota, busy, onSave, onClear, subject }: Props) {
       <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
         {quota ? (
           <Button variant="destructive" disabled={busy} onClick={() => setConfirmClear(true)}>
-            Remove quota
+            {t('quota.remove')}
           </Button>
         ) : (
           <span />
         )}
         <Button type="submit" loading={busy}>
-          Save quota
+          {t('quota.save')}
         </Button>
       </div>
       {confirmClear && (
         <ConfirmDialog
-          title="Remove quota?"
-          confirmLabel="Remove quota"
+          title={t('quota.confirmTitle')}
+          confirmLabel={t('quota.remove')}
           danger
           busy={busy}
           onCancel={() => setConfirmClear(false)}
@@ -141,7 +144,7 @@ export function QuotaEditor({ quota, busy, onSave, onClear, subject }: Props) {
             setConfirmClear(false);
           }}
         >
-          {subject} will have no size or object limit.
+          {clearMessage}
         </ConfirmDialog>
       )}
     </form>

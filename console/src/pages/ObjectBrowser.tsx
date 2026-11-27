@@ -11,7 +11,8 @@ import { EmptyState } from '../components/ui/empty-state';
 import { Table, TableBody, TableCell, TableContainer, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { QueryView } from '../components/states';
 import { Bytes, Code, Facts, None, RelativeTime } from '../components/data';
-import { formatBytes, plural } from '../lib/format';
+import { formatBytes } from '../lib/format';
+import { useI18n } from '../i18n';
 import { cn } from '../lib/utils';
 
 const route = getRouteApi('/buckets/$bucket');
@@ -34,6 +35,7 @@ const LINK =
   'rounded-md text-left outline-none hover:text-primary hover:underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring/40';
 
 function Listing({ bucket, prefix, selected }: { bucket: string; prefix: string; selected: string | undefined }) {
+  const { t } = useI18n();
   const navigate = route.useNavigate();
   // Cursors of the pages before the current one ('' = first page).
   const [cursors, setCursors] = useState<string[]>(['']);
@@ -51,17 +53,17 @@ function Listing({ bucket, prefix, selected }: { bucket: string; prefix: string;
     <div className={cn('grid grid-cols-1 items-start gap-4', selected && 'xl:grid-cols-[minmax(0,1fr)_26rem]')}>
       <SectionPanel
         icon={<FolderOpen aria-hidden />}
-        title="Objects"
-        subtitle="Folders are key prefixes ending in “/”. Select an object to see its metadata and where its data is kept."
+        title={t('objects.title')}
+        subtitle={t('objects.subtitle')}
         actions={
           <Button variant="outline" size="sm" onClick={() => void list.refetch()} disabled={list.isFetching}>
             <RefreshCw aria-hidden className={cn(list.isFetching && 'animate-spin')} />
-            Refresh
+            {t('common.refresh')}
           </Button>
         }
         flush
       >
-        <nav aria-label="Folder" className="border-b border-border px-4 py-2.5">
+        <nav aria-label={t('objects.folder')} className="border-b border-border px-4 py-2.5">
           <ol className="flex flex-wrap items-center gap-1 text-sm">
             <li>
               <button
@@ -94,19 +96,19 @@ function Listing({ bucket, prefix, selected }: { bucket: string; prefix: string;
               <EmptyState
                 className="m-4"
                 icon={<FolderOpen />}
-                title={prefix ? 'This folder is empty' : 'This bucket is empty'}
-                description="Upload objects with any S3 client; they appear here."
+                title={prefix ? t('objects.emptyFolder') : t('objects.emptyBucket')}
+                description={t('objects.emptyDescription')}
               />
             ) : (
               <>
-                <TableContainer label="Objects">
+                <TableContainer label={t('objects.title')}>
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead>Name</TableHead>
-                        <TableHead numeric>Size</TableHead>
-                        <TableHead className="hidden sm:table-cell">Modified</TableHead>
-                        <TableHead className="hidden lg:table-cell">Class</TableHead>
+                        <TableHead>{t('objects.name')}</TableHead>
+                        <TableHead numeric>{t('objects.size')}</TableHead>
+                        <TableHead className="hidden sm:table-cell">{t('objects.modified')}</TableHead>
+                        <TableHead className="hidden lg:table-cell">{t('objects.storageClass')}</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -156,11 +158,11 @@ function Listing({ bucket, prefix, selected }: { bucket: string; prefix: string;
                     onClick={() => setCursors((c) => c.slice(0, -1))}
                   >
                     <ChevronLeft aria-hidden />
-                    Previous
+                    <span className="sr-only sm:not-sr-only">{t('common.previous')}</span>
                   </Button>
                   <span className="text-center text-xs text-muted-foreground">
-                    Page {cursors.length} · {plural(page.objects.length, 'object')}
-                    {page.prefixes.length > 0 && `, ${plural(page.prefixes.length, 'folder')}`}
+                    {t('objects.page', { page: cursors.length })} · {t('objects.objectCount', { count: page.objects.length })}
+                    {page.prefixes.length > 0 && `, ${t('objects.folderCount', { count: page.prefixes.length })}`}
                   </span>
                   <Button
                     variant="outline"
@@ -168,7 +170,7 @@ function Listing({ bucket, prefix, selected }: { bucket: string; prefix: string;
                     disabled={!page.next || list.isFetching}
                     onClick={() => page.next && setCursors((c) => [...c, page.next as string])}
                   >
-                    Next
+                    <span className="sr-only sm:not-sr-only">{t('common.next')}</span>
                     <ChevronRight aria-hidden />
                   </Button>
                 </div>
@@ -190,16 +192,17 @@ const HEALTH_TONE: Record<string, BadgeVariant> = {
 };
 
 function ObjectPanel({ bucket, objectKey, onClose }: { bucket: string; objectKey: string; onClose: () => void }) {
+  const { t } = useI18n();
   const detail = useQuery({ queryKey: keys.object(bucket, objectKey), queryFn: () => api.object(bucket, objectKey) });
   return (
     <SectionPanel
       className="xl:sticky xl:top-6"
       actionsInline
       icon={<File aria-hidden />}
-      title="Object"
+      title={t('objects.object')}
       subtitle={<span className="break-all text-foreground">{objectKey}</span>}
       actions={
-        <Button variant="ghost" size="sm" icon aria-label="Close object details" onClick={onClose}>
+        <Button variant="ghost" size="sm" icon aria-label={t('objects.closeDetails')} onClick={onClose}>
           <X aria-hidden />
         </Button>
       }
@@ -211,16 +214,16 @@ function ObjectPanel({ bucket, objectKey, onClose }: { bucket: string; objectKey
   );
 }
 
-const ATTRIBUTE_LABELS: [string, string][] = [
-  ['content_type', 'Content type'],
-  ['content_encoding', 'Content encoding'],
-  ['content_disposition', 'Content disposition'],
-  ['content_language', 'Content language'],
-  ['cache_control', 'Cache control'],
-  ['expires', 'Expires'],
-  ['storage_class', 'Storage class'],
-  ['intent', 'Intent'],
-];
+const ATTRIBUTES = [
+  'content_type',
+  'content_encoding',
+  'content_disposition',
+  'content_language',
+  'cache_control',
+  'expires',
+  'storage_class',
+  'intent',
+] as const;
 
 function SubHeading({ children, hint }: { children: React.ReactNode; hint?: string }) {
   return (
@@ -232,39 +235,45 @@ function SubHeading({ children, hint }: { children: React.ReactNode; hint?: stri
 }
 
 export function ObjectDetailView({ d }: { d: ObjectDetail }) {
+  const { t, rich, e } = useI18n();
   const attrs = d.attributes ?? {};
   const meta = Object.entries(attrs.user_metadata ?? {});
   return (
     <div className="flex flex-col gap-2">
       <Facts
         items={[
-          ['Version', <Code key="v">{d.versionId}</Code>],
-          ['Size', <Bytes key="s" value={d.size} />],
-          ['ETag', <Code key="e">{d.etag}</Code>],
-          ['Modified', <RelativeTime key="m" iso={d.lastModified} />],
+          [t('objects.version'), <Code key="v">{d.versionId}</Code>],
+          [t('objects.size'), <Bytes key="s" value={d.size} />],
+          [t('objects.etag'), <Code key="e">{d.etag}</Code>],
+          [t('objects.modified'), <RelativeTime key="m" iso={d.lastModified} />],
           [
-            'State',
+            t('objects.state'),
             <span key="st" className="inline-flex flex-wrap justify-end gap-1">
-              {d.isLatest ? <Badge variant="success">latest</Badge> : <Badge variant="secondary">noncurrent</Badge>}
-              {d.deleteMarker && <Badge variant="warning">delete marker</Badge>}
+              {d.isLatest ? (
+                <Badge variant="success">{t('objects.latest')}</Badge>
+              ) : (
+                <Badge variant="secondary">{t('objects.noncurrent')}</Badge>
+              )}
+              {d.deleteMarker && <Badge variant="warning">{t('objects.deleteMarker')}</Badge>}
             </span>,
           ],
-          ...ATTRIBUTE_LABELS.filter(([k]) => typeof attrs[k] === 'string').map(
-            ([k, label]): [string, string] => [label, String(attrs[k])],
-          ),
+          ...ATTRIBUTES.filter((k) => typeof attrs[k] === 'string').map((k): [string, string] => [
+            t(`objects.attributes.${k}`),
+            String(attrs[k]),
+          ]),
         ]}
       />
 
-      <SubHeading>Metadata</SubHeading>
+      <SubHeading>{t('objects.metadata')}</SubHeading>
       {meta.length === 0 ? (
-        <p className="text-xs text-muted-foreground">No user metadata.</p>
+        <p className="text-xs text-muted-foreground">{t('objects.noMetadata')}</p>
       ) : (
         <Facts items={meta.map(([k, v]): [string, string] => [`x-amz-meta-${k}`, v])} />
       )}
 
-      <SubHeading>Tags</SubHeading>
+      <SubHeading>{t('objects.tags')}</SubHeading>
       {d.tags.length === 0 ? (
-        <p className="text-xs text-muted-foreground">No tags.</p>
+        <p className="text-xs text-muted-foreground">{t('objects.noTags')}</p>
       ) : (
         <div className="flex flex-wrap gap-1.5">
           {d.tags.map((t) => (
@@ -275,11 +284,9 @@ export function ObjectDetailView({ d }: { d: ObjectDetail }) {
         </div>
       )}
 
-      <SubHeading hint="The stored pieces of this object's data and every place a copy of each piece is kept.">
-        Segments ({d.segments.length})
-      </SubHeading>
+      <SubHeading hint={t('objects.segmentsHint')}>{t('objects.segments', { count: d.segments.length })}</SubHeading>
       {d.segments.length === 0 ? (
-        <p className="text-xs text-muted-foreground">No data (empty object or delete marker).</p>
+        <p className="text-xs text-muted-foreground">{t('objects.noData')}</p>
       ) : (
         <ul className="flex flex-col gap-2">
           {d.segments.map((s, i) => (
@@ -290,43 +297,43 @@ export function ObjectDetailView({ d }: { d: ObjectDetail }) {
               </div>
               <div className="flex flex-wrap gap-1.5">
                 <Badge variant="secondary">{s.format}</Badge>
-                <Badge variant={s.encrypted ? 'info' : 'secondary'}>{s.encrypted ? 'encrypted' : 'plaintext'}</Badge>
-                <Badge variant={HEALTH_TONE[s.health] ?? 'secondary'}>{s.health}</Badge>
+                <Badge variant={s.encrypted ? 'info' : 'secondary'}>
+                  {s.encrypted ? t('objects.encrypted') : t('objects.plaintext')}
+                </Badge>
+                <Badge variant={HEALTH_TONE[s.health] ?? 'secondary'}>{e('health', s.health)}</Badge>
               </div>
               {s.locations.length > 0 ? (
                 <ul className="flex flex-col gap-1 text-xs">
                   {s.locations.map((l) => (
                     <li key={l.location} className="flex flex-wrap items-center gap-1.5">
-                      <Badge variant={l.state === 'ok' ? 'success' : 'destructive'}>{l.state}</Badge>
+                      <Badge variant={l.state === 'ok' ? 'success' : 'destructive'}>{e('locationState', l.state)}</Badge>
                       <Code>{l.location}</Code>
                       {l.verifiedAt && (
                         <span className="text-muted-foreground">
-                          verified <RelativeTime iso={l.verifiedAt} />
+                          {rich('objects.verified', { time: <RelativeTime iso={l.verifiedAt} /> })}
                         </span>
                       )}
                     </li>
                   ))}
                 </ul>
               ) : (
-                <p className="text-xs text-muted-foreground">Local copy only (no placement records).</p>
+                <p className="text-xs text-muted-foreground">{t('objects.localOnly')}</p>
               )}
             </li>
           ))}
         </ul>
       )}
 
-      <SubHeading hint="Derived versions made by the object's intent, such as thumbnails.">
-        Renditions ({d.variants.length})
-      </SubHeading>
+      <SubHeading hint={t('objects.renditionsHint')}>{t('objects.renditions', { count: d.variants.length })}</SubHeading>
       {d.variants.length === 0 ? (
-        <p className="text-xs text-muted-foreground">No renditions.</p>
+        <p className="text-xs text-muted-foreground">{t('objects.noRenditions')}</p>
       ) : (
         <ul className="flex flex-col divide-y divide-border text-sm">
           {d.variants.map((v) => (
             <li key={v.name} className="flex items-center justify-between gap-3 py-1.5">
               <span className="font-medium">{v.name}</span>
               <span className="text-right text-xs text-muted-foreground">
-                {v.contentType} · {v.width && v.height ? `${v.width}×${v.height}` : <None>no size</None>} ·{' '}
+                {v.contentType} · {v.width && v.height ? `${v.width}×${v.height}` : <None>{t('objects.noSize')}</None>} ·{' '}
                 <Bytes value={v.size} />
               </span>
             </li>

@@ -15,6 +15,7 @@ import { Page, PageHeader } from '../components/ui/page-header';
 import { EmptyState } from '../components/ui/empty-state';
 import { buttonVariants } from '../components/ui/button';
 import { SignIn } from './SignIn';
+import { useI18n } from '../i18n';
 import { OverviewPage } from '../pages/Overview';
 import { BucketsPage } from '../pages/Buckets';
 import { BucketPage } from '../pages/Bucket';
@@ -48,16 +49,17 @@ function Root() {
 }
 
 function NotFound() {
+  const { t } = useI18n();
   return (
     <Page>
-      <PageHeader title="Page not found" subtitle="There is no console page at this address." />
+      <PageHeader title={t('notFound.title')} subtitle={t('notFound.subtitle')} />
       <EmptyState
         icon={<Compass aria-hidden />}
-        title="This page does not exist"
-        description="The link may be outdated, or the address was mistyped."
+        title={t('notFound.emptyTitle')}
+        description={t('notFound.emptyDescription')}
         action={
           <Link to="/" className={buttonVariants({ variant: 'outline', size: 'md' })}>
-            Back to the overview
+            {t('notFound.back')}
           </Link>
         }
       />

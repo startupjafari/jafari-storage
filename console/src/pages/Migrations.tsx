@@ -29,24 +29,9 @@ import { RelativeTime } from '../components/data';
 import { ConfirmDialog, Modal } from '../components/dialog';
 import { useToast } from '../components/toast';
 import { formatBytes, formatNumber } from '../lib/format';
+import { useI18n } from '../i18n';
 
-export const MODES: { value: MigrationMode; label: string; explain: string }[] = [
-  {
-    value: 'copy',
-    label: 'Copy',
-    explain: 'Copy the data to the backend. The copies on this cluster’s nodes stay (an extra off-site copy).',
-  },
-  {
-    value: 'move',
-    label: 'Move',
-    explain: 'Copy the data to the backend, then remove the copies on this cluster’s nodes (tiering out).',
-  },
-  {
-    value: 'recall',
-    label: 'Recall',
-    explain: 'Bring copies back from the backend to the nodes, then drop the backend copies.',
-  },
-];
+export const MODES: MigrationMode[] = ['copy', 'move', 'recall'];
 
 const STATE_TONE: Record<MigrationState, BadgeVariant> = {
   running: 'info',
@@ -72,26 +57,31 @@ export function isActive(state: MigrationState): boolean {
   return state === 'running' || state === 'rolling-back';
 }
 
-const ACTION_INFO: Record<MigrationAction, { label: string; confirm?: string; danger?: boolean }> = {
-  pause: { label: 'Pause' },
-  resume: { label: 'Resume' },
+/** Actions that ask first (both are destructive): their dialog's title, text and button. */
+const CONFIRM = {
   cancel: {
-    label: 'Cancel',
-    confirm: 'The migration stops where it is. Copies already made stay where they are.',
-    danger: true,
+    title: 'migrations.confirmCancelTitle',
+    body: 'migrations.confirmCancel',
+    button: 'migrations.confirmCancelButton',
   },
   rollback: {
-    label: 'Roll back',
-    confirm:
-      'The selection is walked again and the placement undone: after a copy or move every blob gets a node copy back and its backend copy is dropped; after a recall the blobs go back to the backend.',
-    danger: true,
+    title: 'migrations.confirmRollbackTitle',
+    body: 'migrations.confirmRollback',
+    button: 'migrations.actions.rollback',
   },
-};
+} as const;
+
+type ConfirmedAction = keyof typeof CONFIRM;
+
+function needsConfirm(action: MigrationAction): action is ConfirmedAction {
+  return action in CONFIRM;
+}
 
 const MODE_ICON: Record<MigrationMode, typeof Copy> = { copy: Copy, move: MoveRight, recall: Undo };
 const ACTION_ICON: Record<MigrationAction, typeof Copy> = { pause: Pause, resume: Play, cancel: X, rollback: Undo2 };
 
 export function MigrationsPage() {
+  const { t, rich, e } = useI18n();
   const migrations = useQuery({
     queryKey: keys.migrations,
     queryFn: api.migrations,
@@ -107,31 +97,31 @@ export function MigrationsPage() {
   return (
     <Page>
       <PageHeader
-        title="Migrations"
-        subtitle="Copy, move or bring back a bucket's data between this cluster and a backend."
+        title={t('migrations.title')}
+        subtitle={t('migrations.subtitle')}
         actions={
           <Button size="md" onClick={() => setStarting(true)} disabled={placementOff}>
             <Plus aria-hidden />
-            Start migration
+            {t('migrations.start')}
           </Button>
         }
       />
       {placementOff && (
-        <Alert variant="info" role="status" title="Placement is not configured on this node.">
-          Migrations cannot be started until placement is enabled in the node configuration.
+        <Alert variant="info" role="status" title={t('backends.placementOffTitle')}>
+          {t('migrations.placementOff')}
         </Alert>
       )}
       <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
         {MODES.map((m) => {
-          const Icon = MODE_ICON[m.value];
+          const Icon = MODE_ICON[m];
           return (
-            <div key={m.value} className="flex items-start gap-3 rounded-xl bg-card px-4 py-3 ring-1 ring-foreground/10">
+            <div key={m} className="flex items-start gap-3 rounded-xl bg-card px-4 py-3 ring-1 ring-foreground/10">
               <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
                 <Icon className="size-4" aria-hidden />
               </span>
               <div className="min-w-0">
-                <p className="text-sm font-semibold">{m.label}</p>
-                <p className="text-xs leading-relaxed text-muted-foreground">{m.explain}</p>
+                <p className="text-sm font-semibold">{e('migrationMode', m)}</p>
+                <p className="text-xs leading-relaxed text-muted-foreground">{t(`migrations.modes.${m}`)}</p>
               </div>
             </div>
           );
@@ -139,48 +129,46 @@ export function MigrationsPage() {
       </div>
       <SectionPanel
         icon={<ArrowLeftRight aria-hidden />}
-        title="All migrations"
-        subtitle="Running migrations refresh every 3 seconds. A migration can be paused, resumed, cancelled or rolled back."
+        title={t('migrations.all')}
+        subtitle={t('migrations.allSubtitle')}
         flush
       >
-        <QueryView query={migrations} feature="Placement (migrations)" skeleton="table">
+        <QueryView query={migrations} feature={t('migrations.feature')} skeleton="table">
           {({ migrations: list }) =>
             list.length === 0 ? (
               <EmptyState
                 className="m-4"
                 icon={<ArrowLeftRight />}
-                title="No migrations yet"
-                description={
-                  <>
-                    Start one to copy or move a bucket (or a folder of it) to a{' '}
+                title={t('migrations.emptyTitle')}
+                description={rich('migrations.emptyDescription', {
+                  link: (chunks) => (
                     <Link to="/backends" className="font-medium text-primary hover:underline">
-                      backend
+                      {chunks}
                     </Link>
-                    .
-                  </>
-                }
+                  ),
+                })}
                 action={
                   !placementOff && (
                     <Button variant="outline" size="md" onClick={() => setStarting(true)}>
                       <Plus aria-hidden />
-                      Start the first migration
+                      {t('migrations.startFirst')}
                     </Button>
                   )
                 }
               />
             ) : (
-              <TableContainer label="Migrations">
+              <TableContainer label={t('migrations.title')}>
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>Migration</TableHead>
-                      <TableHead className="hidden sm:table-cell">Mode</TableHead>
-                      <TableHead className="hidden md:table-cell">Backend</TableHead>
-                      <TableHead>State</TableHead>
-                      <TableHead className="hidden lg:table-cell">Progress</TableHead>
-                      <TableHead className="hidden xl:table-cell">Updated</TableHead>
+                      <TableHead>{t('migrations.migration')}</TableHead>
+                      <TableHead className="hidden sm:table-cell">{t('migrations.mode')}</TableHead>
+                      <TableHead className="hidden md:table-cell">{t('migrations.backend')}</TableHead>
+                      <TableHead>{t('migrations.state')}</TableHead>
+                      <TableHead className="hidden lg:table-cell">{t('migrations.progress')}</TableHead>
+                      <TableHead className="hidden xl:table-cell">{t('migrations.updated')}</TableHead>
                       <TableHead>
-                        <span className="sr-only">Actions</span>
+                        <span className="sr-only">{t('common.actions')}</span>
                       </TableHead>
                     </TableRow>
                   </TableHeader>
@@ -201,19 +189,20 @@ export function MigrationsPage() {
 }
 
 function MigrationRow({ m, backendName }: { m: Migration; backendName: string | undefined }) {
+  const { t, e } = useI18n();
   const toast = useToast();
   const queryClient = useQueryClient();
-  const [confirm, setConfirm] = useState<MigrationAction | null>(null);
+  const [confirm, setConfirm] = useState<ConfirmedAction | null>(null);
   const control = useMutation({
     mutationFn: (action: MigrationAction) => api.controlMigration(m.id, action),
     onSuccess: (_r, action) => {
-      toast.success(`Migration ${m.id}: ${ACTION_INFO[action].label.toLowerCase()} requested`);
+      toast.success(t(`migrations.requested.${action}`, { id: m.id }));
       void queryClient.invalidateQueries({ queryKey: keys.migrations });
     },
-    onError: (e) => toast.error(e, `Could not change migration ${m.id}`),
+    onError: (error) => toast.error(error, t('migrations.changeFailed', { id: m.id })),
     onSettled: () => setConfirm(null),
   });
-  const run = (action: MigrationAction) => (ACTION_INFO[action].confirm ? setConfirm(action) : control.mutate(action));
+  const run = (action: MigrationAction) => (needsConfirm(action) ? setConfirm(action) : control.mutate(action));
   const Icon = MODE_ICON[m.mode] ?? Copy;
 
   return (
@@ -225,29 +214,37 @@ function MigrationRow({ m, backendName }: { m: Migration; backendName: string | 
           <span className="font-mono">{m.id}</span>
           <span className="lg:hidden">
             {' '}
-            · {formatNumber(m.objects)} objects · {formatBytes(m.bytes)}
+            · {t('migrations.objectsShort', { count: formatNumber(m.objects) })} · {formatBytes(m.bytes)}
           </span>
         </div>
       </TableCell>
       <TableCell className="hidden sm:table-cell">
-        <span className="inline-flex items-center gap-1.5 capitalize">
+        <span className="inline-flex items-center gap-1.5">
           <Icon className="size-3.5 text-muted-foreground" aria-hidden />
-          {m.mode}
+          {e('migrationMode', m.mode)}
         </span>
       </TableCell>
       <TableCell className="hidden md:table-cell">{backendName ?? <span className="font-mono text-xs">{m.backendId}</span>}</TableCell>
       <TableCell>
         <span className="inline-flex items-center gap-1.5">
-          <Badge variant={STATE_TONE[m.state]}>{m.state}</Badge>
-          {isActive(m.state) && <LoaderCircle className="size-3.5 animate-spin text-info" aria-label="in progress" />}
+          <Badge variant={STATE_TONE[m.state]}>{e('migrationState', m.state)}</Badge>
+          {isActive(m.state) && (
+            <LoaderCircle className="size-3.5 animate-spin text-info" aria-label={t('migrations.inProgress')} />
+          )}
         </span>
         {m.error && <div className="mt-1 max-w-72 text-xs break-words text-destructive">{m.error}</div>}
       </TableCell>
       <TableCell className="hidden text-xs lg:table-cell">
         <span className="tabular-nums">
-          {formatNumber(m.objects)} objects · {formatNumber(m.blobs)} blobs · {formatBytes(m.bytes)}
+          {t('migrations.progressFull', {
+            objects: formatNumber(m.objects),
+            blobs: formatNumber(m.blobs),
+            bytes: formatBytes(m.bytes),
+          })}
         </span>
-        {m.skipped > 0 && <span className="text-warning"> · {formatNumber(m.skipped)} skipped</span>}
+        {m.skipped > 0 && (
+          <span className="text-warning"> · {t('migrations.skipped', { count: formatNumber(m.skipped) })}</span>
+        )}
       </TableCell>
       <TableCell className="hidden text-muted-foreground xl:table-cell">
         <RelativeTime iso={m.updatedAt} />
@@ -259,27 +256,27 @@ function MigrationRow({ m, backendName }: { m: Migration; backendName: string | 
             return (
               <Button
                 key={a}
-                variant={ACTION_INFO[a].danger ? 'destructive' : 'outline'}
+                variant={needsConfirm(a) ? 'destructive' : 'outline'}
                 size="sm"
                 onClick={() => run(a)}
                 disabled={control.isPending}
               >
                 <ActionIcon aria-hidden />
-                <ActionLabel>{ACTION_INFO[a].label}</ActionLabel>
+                <ActionLabel>{t(`migrations.actions.${a}`)}</ActionLabel>
               </Button>
             );
           })}
         </TableActions>
         {confirm && (
           <ConfirmDialog
-            title={`${ACTION_INFO[confirm].label} migration?`}
-            confirmLabel={ACTION_INFO[confirm].label}
-            danger={ACTION_INFO[confirm].danger}
+            title={t(CONFIRM[confirm].title)}
+            confirmLabel={t(CONFIRM[confirm].button)}
+            danger
             busy={control.isPending}
             onCancel={() => setConfirm(null)}
             onConfirm={() => control.mutate(confirm)}
           >
-            {ACTION_INFO[confirm].confirm}
+            {t(CONFIRM[confirm].body)}
           </ConfirmDialog>
         )}
       </TableCell>
@@ -288,6 +285,7 @@ function MigrationRow({ m, backendName }: { m: Migration; backendName: string | 
 }
 
 function StartDialog({ onClose }: { onClose: () => void }) {
+  const { t, e } = useI18n();
   const toast = useToast();
   const queryClient = useQueryClient();
   const buckets = useQuery({ queryKey: keys.buckets, queryFn: api.buckets });
@@ -304,17 +302,17 @@ function StartDialog({ onClose }: { onClose: () => void }) {
   const start = useMutation({
     mutationFn: () => api.startMigration({ bucket, prefix, backend, mode }),
     onSuccess: (m) => {
-      toast.success(`Migration ${m.id} started`);
+      toast.success(t('migrations.started', { id: m.id }));
       void queryClient.invalidateQueries({ queryKey: keys.migrations });
       onClose();
     },
-    onError: (e) => setError(errorMessage(e)),
+    onError: (error) => setError(`${t('migrations.startFailed')}: ${errorMessage(error)}`),
   });
 
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!bucket || !backend) {
-      setError('Choose a bucket and a backend.');
+      setError(t('migrations.chooseError'));
       return;
     }
     setError(null);
@@ -323,25 +321,25 @@ function StartDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal
-      title="Start migration"
-      description="It runs in the background; you can pause, cancel or roll it back later."
+      title={t('migrations.dialogTitle')}
+      description={t('migrations.dialogDescription')}
       onClose={onClose}
       footer={
         <>
           <Button variant="outline" onClick={onClose} disabled={start.isPending}>
-            Cancel
+            {t('common.cancel')}
           </Button>
           <Button type="submit" form={formId} loading={start.isPending}>
-            Start
+            {t('migrations.startButton')}
           </Button>
         </>
       }
     >
       <form id={formId} onSubmit={submit} noValidate className="flex flex-col gap-4">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Field id={`${id}-bucket`} label="Bucket">
-            <NativeSelect id={`${id}-bucket`} value={bucket} onChange={(e) => setBucket(e.target.value)}>
-              <option value="">Choose…</option>
+          <Field id={`${id}-bucket`} label={t('migrations.bucket')}>
+            <NativeSelect id={`${id}-bucket`} value={bucket} onChange={(event) => setBucket(event.target.value)}>
+              <option value="">{t('common.choose')}</option>
               {buckets.data?.buckets.map((b) => (
                 <option key={b.name} value={b.name}>
                   {b.name}
@@ -349,17 +347,22 @@ function StartDialog({ onClose }: { onClose: () => void }) {
               ))}
             </NativeSelect>
           </Field>
-          <Field id={`${id}-prefix`} label="Prefix" hint="Optional: only keys starting with it.">
-            <Input id={`${id}-prefix`} value={prefix} onChange={(e) => setPrefix(e.target.value)} placeholder="e.g. archive/2024/" />
+          <Field id={`${id}-prefix`} label={t('migrations.prefix')} hint={t('migrations.prefixHint')}>
+            <Input
+              id={`${id}-prefix`}
+              value={prefix}
+              onChange={(event) => setPrefix(event.target.value)}
+              placeholder={t('migrations.prefixPlaceholder')}
+            />
           </Field>
         </div>
         <Field
           id={`${id}-backend`}
-          label="Backend"
-          hint={backends.data && enabledBackends.length === 0 ? 'No enabled backend: add one on the Backends page first.' : undefined}
+          label={t('migrations.backend')}
+          hint={backends.data && enabledBackends.length === 0 ? t('migrations.noBackend') : undefined}
         >
-          <NativeSelect id={`${id}-backend`} value={backend} onChange={(e) => setBackend(e.target.value)}>
-            <option value="">Choose…</option>
+          <NativeSelect id={`${id}-backend`} value={backend} onChange={(event) => setBackend(event.target.value)}>
+            <option value="">{t('common.choose')}</option>
             {enabledBackends.map((b) => (
               <option key={b.id} value={b.id}>
                 {b.name} ({b.kind}, {b.jurisdiction})
@@ -367,13 +370,13 @@ function StartDialog({ onClose }: { onClose: () => void }) {
             ))}
           </NativeSelect>
         </Field>
-        <Fieldset legend="Mode">
+        <Fieldset legend={t('migrations.mode')}>
           {MODES.map((m) => (
-            <ChoiceRow key={m.value} checked={mode === m.value}>
-              <Radio name="mode" value={m.value} checked={mode === m.value} onChange={() => setMode(m.value)} />
+            <ChoiceRow key={m} checked={mode === m}>
+              <Radio name="mode" value={m} checked={mode === m} onChange={() => setMode(m)} />
               <span>
-                <span className="font-medium">{m.label}</span>
-                <span className="block text-xs text-muted-foreground">{m.explain}</span>
+                <span className="font-medium">{e('migrationMode', m)}</span>
+                <span className="block text-xs text-muted-foreground">{t(`migrations.modes.${m}`)}</span>
               </span>
             </ChoiceRow>
           ))}

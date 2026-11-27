@@ -104,7 +104,7 @@ describe('overview', () => {
     });
     renderAt('/');
     expect(await screen.findByText('kz-ala-1')).toBeInTheDocument();
-    expect(await screen.findByText('protection')).toBeInTheDocument();
+    expect(await screen.findByText('Protection')).toBeInTheDocument();
     expect(screen.getByText('3h 2m')).toBeInTheDocument();
     expect(await screen.findByText('1,099')).toBeInTheDocument();
     expect(await screen.findByText('Smart Cache is not configured on this node.')).toBeInTheDocument();
@@ -159,7 +159,7 @@ describe('cluster', () => {
     });
     const u = user();
     renderAt('/cluster');
-    const table = await screen.findByRole('region', { name: 'Nodes' });
+    const table = await screen.findByRole('region', { name: 'Nodes (2)' });
     const row = within(table).getByText('n2').closest('tr') as HTMLElement;
     expect(within(row).getByText('down')).toBeInTheDocument();
     await u.click(within(row).getByRole('button', { name: 'Drain' }));

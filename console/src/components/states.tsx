@@ -5,14 +5,16 @@ import { ApiError, errorMessage, isNotConfigured } from '../api/client';
 import { Button } from './ui/button';
 import { Skeleton } from './ui/skeleton';
 import { cn } from '../lib/utils';
+import { useI18n } from '../i18n';
 
 /** The shape of the content that is coming: rows, facts, tiles or a block. */
 export type SkeletonShape = 'rows' | 'facts' | 'tiles' | 'block' | 'table';
 
-export function LoadingState({ shape = 'rows', label = 'Loading…' }: { shape?: SkeletonShape; label?: string }) {
+export function LoadingState({ shape = 'rows', label }: { shape?: SkeletonShape; label?: string }) {
+  const { t } = useI18n();
   return (
     <div role="status" aria-live="polite" aria-busy="true" className="flex w-full flex-col gap-2">
-      <span className="sr-only">{label}</span>
+      <span className="sr-only">{label ?? t('common.loading')}</span>
       {shape === 'tiles' && (
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
           {[0, 1, 2, 3].map((i) => (
@@ -46,6 +48,7 @@ export function LoadingState({ shape = 'rows', label = 'Loading…' }: { shape?:
 
 /** A failed request: the server's message, its code, and a way to try again. */
 export function ErrorState({ error, onRetry, className }: { error: unknown; onRetry?: () => void; className?: string }) {
+  const { t } = useI18n();
   const code = error instanceof ApiError ? error.code : null;
   return (
     <div
@@ -56,7 +59,7 @@ export function ErrorState({ error, onRetry, className }: { error: unknown; onRe
         <CircleAlert className="size-5" aria-hidden />
       </span>
       <div className="flex flex-col gap-1">
-        <p className="font-semibold">Could not load this data</p>
+        <p className="font-semibold">{t('states.loadFailed')}</p>
         <p className="max-w-md text-sm break-words text-muted-foreground">
           {errorMessage(error)}
           {code && <span className="text-muted-foreground/80"> ({code})</span>}
@@ -65,7 +68,7 @@ export function ErrorState({ error, onRetry, className }: { error: unknown; onRe
       {onRetry && (
         <Button variant="outline" size="sm" onClick={onRetry}>
           <RotateCcw aria-hidden />
-          Retry
+          {t('common.retry')}
         </Button>
       )}
     </div>
@@ -74,6 +77,7 @@ export function ErrorState({ error, onRetry, className }: { error: unknown; onRe
 
 /** 501 from the server: the feature exists but this node does not run it. */
 export function NotConfigured({ feature, detail, compact }: { feature: string; detail?: ReactNode; compact?: boolean }) {
+  const { t } = useI18n();
   return (
     <div
       role="status"
@@ -86,11 +90,8 @@ export function NotConfigured({ feature, detail, compact }: { feature: string; d
         <PlugZap className="size-4" aria-hidden />
       </span>
       <div className="flex min-w-0 flex-col gap-0.5">
-        <p className="text-sm font-medium">{feature} is not configured on this node.</p>
-        <p className="text-xs text-muted-foreground">
-          {detail ??
-            'It needs placement (cluster, backends and Smart Cache) to be enabled in the node configuration. Nothing is wrong: this node simply does not run it.'}
-        </p>
+        <p className="text-sm font-medium">{t('states.notConfigured', { feature })}</p>
+        <p className="text-xs text-muted-foreground">{detail ?? t('states.notConfiguredDetail')}</p>
       </div>
     </div>
   );

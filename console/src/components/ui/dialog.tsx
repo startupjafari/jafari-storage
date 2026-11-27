@@ -2,6 +2,7 @@ import type { ComponentProps, ReactNode } from 'react';
 import { AlertDialog as AlertDialogPrimitive, Dialog as DialogPrimitive } from 'radix-ui';
 import { X } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { useI18n } from '../../i18n';
 
 const OVERLAY =
   'fixed inset-0 bg-overlay/40 backdrop-blur-sm data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-(--motion-modal) data-[state=closed]:animate-out data-[state=closed]:fade-out-0';
@@ -23,6 +24,7 @@ export function DialogContent({
   description?: ReactNode;
   size?: 'md' | 'lg' | 'xl';
 }) {
+  const { t } = useI18n();
   return (
     <DialogPrimitive.Portal>
       <DialogPrimitive.Overlay className={cn(OVERLAY, 'z-[100]')} />
@@ -40,14 +42,14 @@ export function DialogContent({
       >
         <div className="flex items-start gap-3 border-b border-border px-5 py-4">
           <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <DialogPrimitive.Title className="text-base font-semibold">{title}</DialogPrimitive.Title>
+            <DialogPrimitive.Title className="text-base font-semibold break-words">{title}</DialogPrimitive.Title>
             {description && (
               <DialogPrimitive.Description className="text-sm text-muted-foreground">{description}</DialogPrimitive.Description>
             )}
           </div>
           <DialogPrimitive.Close
             className="-mr-1 flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-4 focus-visible:ring-ring/20"
-            aria-label="Close"
+            aria-label={t('common.close')}
           >
             <X className="size-4" aria-hidden />
           </DialogPrimitive.Close>
@@ -88,7 +90,7 @@ export function AlertDialogContent({
     <AlertDialogPrimitive.Portal>
       <AlertDialogPrimitive.Overlay className={cn(OVERLAY, 'z-[250]')} />
       <AlertDialogPrimitive.Content className={cn(CONTENT, 'z-[250] gap-4 p-6 sm:max-w-md', className)} {...props}>
-        <AlertDialogPrimitive.Title className="text-base font-semibold">{title}</AlertDialogPrimitive.Title>
+        <AlertDialogPrimitive.Title className="text-base font-semibold break-words">{title}</AlertDialogPrimitive.Title>
         {children}
       </AlertDialogPrimitive.Content>
     </AlertDialogPrimitive.Portal>

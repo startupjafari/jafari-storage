@@ -1,16 +1,20 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { overrideIntlData } from '../i18n/core';
 import {
   exactBytes,
   formatBytes,
   formatDuration,
   formatNumber,
   formatPercent,
+  formatDateTime,
   formatRelative,
   hitRate,
   parseBytes,
-  plural,
   shortId,
 } from './format';
+
+// Normalise the no-break spaces Intl uses between groups and units.
+const plain = (text: string) => text.replace(/[\u00a0\u202f]/g, ' ');
 
 describe('formatBytes', () => {
   it.each([
@@ -110,13 +114,96 @@ describe('numbers', () => {
     expect(hitRate(3, 1)).toBe(0.75);
   });
 
-  it('pluralizes counts', () => {
-    expect(plural(1, 'object')).toBe('1 object');
-    expect(plural(1200, 'object')).toBe('1,200 objects');
-  });
-
   it('shortens long ids in the middle', () => {
     expect(shortId('bk0123456789abcdef')).toBe('bk0123…abcdef');
     expect(shortId('short')).toBe('short');
+  });
+});
+
+describe('formatting per language', () => {
+  it('formats sizes with the language’s decimal mark and unit labels', () => {
+    expect(formatBytes(1536, 'en')).toBe('1.5 KiB');
+    expect(formatBytes(1536, 'ru')).toBe('1,5 КиБ');
+    expect(formatBytes(1536, 'kk')).toBe('1,5 КиБ');
+    expect(formatBytes(1023, 'ru')).toBe('1023 Б');
+    expect(formatBytes(1.25 * 1024 ** 4, 'kk')).toBe('1,25 ТиБ');
+  });
+
+  it('formats numbers and percentages', () => {
+    expect(plain(formatNumber(1234567, 'ru'))).toBe('1 234 567');
+    expect(plain(formatNumber(1234567, 'kk'))).toBe('1 234 567');
+    expect(plain(formatPercent(0.4567, 1, 'ru'))).toBe('45,7 %');
+    expect(formatPercent(0.4567, 1, 'kk')).toBe('45,7%');
+  });
+
+  it('says how long ago in each language', () => {
+    const now = new Date('2026-11-27T12:00:00Z');
+    expect(formatRelative('2026-11-27T11:55:00Z', now, 'en')).toBe('5 minutes ago');
+    expect(formatRelative('2026-11-27T11:55:00Z', now, 'ru')).toBe('5 минут назад');
+    expect(formatRelative('2026-11-27T11:59:00Z', now, 'ru')).toBe('1 минуту назад');
+    expect(formatRelative('2026-11-27T11:57:00Z', now, 'ru')).toBe('3 минуты назад');
+    expect(formatRelative('2026-11-27T11:55:00Z', now, 'kk')).toBe('5 минут бұрын');
+    expect(formatRelative('2026-11-27T12:00:01Z', now, 'ru')).toBe('только что');
+    expect(formatRelative('2026-11-27T12:00:01Z', now, 'kk')).toBe('жаңа ғана');
+    expect(formatRelative('2026-11-26T12:00:00Z', now, 'kk')).toBe('кеше');
+  });
+
+  it('formats durations and dates', () => {
+    expect(plain(formatDuration(86400 + 2 * 3600, 'ru'))).toBe('1 д 2 ч');
+    expect(plain(formatDuration(125, 'kk'))).toBe('2 мин 5 с');
+    const iso = '2026-11-27T12:00:00Z';
+    expect(formatDateTime(iso, 'ru')).toMatch(/нояб/);
+    expect(formatDateTime(iso, 'kk')).toMatch(/2026/);
+    expect(formatDateTime(iso, 'en')).toMatch(/Nov/);
+  });
+
+  it('parses sizes typed with Cyrillic units or a decimal comma, and round-trips them', () => {
+    expect(parseBytes('100 ГиБ')).toBe(100 * 1024 ** 3);
+    expect(parseBytes('1,5 МиБ')).toBe(1.5 * 1024 ** 2);
+    expect(parseBytes('512 МБ')).toBe(512 * 1024 ** 2);
+    expect(parseBytes('2 тиб')).toBe(2 * 1024 ** 4);
+    for (const locale of ['en', 'ru', 'kk'] as const) {
+      expect(exactBytes(800 * 1024 ** 3, locale)).toMatch(/^800 /);
+      for (const n of [1024, 8e11, 5 * 1024 ** 4]) expect(parseBytes(exactBytes(n, locale))).toBe(n);
+      expect(parseBytes(formatBytes(1.5 * 1024 ** 2, locale))).toBe(1.5 * 1024 ** 2);
+    }
+  });
+});
+
+describe('formatting without the browser’s Intl data for Kazakh', () => {
+  // Some Chromium builds ship no Kazakh CLDR data; the console then formats
+  // numbers like Russian (same conventions) and relative times from its catalogue.
+  afterEach(() => overrideIntlData('kk', undefined));
+
+  it('keeps Kazakh numbers, percentages and dates readable', () => {
+    overrideIntlData('kk', false);
+    expect(plain(formatNumber(1234567.5, 'kk'))).toBe('1 234 567,5');
+    expect(formatBytes(1536, 'kk')).toBe('1,5 КиБ');
+    expect(formatPercent(0.4567, 1, 'kk')).toBe('45,7%');
+    expect(formatDateTime('2026-11-27T12:00:00', 'kk')).toBe('27.11.2026, 12:00:00');
+  });
+
+  it('says how long ago from the catalogue', () => {
+    overrideIntlData('kk', false);
+    const now = new Date('2026-11-27T12:00:00Z');
+    expect(formatRelative('2026-11-27T11:55:00Z', now, 'kk')).toBe('5 минут бұрын');
+    expect(formatRelative('2026-11-27T11:59:00Z', now, 'kk')).toBe('1 минут бұрын');
+    expect(formatRelative('2026-11-27T09:00:00Z', now, 'kk')).toBe('3 сағат бұрын');
+    expect(formatRelative('2026-11-27T14:00:00Z', now, 'kk')).toBe('2 сағаттан кейін');
+    expect(formatRelative('2026-11-26T12:00:00Z', now, 'kk')).toBe('кеше');
+    expect(formatRelative('2026-11-20T12:00:00Z', now, 'kk')).toBe('1 апта бұрын');
+  });
+
+  it('uses the same catalogue forms for Russian when needed', () => {
+    overrideIntlData('ru', false);
+    try {
+      const now = new Date('2026-11-27T12:00:00Z');
+      expect(formatRelative('2026-11-27T11:59:00Z', now, 'ru')).toBe('1 минуту назад');
+      expect(formatRelative('2026-11-27T11:57:00Z', now, 'ru')).toBe('3 минуты назад');
+      expect(formatRelative('2026-11-27T11:55:00Z', now, 'ru')).toBe('5 минут назад');
+      expect(formatRelative('2026-11-27T14:00:00Z', now, 'ru')).toBe('через 2 часа');
+    } finally {
+      overrideIntlData('ru', undefined);
+    }
   });
 });

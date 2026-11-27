@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, getRouteApi } from '@tanstack/react-router';
 import { Boxes, CalendarClock, Eye, Gauge, Globe, HardDrive, Play, ShieldAlert } from 'lucide-react';
@@ -23,10 +23,14 @@ import { QuotaEditor, QuotaUsage } from '../components/QuotaEditor';
 import { useToast } from '../components/toast';
 import { formatBytes, formatNumber, formatPercent } from '../lib/format';
 import { ObjectBrowser } from './ObjectBrowser';
+import { useI18n } from '../i18n';
+
+const code = (chunks: ReactNode) => <Code>{chunks}</Code>;
 
 const route = getRouteApi('/buckets/$bucket');
 
 export function BucketPage() {
+  const { t, rich, e } = useI18n();
   const { bucket } = route.useParams();
   const buckets = useQuery({ queryKey: keys.buckets, queryFn: api.buckets });
   const usage = useQuery({ queryKey: keys.usage, queryFn: api.usage });
@@ -43,30 +47,26 @@ export function BucketPage() {
     <Page>
       <PageHeader
         title={bucket}
-        back={{ to: '/buckets', label: 'All buckets' }}
+        back={{ to: '/buckets', label: t('bucket.back') }}
         subtitle={
-          found ? (
-            <>
-              Tenant {found.tenantId} · versioning {found.versioning} · region {found.region} · created{' '}
-              <RelativeTime iso={found.createdAt} />
-            </>
-          ) : (
-            'Objects, quota, residency and lifecycle of this bucket.'
-          )
+          found
+            ? rich('bucket.subtitle', {
+                tenant: found.tenantId,
+                versioning: e('versioning', found.versioning),
+                region: found.region,
+                time: <RelativeTime iso={found.createdAt} />,
+              })
+            : t('bucket.subtitleFallback')
         }
       />
       {buckets.isSuccess && !found ? (
         <EmptyState
           icon={<Boxes />}
-          title={
-            <>
-              There is no bucket named <Code>{bucket}</Code>
-            </>
-          }
-          description="It may have been deleted, or the address was mistyped."
+          title={rich('bucket.notFoundTitle', { bucket, code })}
+          description={t('bucket.notFoundDescription')}
           action={
             <Link to="/buckets" className={buttonVariants({ variant: 'outline', size: 'md' })}>
-              Back to all buckets
+              {t('bucket.backToAll')}
             </Link>
           }
         />
@@ -75,24 +75,24 @@ export function BucketPage() {
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sh-stagger">
             <MetricTile
               icon={Boxes}
-              label="Objects"
+              label={t('bucket.objects')}
               loading={usage.isPending}
               value={entry ? formatNumber(entry.objects) : '—'}
-              hint={entry?.deleteMarkers ? `${formatNumber(entry.deleteMarkers)} delete markers` : undefined}
+              hint={entry?.deleteMarkers ? t('bucket.deleteMarkers', { count: entry.deleteMarkers }) : undefined}
             />
             <MetricTile
               icon={HardDrive}
               tone="text-info"
-              label="Size stored by clients"
+              label={t('bucket.sizeStored')}
               loading={usage.isPending}
               value={entry ? formatBytes(entry.bytes) : '—'}
             />
             <MetricTile
               icon={Gauge}
               tone={quotaShare !== null && quotaShare >= 0.9 ? 'text-destructive' : 'text-chart-3'}
-              label="Quota used"
+              label={t('bucket.quotaUsed')}
               loading={usage.isPending}
-              value={quotaShare === null ? 'No quota' : formatPercent(quotaShare, 0)}
+              value={quotaShare === null ? t('bucket.noQuota') : formatPercent(quotaShare, 0)}
               progress={quotaShare === null ? undefined : quotaShare * 100}
               progressTone={quotaShare === null ? undefined : usageTone(quotaShare * 100)}
             />
@@ -110,6 +110,7 @@ export function BucketPage() {
 }
 
 function QuotaCard({ bucket }: { bucket: string }) {
+  const { t, rich } = useI18n();
   const usage = useQuery({ queryKey: keys.usage, queryFn: api.usage });
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -117,24 +118,24 @@ function QuotaCard({ bucket }: { bucket: string }) {
   const save = useMutation({
     mutationFn: (q: Quota) => api.putBucketQuota(bucket, q),
     onSuccess: () => {
-      toast.success('Quota saved');
+      toast.success(t('quota.saved'));
       void queryClient.invalidateQueries({ queryKey: keys.usage });
     },
-    onError: (e) => toast.error(e, 'Could not save the quota'),
+    onError: (error) => toast.error(error, t('quota.saveFailed')),
   });
   const clear = useMutation({
     mutationFn: () => api.deleteBucketQuota(bucket),
     onSuccess: () => {
-      toast.success('Quota removed');
+      toast.success(t('quota.removed'));
       void queryClient.invalidateQueries({ queryKey: keys.usage });
     },
-    onError: (e) => toast.error(e, 'Could not remove the quota'),
+    onError: (error) => toast.error(error, t('quota.removeFailed')),
   });
   return (
     <SectionPanel
       icon={<Gauge aria-hidden />}
-      title="Quota"
-      subtitle="A cap on this bucket's size or object count. Uploads that would pass it are refused."
+      title={t('bucket.quota.title')}
+      subtitle={t('bucket.quota.subtitle')}
     >
       <QueryView query={usage} skeleton="facts">
         {() => (
@@ -142,7 +143,7 @@ function QuotaCard({ bucket }: { bucket: string }) {
             {entry?.quota && <QuotaUsage entry={entry} />}
             <QuotaEditor
               key={JSON.stringify(entry?.quota ?? null)}
-              subject={`Bucket ${bucket}`}
+              clearMessage={rich('bucket.quota.clear', { bucket, code })}
               quota={entry?.quota ?? null}
               busy={save.isPending || clear.isPending}
               onSave={(q) => save.mutate(q)}
@@ -158,6 +159,7 @@ function QuotaCard({ bucket }: { bucket: string }) {
 const LABEL = /^[a-z0-9-]{1,32}$/;
 
 function ResidencyCard({ bucket }: { bucket: string }) {
+  const { t, rich } = useI18n();
   const toast = useToast();
   const queryClient = useQueryClient();
   const residency = useQuery({
@@ -187,21 +189,21 @@ function ResidencyCard({ bucket }: { bucket: string }) {
       setEditing(false);
       toast.success(
         r.violations > 0
-          ? `Residency rule saved; ${formatNumber(r.violations)} blobs still have copies outside it`
-          : 'Residency rule saved',
+          ? t('bucket.residency.savedViolations', { count: r.violations })
+          : t('bucket.residency.saved'),
       );
       void queryClient.invalidateQueries({ queryKey: keys.residency(bucket) });
     },
-    onError: (e) => toast.error(e, 'Could not save the residency rule'),
+    onError: (error) => toast.error(error, t('bucket.residency.saveFailed')),
   });
   const remove = useMutation({
     mutationFn: () => api.deleteResidency(bucket),
     onSuccess: () => {
       setResult(null);
-      toast.success('Residency rule removed');
+      toast.success(t('bucket.residency.removed'));
       void queryClient.invalidateQueries({ queryKey: keys.residency(bucket) });
     },
-    onError: (e) => toast.error(e, 'Could not remove the residency rule'),
+    onError: (error) => toast.error(error, t('bucket.residency.removeFailed')),
     onSettled: () => setConfirmDelete(false),
   });
 
@@ -216,12 +218,12 @@ function ResidencyCard({ bucket }: { bucket: string }) {
       ),
     );
     if (allowed.length === 0 || allowed.length > 32) {
-      setError('List 1 to 32 jurisdictions.');
+      setError(t('bucket.residency.errorCount'));
       return;
     }
     const bad = allowed.find((l) => !LABEL.test(l));
     if (bad) {
-      setError(`“${bad}” is not a valid jurisdiction label (1-32 of a-z, 0-9 and -).`);
+      setError(t('bucket.residency.errorLabel', { label: bad }));
       return;
     }
     setError(null);
@@ -231,8 +233,8 @@ function ResidencyCard({ bucket }: { bucket: string }) {
   return (
     <SectionPanel
       icon={<Globe aria-hidden />}
-      title="Residency"
-      subtitle="The jurisdictions (countries or regions) where copies of this bucket's data may be kept."
+      title={t('bucket.residency.title')}
+      subtitle={t('bucket.residency.subtitle')}
       actions={
         residency.data !== undefined &&
         !editing && (
@@ -244,7 +246,7 @@ function ResidencyCard({ bucket }: { bucket: string }) {
               setEditing(true);
             }}
           >
-            {residency.data ? 'Edit rule' : 'Add rule'}
+            {residency.data ? t('bucket.residency.editRule') : t('bucket.residency.addRule')}
           </Button>
         )
       }
@@ -255,8 +257,8 @@ function ResidencyCard({ bucket }: { bucket: string }) {
             <form onSubmit={submit} noValidate className="flex flex-col gap-4">
               <Field
                 id={inputId}
-                label="Allowed jurisdictions"
-                hint="Comma- or space-separated labels, e.g. kz, eu. They must match the jurisdiction of your nodes and backends."
+                label={t('bucket.residency.allowed')}
+                hint={t('bucket.residency.allowedHint')}
                 error={error}
                 errorId={errorId}
               >
@@ -264,7 +266,7 @@ function ResidencyCard({ bucket }: { bucket: string }) {
                   id={inputId}
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
-                  placeholder="e.g. kz, eu"
+                  placeholder={t('bucket.residency.placeholder')}
                   aria-invalid={error ? true : undefined}
                   aria-describedby={error ? errorId : undefined}
                   autoFocus
@@ -272,17 +274,17 @@ function ResidencyCard({ bucket }: { bucket: string }) {
               </Field>
               <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-between">
                 <Button variant="outline" onClick={() => setEditing(false)} disabled={put.isPending}>
-                  Cancel
+                  {t('common.cancel')}
                 </Button>
                 <Button type="submit" loading={put.isPending}>
-                  Save rule
+                  {t('bucket.residency.saveRule')}
                 </Button>
               </div>
             </form>
           ) : rule ? (
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-sm text-muted-foreground">Copies may live only in</span>
+                <span className="text-sm text-muted-foreground">{t('bucket.residency.onlyIn')}</span>
                 {rule.allowed.map((j) => (
                   <Badge key={j} variant="info">
                     {j}
@@ -290,11 +292,11 @@ function ResidencyCard({ bucket }: { bucket: string }) {
                 ))}
               </div>
               <Button variant="destructive" size="sm" onClick={() => setConfirmDelete(true)} disabled={remove.isPending}>
-                Remove rule
+                {t('bucket.residency.removeRule')}
               </Button>
             </div>
           ) : (
-            <p className="text-sm">No residency rule: copies may live anywhere.</p>
+            <p className="text-sm">{t('bucket.residency.none')}</p>
           )
         }
       </QueryView>
@@ -304,47 +306,44 @@ function ResidencyCard({ bucket }: { bucket: string }) {
           role="status"
           title={
             result.violations > 0
-              ? `${formatNumber(result.violations)} blobs have copies outside ${result.allowed.join(', ')}.`
-              : 'No copies outside the allowed jurisdictions.'
+              ? t('bucket.residency.violations', {
+                  count: result.violations,
+                  allowed: result.allowed.join(t('common.listSeparator')),
+                })
+              : t('bucket.residency.noViolations')
           }
         >
           {result.hint || undefined}
         </Alert>
       )}
       <Hint>
-        Each node and backend declares its jurisdiction. New copies follow the rule; copies that already exist elsewhere
-        are not moved by saving it — bring them back with a <Link to="/migrations" className="font-medium text-primary hover:underline">recall migration</Link>.
+        {rich('bucket.residency.explain', {
+          link: (chunks) => (
+            <Link to="/migrations" className="font-medium text-primary hover:underline">
+              {chunks}
+            </Link>
+          ),
+        })}
       </Hint>
       {confirmDelete && (
         <ConfirmDialog
-          title="Remove the residency rule?"
-          confirmLabel="Remove rule"
+          title={t('bucket.residency.confirmTitle')}
+          confirmLabel={t('bucket.residency.removeRule')}
           danger
           busy={remove.isPending}
           onCancel={() => setConfirmDelete(false)}
           onConfirm={() => remove.mutate()}
         >
-          New copies of <Code>{bucket}</Code> may then be placed in any jurisdiction.
+          {rich('bucket.residency.confirmBody', { bucket, code })}
         </ConfirmDialog>
       )}
     </SectionPanel>
   );
 }
 
-function actionLabel(a: LifecycleAction): string {
-  switch (a.action) {
-    case 'expire-current':
-      return 'Expire current version';
-    case 'delete-noncurrent':
-      return 'Delete noncurrent version';
-    case 'remove-delete-marker':
-      return 'Remove delete marker';
-    case 'abort-upload':
-      return 'Abort multipart upload';
-  }
-}
-
 function LifecycleCard({ bucket }: { bucket: string }) {
+  const { t, rich } = useI18n();
+  const actionLabel = (a: LifecycleAction) => t(`bucket.lifecycle.actions.${a.action}`);
   const toast = useToast();
   const queryClient = useQueryClient();
   const [report, setReport] = useState<LifecycleReport | null>(null);
@@ -354,71 +353,72 @@ function LifecycleCard({ bucket }: { bucket: string }) {
     onSuccess: (r) => {
       setReport(r);
       if (!r.dryRun) {
-        toast.success('Lifecycle rules applied');
+        toast.success(t('bucket.lifecycle.appliedToast'));
         void queryClient.invalidateQueries({ queryKey: keys.usage });
         void queryClient.invalidateQueries({ queryKey: keys.objectsOf(bucket) });
       }
     },
-    onError: (e) => toast.error(e, 'Lifecycle run failed'),
+    onError: (error) => toast.error(error, t('bucket.lifecycle.failed')),
     onSettled: () => setConfirmApply(false),
   });
   return (
     <SectionPanel
       icon={<CalendarClock aria-hidden />}
-      title="Lifecycle"
-      subtitle="Rules that expire old objects and versions. They run on their own; here you can preview or run them now."
+      title={t('bucket.lifecycle.title')}
+      subtitle={t('bucket.lifecycle.subtitle')}
       actions={
         <>
           <Button variant="outline" size="sm" onClick={() => run.mutate(true)} loading={run.isPending && run.variables === true}>
             <Eye aria-hidden />
-            Preview (dry run)
+            {t('bucket.lifecycle.preview')}
           </Button>
           <Button variant="destructive" size="sm" onClick={() => setConfirmApply(true)} disabled={run.isPending}>
             <Play aria-hidden />
-            Apply now
+            {t('bucket.lifecycle.applyNow')}
           </Button>
         </>
       }
     >
-      {run.isPending && !report && <LoadingState shape="rows" label="Running…" />}
+      {run.isPending && !report && <LoadingState shape="rows" label={t('bucket.lifecycle.running')} />}
       {run.isError && !report && <ErrorState error={run.error} />}
       {!report && !run.isPending && !run.isError && (
-        <p className="text-sm text-muted-foreground">
-          Start with a preview: it lists what the rules would delete, without deleting anything. Rules themselves are set
-          with an S3 client (PutBucketLifecycleConfiguration).
-        </p>
+        <p className="text-sm text-muted-foreground">{t('bucket.lifecycle.intro')}</p>
       )}
       {report && (
         <>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">
-            <Badge variant={report.dryRun ? 'info' : 'success'}>{report.dryRun ? 'dry run' : 'applied'}</Badge>
-            <span className="tabular-nums">{formatNumber(report.expired)} expired</span>
-            <span className="tabular-nums">{formatNumber(report.noncurrentDeleted)} noncurrent deleted</span>
-            <span className="tabular-nums">{formatNumber(report.deleteMarkersRemoved)} delete markers removed</span>
-            <span className="tabular-nums">{formatNumber(report.uploadsAborted)} uploads aborted</span>
-            <span className="tabular-nums text-muted-foreground">{formatNumber(report.skipped)} skipped</span>
+            <Badge variant={report.dryRun ? 'info' : 'success'}>
+              {report.dryRun ? t('bucket.lifecycle.dryRun') : t('bucket.lifecycle.applied')}
+            </Badge>
+            <span className="tabular-nums">{t('bucket.lifecycle.expired', { count: report.expired })}</span>
+            <span className="tabular-nums">{t('bucket.lifecycle.noncurrentDeleted', { count: report.noncurrentDeleted })}</span>
+            <span className="tabular-nums">
+              {t('bucket.lifecycle.deleteMarkersRemoved', { count: report.deleteMarkersRemoved })}
+            </span>
+            <span className="tabular-nums">{t('bucket.lifecycle.uploadsAborted', { count: report.uploadsAborted })}</span>
+            <span className="tabular-nums text-muted-foreground">{t('bucket.lifecycle.skipped', { count: report.skipped })}</span>
           </div>
           {report.truncated && (
-            <Alert variant="warning" title="Stopped at the action limit">
-              Run it again to continue.
+            <Alert variant="warning" title={t('bucket.lifecycle.truncatedTitle')}>
+              {t('bucket.lifecycle.truncatedBody')}
             </Alert>
           )}
           {report.actions && report.actions.length > 0 ? (
             <div className="-mx-4 border-t border-border">
-              <TableContainer label="Planned lifecycle actions">
+              <TableContainer label={t('bucket.lifecycle.tableLabel')}>
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>Action</TableHead>
-                      <TableHead>Key</TableHead>
-                      <TableHead className="hidden md:table-cell">Version / upload</TableHead>
-                      <TableHead className="hidden sm:table-cell">Rule</TableHead>
+                      <TableHead>{t('bucket.lifecycle.action')}</TableHead>
+                      <TableHead>{t('bucket.lifecycle.key')}</TableHead>
+                      <TableHead className="hidden md:table-cell">{t('bucket.lifecycle.versionOrUpload')}</TableHead>
+                      <TableHead className="hidden sm:table-cell">{t('bucket.lifecycle.rule')}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {report.actions.map((a, i) => (
                       <TableRow key={i}>
-                        <TableCell className="whitespace-nowrap">{actionLabel(a)}</TableCell>
+                        <TableCell className="min-w-40">{actionLabel(a)}</TableCell>
                         <TableCell className="break-all">{a.key}</TableCell>
                         <TableCell className="hidden md:table-cell">
                           <Code>{'upload_id' in a ? a.upload_id : a.version_id}</Code>
@@ -432,8 +432,8 @@ function LifecycleCard({ bucket }: { bucket: string }) {
             </div>
           ) : (
             report.dryRun && (
-              <Alert variant="success" title="Nothing to do">
-                No object or version matches the rules right now.
+              <Alert variant="success" title={t('bucket.lifecycle.nothingTitle')}>
+                {t('bucket.lifecycle.nothingBody')}
               </Alert>
             )
           )}
@@ -441,19 +441,17 @@ function LifecycleCard({ bucket }: { bucket: string }) {
       )}
       {confirmApply && (
         <ConfirmDialog
-          title="Apply lifecycle rules now?"
-          confirmLabel="Apply"
+          title={t('bucket.lifecycle.confirmTitle')}
+          confirmLabel={t('bucket.lifecycle.confirm')}
           danger
           busy={run.isPending}
           onCancel={() => setConfirmApply(false)}
           onConfirm={() => run.mutate(false)}
         >
-          <p>
-            Objects and versions matched by the rules of <Code>{bucket}</Code> are deleted now. This cannot be undone.
-          </p>
+          <p>{rich('bucket.lifecycle.confirmBody', { bucket, code })}</p>
           <p className="flex items-center gap-1.5">
             <ShieldAlert className="size-4 shrink-0 text-warning" aria-hidden />
-            Preview with a dry run first if unsure.
+            {t('bucket.lifecycle.confirmNote')}
           </p>
         </ConfirmDialog>
       )}

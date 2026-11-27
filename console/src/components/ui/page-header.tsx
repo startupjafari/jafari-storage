@@ -45,7 +45,9 @@ export function PageHeader({
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <span className="h-8 w-1 shrink-0 self-stretch rounded-full bg-primary" aria-hidden />
         <div className="min-w-0">
-          <h1 className="truncate text-lg leading-tight font-bold">{title}</h1>
+          <h1 className="truncate text-lg leading-tight font-bold" title={typeof title === 'string' ? title : undefined}>
+            {title}
+          </h1>
           {subtitle && <p className="mt-0.5 text-xs leading-snug text-muted-foreground">{subtitle}</p>}
         </div>
       </div>

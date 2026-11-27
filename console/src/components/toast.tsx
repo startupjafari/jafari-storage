@@ -3,10 +3,11 @@ import { Toaster, toast } from 'sonner';
 import { CircleCheck, Info, LoaderCircle, OctagonX, TriangleAlert } from 'lucide-react';
 import { errorMessage } from '../api/client';
 import { useTheme } from '../lib/theme';
+import { translate } from '../i18n';
 
 interface ToastApi {
   success: (message: string, description?: string) => void;
-  /** An error with an optional lead ("Could not delete …"); the server's message is the detail. */
+  /** An error with a translated lead ("Could not delete …", else a generic one); the server's message is the detail. */
   error: (error: unknown, prefix?: string) => void;
   info: (message: string, description?: string) => void;
 }
@@ -51,7 +52,7 @@ export function useToast(): ToastApi {
       error: (error, prefix) =>
         void (prefix
           ? toast.error(prefix, { description: errorMessage(error), duration: 8000 })
-          : toast.error(errorMessage(error), { duration: 8000 })),
+          : toast.error(translate('errors.generic'), { description: errorMessage(error), duration: 8000 })),
     }),
     [],
   );

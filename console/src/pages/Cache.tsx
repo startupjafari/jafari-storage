@@ -12,8 +12,10 @@ import { Hint, Stat } from '../components/data';
 import { ConfirmDialog } from '../components/dialog';
 import { useToast } from '../components/toast';
 import { formatBytes, formatNumber, formatPercent, hitRate } from '../lib/format';
+import { useI18n } from '../i18n';
 
 export function CachePage() {
+  const { t, rich } = useI18n();
   const toast = useToast();
   const queryClient = useQueryClient();
   const cache = useQuery({ queryKey: keys.cache, queryFn: api.cache, refetchInterval: 10_000 });
@@ -21,44 +23,45 @@ export function CachePage() {
   const purge = useMutation({
     mutationFn: api.purgeCache,
     onSuccess: (r) => {
-      toast.success('Cache purged', `L1 cleared, ${formatNumber(r.l2Removed)} L2 entries removed.`);
+      toast.success(t('cache.purged'), t('cache.purgedDetail', { count: r.l2Removed }));
       void queryClient.invalidateQueries({ queryKey: keys.cache });
     },
-    onError: (e) => toast.error(e, 'Purge failed'),
+    onError: (error) => toast.error(error, t('cache.purgeFailed')),
     onSettled: () => setConfirm(false),
   });
 
   return (
     <Page>
       <PageHeader
-        title="Smart Cache"
-        subtitle="Keeps copies of often-read data close by, so reads do not have to go to slower storage. Refreshes every 10 s."
+        title={t('cache.title')}
+        subtitle={t('cache.subtitle')}
         actions={
           cache.isSuccess && (
             <Button variant="destructive" size="md" onClick={() => setConfirm(true)} loading={purge.isPending}>
               <Trash2 aria-hidden />
-              Purge cache
+              {t('cache.purge')}
             </Button>
           )
         }
       />
-      <Hint title="Two tiers.">
-        <strong className="font-medium text-foreground">L1</strong> keeps small, hot blobs in memory: the fastest reads.{' '}
-        <strong className="font-medium text-foreground">L2</strong> keeps copies of blobs that live on remote nodes or
-        backends on the local disk. The <em>hit rate</em> is the share of reads answered from the cache; higher is better.
+      <Hint title={t('cache.tiersTitle')}>
+        {rich('cache.tiers', {
+          b: (chunks) => <strong className="font-medium text-foreground">{chunks}</strong>,
+          em: (chunks) => <em>{chunks}</em>,
+        })}
       </Hint>
-      <QueryView query={cache} feature="Smart Cache" skeleton="tiles">
+      <QueryView query={cache} feature={t('cache.title')} skeleton="tiles">
         {(c) => (
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <Tier
-              title="L1 — memory"
-              subtitle="Small hot blobs held in RAM."
+              title={t('cache.l1Title')}
+              subtitle={t('cache.l1Subtitle')}
               icon={<MemoryStick aria-hidden />}
               tier={c.l1}
             />
             <Tier
-              title="L2 — local disk"
-              subtitle="Copies of remote blobs held on this node's disk."
+              title={t('cache.l2Title')}
+              subtitle={t('cache.l2Subtitle')}
               icon={<HardDrive aria-hidden />}
               tier={c.l2}
             />
@@ -67,15 +70,14 @@ export function CachePage() {
       </QueryView>
       {confirm && (
         <ConfirmDialog
-          title="Purge the cache?"
-          confirmLabel="Purge"
+          title={t('cache.confirmTitle')}
+          confirmLabel={t('cache.confirm')}
           danger
           busy={purge.isPending}
           onCancel={() => setConfirm(false)}
           onConfirm={() => purge.mutate()}
         >
-          Both tiers are emptied. Nothing is lost (the cache only holds copies), but reads of remote blobs are slower
-          until the cache warms up again.
+          {t('cache.confirmBody')}
         </ConfirmDialog>
       )}
     </Page>
@@ -83,34 +85,38 @@ export function CachePage() {
 }
 
 function Tier({ title, subtitle, icon, tier }: { title: string; subtitle: string; icon: React.ReactNode; tier: CacheTierStats }) {
+  const { t } = useI18n();
   const rate = hitRate(tier.hits, tier.misses);
   const fill = tier.capacityBytes > 0 ? (tier.bytes / tier.capacityBytes) * 100 : null;
   return (
     <SectionPanel title={title} subtitle={subtitle} icon={icon}>
       <div className="flex items-end justify-between gap-3">
         <div>
-          <p className="text-xs text-muted-foreground">Hit rate</p>
+          <p className="text-xs text-muted-foreground">{t('cache.hitRate')}</p>
           <p className="text-3xl leading-tight font-semibold tabular-nums">{rate === null ? '—' : formatPercent(rate, 0)}</p>
         </div>
         <p className="text-right text-xs text-muted-foreground">
-          {rate === null ? 'No reads yet' : `${formatNumber(tier.hits)} of ${formatNumber(tier.hits + tier.misses)} reads`}
+          {rate === null
+            ? t('cache.noReads')
+            : t('cache.reads', { hits: formatNumber(tier.hits), count: tier.hits + tier.misses })}
         </p>
       </div>
-      <Progress label={`${title} hit rate`} value={rate === null ? null : rate * 100} indicatorClassName="bg-info" />
+      <Progress label={t('cache.hitRateOf', { tier: title })} value={rate === null ? null : rate * 100} indicatorClassName="bg-info" />
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <Stat label="Hits" value={formatNumber(tier.hits)} />
-        <Stat label="Misses" value={formatNumber(tier.misses)} />
-        <Stat label="Admitted" value={formatNumber(tier.admissions)} />
-        <Stat label="Evicted" value={formatNumber(tier.evictions)} />
+        <Stat label={t('cache.hits')} value={formatNumber(tier.hits)} />
+        <Stat label={t('cache.misses')} value={formatNumber(tier.misses)} />
+        <Stat label={t('cache.admitted')} value={formatNumber(tier.admissions)} />
+        <Stat label={t('cache.evicted')} value={formatNumber(tier.evictions)} />
       </div>
       <div className="flex flex-col gap-1.5 rounded-lg bg-muted/40 px-3 py-2.5">
         <div className="flex items-baseline justify-between gap-2 text-xs">
-          <span className="font-medium">Space used</span>
-          <span className="text-muted-foreground tabular-nums">
-            {formatBytes(tier.bytes)} of {formatBytes(tier.capacityBytes)} · {formatNumber(tier.entries)} entries
+          <span className="font-medium">{t('cache.spaceUsed')}</span>
+          <span className="text-right text-muted-foreground tabular-nums">
+            {t('cache.spaceOf', { used: formatBytes(tier.bytes), total: formatBytes(tier.capacityBytes) })} ·{' '}
+            {t('cache.entries', { count: tier.entries })}
           </span>
         </div>
-        <Progress label={`${title} used`} value={fill} indicatorClassName="bg-primary" />
+        <Progress label={t('cache.usedOf', { tier: title })} value={fill} indicatorClassName="bg-primary" />
       </div>
     </SectionPanel>
   );

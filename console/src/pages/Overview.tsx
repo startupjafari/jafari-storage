@@ -26,7 +26,8 @@ import { ErrorState, LoadingState, NotConfigured, QueryView } from '../component
 import { Code, Facts, Hint, RelativeTime, Stat } from '../components/data';
 import { ConfirmDialog } from '../components/dialog';
 import { useToast } from '../components/toast';
-import { formatBytes, formatDuration, formatNumber, formatPercent, hitRate, plural } from '../lib/format';
+import { formatBytes, formatDuration, formatNumber, formatPercent, hitRate } from '../lib/format';
+import { useI18n, type Key } from '../i18n';
 import { cn } from '../lib/utils';
 
 const REFRESH = 10_000;
@@ -39,16 +40,13 @@ export const MODE_TONE: Record<GovernorMode, BadgeVariant> = {
   recovery: 'warning',
 };
 
-/** What each governor mode means for the people using the node. */
-export const MODE_EXPLAIN: Record<GovernorMode, string> = {
-  performance: 'Plenty of headroom: requests and background work run at full speed.',
-  balanced: 'Some load: background work is paced so that requests stay fast.',
-  protection: 'High load: background work is held back and new transfers are limited to keep the node responsive.',
-  critical: 'Overloaded: only essential traffic is let through until pressure drops.',
-  recovery: 'Pressure is dropping: limits are lifted step by step.',
-};
+const KNOWN_MODES: readonly string[] = ['performance', 'balanced', 'protection', 'critical', 'recovery'];
+
+const code = (chunks: ReactNode) => <Code>{chunks}</Code>;
+const bold = (chunks: ReactNode) => <strong className="font-medium">{chunks}</strong>;
 
 export function OverviewPage() {
+  const { t, rich } = useI18n();
   const queryClient = useQueryClient();
   const info = useQuery({ queryKey: keys.info, queryFn: () => api.info(), refetchInterval: REFRESH });
   const usage = useQuery({ queryKey: keys.usage, queryFn: api.usage, refetchInterval: REFRESH });
@@ -75,8 +73,8 @@ export function OverviewPage() {
   return (
     <Page>
       <PageHeader
-        title="Overview"
-        subtitle="How this node is doing right now. Refreshes every 10 seconds."
+        title={t('overview.title')}
+        subtitle={t('overview.subtitle')}
         actions={
           <Button
             variant="outline"
@@ -85,7 +83,7 @@ export function OverviewPage() {
             disabled={refreshing}
           >
             <RefreshCw aria-hidden className={cn(refreshing && 'animate-spin')} />
-            Refresh
+            {t('common.refresh')}
           </Button>
         }
       />
@@ -93,47 +91,57 @@ export function OverviewPage() {
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4 sh-stagger">
         <MetricTile
           icon={Files}
-          label="Objects"
+          label={t('overview.objects')}
           to="/buckets"
           loading={usage.isPending}
           value={objects === undefined ? '—' : formatNumber(objects)}
-          hint={info.data ? `${plural(info.data.store.objectVersions, 'version')} kept, old versions included` : undefined}
+          hint={info.data ? t('overview.versionsKept', { count: info.data.store.objectVersions }) : undefined}
         />
         <MetricTile
           icon={HardDrive}
           tone="text-info"
-          label="Storage used by objects"
+          label={t('overview.storageUsed')}
           loading={usage.isPending}
           value={logical === undefined ? '—' : formatBytes(logical)}
           hint={
             enc
-              ? `${formatBytes(enc.storedBytes)} on disk after compression${saved !== null ? ` (${formatPercent(saved, 0)} saved)` : ''}`
+              ? saved !== null
+                ? t('overview.onDiskSaved', { size: formatBytes(enc.storedBytes), percent: formatPercent(saved, 0) })
+                : t('overview.onDisk', { size: formatBytes(enc.storedBytes) })
               : undefined
           }
         />
         <MetricTile
           icon={Boxes}
           tone="text-chart-3"
-          label="Buckets"
+          label={t('overview.buckets')}
           to="/buckets"
           loading={info.isPending}
           value={info.data ? formatNumber(info.data.store.buckets) : '—'}
-          hint={usage.data ? (quotas ? `${plural(quotas, 'bucket')} with a quota` : 'No bucket has a quota') : undefined}
+          hint={
+            usage.data
+              ? quotas
+                ? t('overview.bucketsWithQuota', { count: quotas })
+                : t('overview.noBucketQuota')
+              : undefined
+          }
         />
         <MetricTile
           icon={HeartPulse}
           tone={damaged ? 'text-destructive' : 'text-success'}
-          label="Data health"
+          label={t('overview.dataHealth')}
           loading={integrity.isPending}
-          value={damaged === null ? '—' : damaged === 0 ? 'Healthy' : `${formatNumber(damaged)} damaged`}
+          value={
+            damaged === null ? '—' : damaged === 0 ? t('overview.healthy') : t('overview.damaged', { count: damaged })
+          }
           valueTone={damaged ? 'text-destructive' : undefined}
           hint={
-            integrity.data ? (
-              <>
-                {plural(integrity.data.summary.healthy, 'blob')} verified · oldest check{' '}
-                <RelativeTime iso={integrity.data.summary.oldestVerification} />
-              </>
-            ) : undefined
+            integrity.data
+              ? rich('overview.blobsVerified', {
+                  count: integrity.data.summary.healthy,
+                  time: <RelativeTime iso={integrity.data.summary.oldestVerification} />,
+                })
+              : undefined
           }
         />
       </div>
@@ -153,55 +161,56 @@ export function OverviewPage() {
         <SectionPanel
           className="lg:col-span-2"
           icon={<Activity aria-hidden />}
-          title="Load"
-          subtitle="The governor watches CPU, memory, disk and latency, and slows background work when the node is busy."
+          title={t('overview.load')}
+          subtitle={t('overview.loadSubtitle')}
           actions={governor.data && <ModeBadge mode={governor.data.mode} />}
         >
           <QueryView query={governor} skeleton="facts">
             {(g) => (
               <>
                 <p className="text-sm">
-                  {MODE_EXPLAIN[g.mode] ?? 'Unknown mode.'}{' '}
+                  {KNOWN_MODES.includes(g.mode) ? t(`overview.modeExplain.${g.mode}`) : t('overview.unknownMode')}{' '}
                   <span className="text-muted-foreground">
-                    In this mode for {formatDuration(g.sinceSecs)} · {plural(g.transitions, 'mode change')} since start.
+                    {t('overview.inModeFor', { duration: formatDuration(g.sinceSecs) })} ·{' '}
+                    {t('overview.modeChanges', { count: g.transitions })}
                   </span>
                 </p>
                 <div className="flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium">Overall pressure</span>
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-medium">{t('overview.overallPressure')}</span>
                     <span className="tabular-nums text-muted-foreground">{formatPercent(g.pressure, 0)}</span>
                   </div>
                   <Progress
-                    label="Overall pressure"
+                    label={t('overview.overallPressure')}
                     value={g.pressure * 100}
                     indicatorClassName={usageTone(g.pressure * 100)}
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
-                  <Signal label="CPU" value={g.signals.cpu} />
-                  <Signal label="Memory" value={g.signals.memory} />
-                  <Signal label="Disk" value={g.signals.disk} />
+                  <Signal label={t('overview.cpu')} value={g.signals.cpu} />
+                  <Signal label={t('overview.memory')} value={g.signals.memory} />
+                  <Signal label={t('overview.disk')} value={g.signals.disk} />
                   <Stat
-                    label="Latency"
-                    value={g.signals.latencyMs === null ? '—' : `${g.signals.latencyMs.toFixed(0)} ms`}
+                    label={t('overview.latency')}
+                    value={g.signals.latencyMs === null ? '—' : t('units.ms', { n: Math.round(g.signals.latencyMs) })}
                   />
                 </div>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
                   <span>
-                    Uploads in flight{' '}
+                    {t('overview.uploadsInFlight')}{' '}
                     <span className="font-medium text-foreground tabular-nums">
                       {g.transfers.uploadsInFlight} / {g.transfers.maxConcurrentUploads}
                     </span>
                   </span>
                   <span>
-                    Downloads in flight{' '}
+                    {t('overview.downloadsInFlight')}{' '}
                     <span className="font-medium text-foreground tabular-nums">
                       {g.transfers.downloadsInFlight} / {g.transfers.maxConcurrentDownloads}
                     </span>
                   </span>
                   {g.background.map((b) => (
                     <span key={b.class}>
-                      Background “{b.class}”{' '}
+                      {t('overview.background', { name: b.class })}{' '}
                       <span className="font-medium text-foreground tabular-nums">
                         {b.running} / {b.slots}
                       </span>
@@ -213,7 +222,7 @@ export function OverviewPage() {
           </QueryView>
         </SectionPanel>
 
-        <SectionPanel title="This node" subtitle="Version, where it runs and how much disk is left.">
+        <SectionPanel title={t('overview.thisNode')} subtitle={t('overview.thisNodeSubtitle')}>
           <QueryView query={info} skeleton="facts">
             {(i) => <NodeFacts i={i} />}
           </QueryView>
@@ -230,10 +239,11 @@ export function OverviewPage() {
 }
 
 export function ModeBadge({ mode }: { mode: GovernorMode }) {
+  const { t, e } = useI18n();
   return (
     <Badge variant={MODE_TONE[mode] ?? 'secondary'}>
-      <span className="sr-only">Governor mode: </span>
-      <span className="capitalize">{mode}</span>
+      <span className="sr-only">{t('overview.governorMode')} </span>
+      {e('governorMode', mode)}
     </Badge>
   );
 }
@@ -242,8 +252,10 @@ function Signal({ label, value }: { label: string; value: number | null }) {
   return (
     <div className="flex min-w-0 flex-col gap-1.5 rounded-lg bg-muted/40 px-3 py-2">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-xs text-muted-foreground">{label}</span>
-        <span className="text-sm font-semibold tabular-nums">{formatPercent(value, 0)}</span>
+        <span className="truncate text-xs text-muted-foreground" title={label}>
+          {label}
+        </span>
+        <span className="shrink-0 text-sm font-semibold tabular-nums">{formatPercent(value, 0)}</span>
       </div>
       <Progress
         label={label}
@@ -256,29 +268,35 @@ function Signal({ label, value }: { label: string; value: number | null }) {
 }
 
 function NodeFacts({ i }: { i: Info }) {
+  const { t, e } = useI18n();
   const used = i.capacity && i.capacity.totalBytes > 0 ? (1 - i.capacity.availableBytes / i.capacity.totalBytes) * 100 : null;
   return (
     <>
       <Facts
         items={[
-          ['Version', `${i.product} ${i.version}`],
-          ['Mode', <span key="m" className="capitalize">{i.mode}</span>],
-          ['Region', i.region],
-          ['Uptime', formatDuration(i.uptimeSeconds)],
-          ['Metadata store', i.backends.metadata],
-          ['Blob store', i.backends.blobs],
+          [t('overview.version'), `${i.product} ${i.version}`],
+          [t('overview.mode'), e('nodeMode', i.mode)],
+          [t('overview.region'), i.region],
+          [t('overview.uptime'), formatDuration(i.uptimeSeconds)],
+          [t('overview.metadataStore'), i.backends.metadata],
+          [t('overview.blobStore'), i.backends.blobs],
         ]}
       />
       {i.capacity && (
         <div className="flex flex-col gap-1.5 rounded-lg bg-muted/40 px-3 py-2.5">
           <div className="flex items-baseline justify-between gap-2 text-xs">
-            <span className="font-medium">Disk</span>
-            <span className="text-muted-foreground tabular-nums">
-              {formatBytes(i.capacity.totalBytes - i.capacity.availableBytes)} used of {formatBytes(i.capacity.totalBytes)}
+            <span className="font-medium">{t('overview.disk')}</span>
+            <span className="text-right text-muted-foreground tabular-nums">
+              {t('overview.diskUsedOf', {
+                used: formatBytes(i.capacity.totalBytes - i.capacity.availableBytes),
+                total: formatBytes(i.capacity.totalBytes),
+              })}
             </span>
           </div>
-          <Progress label="Disk used" value={used} indicatorClassName={usageTone(used)} />
-          <span className="text-[0.6875rem] text-muted-foreground">{formatBytes(i.capacity.availableBytes)} free</span>
+          <Progress label={t('overview.diskUsed')} value={used} indicatorClassName={usageTone(used)} />
+          <span className="text-[0.6875rem] text-muted-foreground">
+            {t('overview.diskFree', { size: formatBytes(i.capacity.availableBytes) })}
+          </span>
         </div>
       )}
     </>
@@ -292,7 +310,7 @@ interface Problem {
   to?: string;
   search?: Record<string, string | undefined>;
   params?: Record<string, string>;
-  linkLabel?: string;
+  linkLabel?: Key;
 }
 
 /** Problems worth a look, each with a link to where it can be dealt with. */
@@ -315,6 +333,7 @@ function Attention({
   governorMode: GovernorMode | undefined;
   ready: boolean;
 }) {
+  const { t, rich, e } = useI18n();
   const problems: Problem[] = [];
   for (const b of integrity?.damaged.slice(0, 3) ?? []) {
     const ref = b.affects[0];
@@ -323,12 +342,11 @@ function Attention({
       tone: 'destructive',
       text: (
         <>
-          A blob is <strong className="font-medium">{b.health}</strong>
+          {rich('overview.attention.blob', { health: e('health', b.health), b: bold })}
           {ref ? (
             <>
-              {' '}
-              — it holds <Code>{`${ref.bucket}/${ref.key}`}</Code>
-              {b.affects.length > 1 && ` and ${b.affects.length - 1} more`}
+              {rich('overview.attention.blobHolds', { object: <Code>{`${ref.bucket}/${ref.key}`}</Code> })}
+              {b.affects.length > 1 && t('overview.attention.andMore', { count: b.affects.length - 1 })}
             </>
           ) : null}
         </>
@@ -338,41 +356,48 @@ function Attention({
             to: '/buckets/$bucket',
             params: { bucket: ref.bucket },
             search: { prefix: ref.key.includes('/') ? ref.key.slice(0, ref.key.lastIndexOf('/') + 1) : undefined, key: ref.key },
-            linkLabel: 'Open object',
+            linkLabel: 'overview.attention.openObject',
           }
         : {}),
     });
   }
   const extraDamaged = (integrity?.summary.corrupted ?? 0) + (integrity?.summary.missing ?? 0) - Math.min(3, integrity?.damaged.length ?? 0);
   if (extraDamaged > 0) {
-    problems.push({ key: 'more-damaged', tone: 'destructive', text: `${plural(extraDamaged, 'more damaged blob')} (see Integrity below)` });
+    problems.push({
+      key: 'more-damaged',
+      tone: 'destructive',
+      text: t('overview.attention.moreDamaged', { count: extraDamaged }),
+    });
   }
   const down = cluster?.nodes.filter((n) => !n.live && n.state !== 'removed') ?? [];
   if (down.length > 0) {
     problems.push({
       key: 'nodes-down',
       tone: 'destructive',
-      text: `${plural(down.length, 'node')} not answering: ${down.map((n) => n.id).join(', ')}`,
+      text: t('overview.attention.nodesDown', {
+        count: down.length,
+        ids: down.map((n) => n.id).join(t('common.listSeparator')),
+      }),
       to: '/cluster',
-      linkLabel: 'Open cluster',
+      linkLabel: 'overview.attention.openCluster',
     });
   }
   if (failedJobs > 0) {
     problems.push({
       key: 'jobs',
       tone: 'warning',
-      text: `${plural(failedJobs, 'background job')} failed (thumbnails, renditions, expiry…)`,
+      text: t('overview.attention.jobsFailed', { count: failedJobs }),
       to: '/intents',
-      linkLabel: 'Review jobs',
+      linkLabel: 'overview.attention.reviewJobs',
     });
   }
   if (failedMigrations > 0) {
     problems.push({
       key: 'migrations',
       tone: 'warning',
-      text: `${plural(failedMigrations, 'migration')} stopped with an error`,
+      text: t('overview.attention.migrationsFailed', { count: failedMigrations }),
       to: '/migrations',
-      linkLabel: 'Open migrations',
+      linkLabel: 'overview.attention.openMigrations',
     });
   }
   for (const b of usage?.buckets ?? []) {
@@ -386,14 +411,10 @@ function Attention({
       problems.push({
         key: `quota:${b.name}`,
         tone: share >= 1 ? 'destructive' : 'warning',
-        text: (
-          <>
-            Bucket <Code>{b.name}</Code> is at {formatPercent(share, 0)} of its quota
-          </>
-        ),
+        text: rich('overview.attention.quota', { name: b.name, percent: formatPercent(share, 0), code }),
         to: '/buckets/$bucket',
         params: { bucket: b.name },
-        linkLabel: 'Open bucket',
+        linkLabel: 'overview.attention.openBucket',
       });
     }
   }
@@ -403,7 +424,7 @@ function Attention({
       problems.push({
         key: 'disk',
         tone: used >= 0.97 ? 'destructive' : 'warning',
-        text: `The node's disk is ${formatPercent(used, 0)} full`,
+        text: t('overview.attention.disk', { percent: formatPercent(used, 0) }),
       });
     }
   }
@@ -411,25 +432,22 @@ function Attention({
     problems.push({
       key: 'governor',
       tone: governorMode === 'critical' ? 'destructive' : 'warning',
-      text:
-        governorMode === 'critical'
-          ? 'The node is overloaded (governor in critical mode): only essential traffic is let through until pressure drops.'
-          : 'The node is under high load (governor in protection mode): background work is held back.',
+      text: governorMode === 'critical' ? t('overview.attention.critical') : t('overview.attention.protection'),
     });
   }
   if (!ready) return null;
   if (problems.length === 0) {
     return (
-      <Alert variant="success" title="All clear">
-        No damaged data, failed jobs or migrations, unreachable nodes or full quotas.
+      <Alert variant="success" title={t('overview.attention.allClear')}>
+        {t('overview.attention.allClearBody')}
       </Alert>
     );
   }
   return (
     <SectionPanel
       icon={<TriangleAlert aria-hidden />}
-      title="Needs attention"
-      subtitle="Problems found on this node, newest checks first. Each links to where it can be fixed."
+      title={t('overview.attention.title')}
+      subtitle={t('overview.attention.subtitle')}
       flush
     >
       <ul className="divide-y divide-border">
@@ -451,8 +469,8 @@ function Attention({
                 search={p.search}
                 className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'shrink-0')}
               >
-                <span className="hidden sm:inline">{p.linkLabel}</span>
-                <span className="sr-only sm:hidden">{p.linkLabel}</span>
+                <span className="hidden sm:inline">{p.linkLabel && t(p.linkLabel)}</span>
+                <span className="sr-only sm:hidden">{p.linkLabel && t(p.linkLabel)}</span>
                 <ChevronRight aria-hidden />
               </Link>
             )}
@@ -464,6 +482,7 @@ function Attention({
 }
 
 function IntegrityPanel({ query }: { query: UseQueryResult<Integrity> }) {
+  const { t, rich, e } = useI18n();
   const toast = useToast();
   const queryClient = useQueryClient();
   const [confirm, setConfirm] = useState(false);
@@ -471,23 +490,28 @@ function IntegrityPanel({ query }: { query: UseQueryResult<Integrity> }) {
     mutationFn: api.reconcile,
     onSuccess: (r) => {
       toast.success(
-        'Reconciliation finished',
-        `${formatNumber(r.blobsScanned)} blobs scanned, ${formatNumber(r.refcountsFixed)} reference counts fixed, ${formatNumber(r.duplicatesMerged)} duplicates merged (${formatBytes(r.bytesReclaimable)} reclaimable).`,
+        t('overview.integrity.done'),
+        t('overview.integrity.summary', {
+          scanned: r.blobsScanned,
+          fixed: r.refcountsFixed,
+          merged: r.duplicatesMerged,
+          bytes: formatBytes(r.bytesReclaimable),
+        }),
       );
       void queryClient.invalidateQueries({ queryKey: keys.info });
       void queryClient.invalidateQueries({ queryKey: keys.integrity });
     },
-    onError: (e) => toast.error(e, 'Reconcile failed'),
+    onError: (error) => toast.error(error, t('overview.integrity.failed')),
     onSettled: () => setConfirm(false),
   });
   return (
     <SectionPanel
-      title="Integrity"
-      subtitle="Stored blobs are re-read in the background and checked against their checksums."
+      title={t('overview.integrity.title')}
+      subtitle={t('overview.integrity.subtitle')}
       actions={
         <Button variant="outline" size="sm" onClick={() => setConfirm(true)} loading={reconcile.isPending}>
           <Wrench aria-hidden />
-          Reconcile now
+          {t('overview.integrity.reconcileNow')}
         </Button>
       }
     >
@@ -495,27 +519,27 @@ function IntegrityPanel({ query }: { query: UseQueryResult<Integrity> }) {
         {(d) => (
           <>
             <div className="grid grid-cols-2 gap-2">
-              <Stat label="Healthy" value={formatNumber(d.summary.healthy)} tone="text-success" />
-              <Stat label="Not yet checked" value={formatNumber(d.summary.unverified)} />
+              <Stat label={t('overview.integrity.healthy')} value={formatNumber(d.summary.healthy)} tone="text-success" />
+              <Stat label={t('overview.integrity.unverified')} value={formatNumber(d.summary.unverified)} />
               <Stat
-                label="Corrupted"
+                label={t('overview.integrity.corrupted')}
                 value={formatNumber(d.summary.corrupted)}
                 tone={d.summary.corrupted ? 'text-destructive' : undefined}
               />
               <Stat
-                label="Missing"
+                label={t('overview.integrity.missing')}
                 value={formatNumber(d.summary.missing)}
                 tone={d.summary.missing ? 'text-destructive' : undefined}
               />
             </div>
             <p className="text-xs text-muted-foreground">
-              Oldest check: <RelativeTime iso={d.summary.oldestVerification} />
+              {rich('overview.integrity.oldestCheck', { time: <RelativeTime iso={d.summary.oldestVerification} /> })}
             </p>
             {d.damaged.length > 0 && (
               <ul className="flex flex-col gap-1.5 text-xs">
                 {d.damaged.slice(0, 5).map((b) => (
                   <li key={b.blobId} className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <Badge variant="destructive">{b.health}</Badge>
+                    <Badge variant="destructive">{e('health', b.health)}</Badge>
                     <Code>{b.blobId}</Code>
                     <span className="text-muted-foreground">{formatBytes(b.size)}</span>
                   </li>
@@ -527,17 +551,14 @@ function IntegrityPanel({ query }: { query: UseQueryResult<Integrity> }) {
       </QueryView>
       {confirm && (
         <ConfirmDialog
-          title="Run reconciliation now?"
-          confirmLabel="Reconcile"
+          title={t('overview.integrity.confirmTitle')}
+          confirmLabel={t('overview.integrity.confirm')}
           busy={reconcile.isPending}
           onConfirm={() => reconcile.mutate()}
           onCancel={() => setConfirm(false)}
         >
-          <p>
-            Recounts how many objects use each blob and merges duplicate blobs, so that space held by nothing can be
-            reclaimed. No object is changed.
-          </p>
-          <p>It reads the whole metadata store and may take a while on large nodes.</p>
+          <p>{t('overview.integrity.confirmBody')}</p>
+          <p>{t('overview.integrity.confirmNote')}</p>
         </ConfirmDialog>
       )}
     </SectionPanel>
@@ -545,18 +566,25 @@ function IntegrityPanel({ query }: { query: UseQueryResult<Integrity> }) {
 }
 
 function CacheTierRow({ name, explain, tier }: { name: string; explain: string; tier: CacheTierStats }) {
+  const { t } = useI18n();
   const rate = hitRate(tier.hits, tier.misses);
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-xs">
+        <span className="min-w-0 text-xs">
           <span className="font-medium">{name}</span> <span className="text-muted-foreground">{explain}</span>
         </span>
-        <span className="text-sm font-semibold tabular-nums">{rate === null ? 'no reads yet' : formatPercent(rate, 0)}</span>
+        <span className="shrink-0 text-right text-sm font-semibold tabular-nums">
+          {rate === null ? t('overview.cache.noReads') : formatPercent(rate, 0)}
+        </span>
       </div>
-      <Progress label={`${name} hit rate`} value={rate === null ? null : rate * 100} indicatorClassName="bg-info" />
+      <Progress
+        label={t('overview.cache.hitRate', { tier: name })}
+        value={rate === null ? null : rate * 100}
+        indicatorClassName="bg-info"
+      />
       <span className="text-[0.6875rem] text-muted-foreground tabular-nums">
-        {formatNumber(tier.hits)} of {formatNumber(tier.hits + tier.misses)} reads served from the cache
+        {t('overview.cache.served', { hits: formatNumber(tier.hits), count: tier.hits + tier.misses })}
       </span>
     </div>
   );
@@ -572,24 +600,25 @@ function PanelLink({ to, label }: { to: string; label: string }) {
 }
 
 function CachePanel({ query }: { query: UseQueryResult<{ l1: CacheTierStats; l2: CacheTierStats }> }) {
+  const { t } = useI18n();
   return (
     <SectionPanel
-      title="Smart Cache"
-      subtitle="How often reads were answered from the cache instead of slower storage."
-      actions={<PanelLink to="/cache" label="Details" />}
+      title={t('nav.cache')}
+      subtitle={t('overview.cache.subtitle')}
+      actions={<PanelLink to="/cache" label={t('common.details')} />}
     >
       {query.isPending ? (
         <LoadingState shape="facts" />
       ) : query.isError ? (
         isNotConfigured(query.error) ? (
-          <NotConfigured feature="Smart Cache" compact detail="Reads go straight to storage. It is enabled together with placement." />
+          <NotConfigured feature={t('nav.cache')} compact detail={t('overview.cache.notConfigured')} />
         ) : (
           <ErrorState error={query.error} onRetry={() => void query.refetch()} />
         )
       ) : (
         <>
-          <CacheTierRow name="L1" explain="memory" tier={query.data.l1} />
-          <CacheTierRow name="L2" explain="local disk" tier={query.data.l2} />
+          <CacheTierRow name="L1" explain={t('overview.cache.l1')} tier={query.data.l1} />
+          <CacheTierRow name="L2" explain={t('overview.cache.l2')} tier={query.data.l2} />
         </>
       )}
     </SectionPanel>
@@ -597,21 +626,18 @@ function CachePanel({ query }: { query: UseQueryResult<{ l1: CacheTierStats; l2:
 }
 
 function ClusterPanel({ query }: { query: UseQueryResult<Cluster> }) {
+  const { t } = useI18n();
   return (
     <SectionPanel
-      title="Cluster"
-      subtitle="The nodes that share the data and how many copies of each blob are kept."
-      actions={<PanelLink to="/cluster" label="Details" />}
+      title={t('nav.cluster')}
+      subtitle={t('overview.cluster.subtitle')}
+      actions={<PanelLink to="/cluster" label={t('common.details')} />}
     >
       {query.isPending ? (
         <LoadingState shape="facts" />
       ) : query.isError ? (
         isNotConfigured(query.error) ? (
-          <NotConfigured
-            feature="Cluster"
-            compact
-            detail="This node runs standalone: every blob has one copy, on this node."
-          />
+          <NotConfigured feature={t('nav.cluster')} compact detail={t('overview.cluster.notConfigured')} />
         ) : (
           <ErrorState error={query.error} onRetry={() => void query.refetch()} />
         )
@@ -619,21 +645,18 @@ function ClusterPanel({ query }: { query: UseQueryResult<Cluster> }) {
         <>
           <div className="grid grid-cols-3 gap-2">
             <Stat
-              label="Nodes up"
+              label={t('overview.cluster.nodesUp')}
               value={`${query.data.nodes.filter((n) => n.live).length} / ${query.data.nodes.length}`}
               tone={query.data.nodes.some((n) => !n.live && n.state !== 'removed') ? 'text-destructive' : undefined}
             />
-            <Stat label="Copies" value={query.data.replicas} />
-            <Stat label="Write quorum" value={query.data.writeQuorum} />
+            <Stat label={t('overview.cluster.copies')} value={query.data.replicas} />
+            <Stat label={t('cluster.writeQuorum')} value={query.data.writeQuorum} />
           </div>
           <Hint>
-            Each blob is kept on {plural(query.data.replicas, 'node')}. An upload is confirmed once{' '}
-            {plural(query.data.writeQuorum, 'copy', 'copies')} {query.data.writeQuorum === 1 ? 'is' : 'are'} written
-            (the write quorum); the rest follow in the background.
+            {t('cluster.hintReplicas', { count: query.data.replicas })}{' '}
+            {t('cluster.hintQuorum', { count: query.data.writeQuorum })}
           </Hint>
-          {!query.data.enabled && (
-            <p className="text-xs text-muted-foreground">Clustering is off: this node works on its own.</p>
-          )}
+          {!query.data.enabled && <p className="text-xs text-muted-foreground">{t('overview.cluster.off')}</p>}
         </>
       )}
     </SectionPanel>

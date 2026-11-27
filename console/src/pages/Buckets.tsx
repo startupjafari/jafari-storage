@@ -26,8 +26,10 @@ import { QuotaEditor, QuotaUsage } from '../components/QuotaEditor';
 import { Modal } from '../components/dialog';
 import { useToast } from '../components/toast';
 import { formatNumber } from '../lib/format';
+import { useI18n } from '../i18n';
 
 export function BucketsPage() {
+  const { t, rich, e } = useI18n();
   const buckets = useQuery({ queryKey: keys.buckets, queryFn: api.buckets });
   const usage = useQuery({ queryKey: keys.usage, queryFn: api.usage });
   const [filter, setFilter] = useState('');
@@ -38,8 +40,8 @@ export function BucketsPage() {
   return (
     <Page>
       <PageHeader
-        title="Buckets"
-        subtitle="Where objects live. Open a bucket to browse it and set its quota, residency and lifecycle."
+        title={t('buckets.title')}
+        subtitle={t('buckets.subtitle')}
         actions={
           <div className="relative w-full sm:w-56">
             <Search
@@ -50,8 +52,8 @@ export function BucketsPage() {
               type="search"
               size="md"
               className="pl-9"
-              placeholder="Filter by name"
-              aria-label="Filter buckets by name"
+              placeholder={t('buckets.filterPlaceholder')}
+              aria-label={t('buckets.filterLabel')}
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
             />
@@ -60,8 +62,8 @@ export function BucketsPage() {
       />
       <SectionPanel
         icon={<Boxes aria-hidden />}
-        title="All buckets"
-        subtitle="Sizes are what clients stored (before compression). Quotas cap a bucket's size or object count."
+        title={t('buckets.all')}
+        subtitle={t('buckets.allSubtitle')}
         flush
       >
         <QueryView query={buckets} skeleton="table">
@@ -72,13 +74,10 @@ export function BucketsPage() {
                 <EmptyState
                   className="m-4"
                   icon={<Boxes />}
-                  title="No buckets yet"
-                  description={
-                    <>
-                      Buckets are created with any S3 client, for example{' '}
-                      <Code>aws s3 mb s3://photos --endpoint-url https://your-node</Code>. They show up here right away.
-                    </>
-                  }
+                  title={t('buckets.emptyTitle')}
+                  description={rich('buckets.emptyDescription', {
+                    command: <Code>aws s3 mb s3://photos --endpoint-url https://your-node</Code>,
+                  })}
                 />
               );
             if (shown.length === 0)
@@ -86,27 +85,27 @@ export function BucketsPage() {
                 <EmptyState
                   className="m-4"
                   icon={<SearchX />}
-                  title={`No bucket matches “${filter}”`}
-                  description="Check the spelling, or clear the filter to see every bucket."
+                  title={t('buckets.noMatch', { filter })}
+                  description={t('buckets.noMatchDescription')}
                   action={
                     <Button variant="outline" size="sm" onClick={() => setFilter('')}>
-                      Clear filter
+                      {t('buckets.clearFilter')}
                     </Button>
                   }
                 />
               );
             return (
-              <TableContainer label="Buckets">
+              <TableContainer label={t('buckets.title')}>
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>Name</TableHead>
-                      <TableHead className="hidden md:table-cell">Tenant</TableHead>
-                      <TableHead className="hidden sm:table-cell">Versioning</TableHead>
-                      <TableHead numeric>Objects</TableHead>
-                      <TableHead numeric>Size</TableHead>
-                      <TableHead className="hidden md:table-cell">Quota</TableHead>
-                      <TableHead className="hidden lg:table-cell">Created</TableHead>
+                      <TableHead>{t('buckets.name')}</TableHead>
+                      <TableHead className="hidden md:table-cell">{t('buckets.tenant')}</TableHead>
+                      <TableHead className="hidden sm:table-cell">{t('buckets.versioning')}</TableHead>
+                      <TableHead numeric>{t('buckets.objects')}</TableHead>
+                      <TableHead numeric>{t('buckets.size')}</TableHead>
+                      <TableHead className="hidden md:table-cell">{t('buckets.quota')}</TableHead>
+                      <TableHead className="hidden lg:table-cell">{t('buckets.created')}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -134,7 +133,7 @@ export function BucketsPage() {
                             <Code>{b.tenantId}</Code>
                           </TableCell>
                           <TableCell className="hidden sm:table-cell">
-                            <Badge variant={b.versioning === 'enabled' ? 'info' : 'secondary'}>{b.versioning}</Badge>
+                            <Badge variant={b.versioning === 'enabled' ? 'info' : 'secondary'}>{e('versioning', b.versioning)}</Badge>
                           </TableCell>
                           <TableCell numeric>{u ? formatNumber(u.objects) : <None>—</None>}</TableCell>
                           <TableCell numeric>{u ? <Bytes value={u.bytes} /> : <None>—</None>}</TableCell>
@@ -156,8 +155,8 @@ export function BucketsPage() {
       </SectionPanel>
 
       <SectionPanel
-        title="Tenants"
-        subtitle="A tenant owns buckets. A tenant quota caps all of its buckets together."
+        title={t('buckets.tenants')}
+        subtitle={t('buckets.tenantsSubtitle')}
         flush
       >
         <QueryView query={usage} skeleton="table">
@@ -165,20 +164,20 @@ export function BucketsPage() {
             tenants.length === 0 ? (
               <EmptyState
                 className="m-4"
-                title="No tenants with data yet"
-                description="A tenant appears here once one of its buckets holds an object."
+                title={t('buckets.tenantsEmptyTitle')}
+                description={t('buckets.tenantsEmptyDescription')}
               />
             ) : (
-              <TableContainer label="Tenants">
+              <TableContainer label={t('buckets.tenants')}>
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>Tenant</TableHead>
-                      <TableHead numeric>Objects</TableHead>
-                      <TableHead numeric>Size</TableHead>
-                      <TableHead className="hidden sm:table-cell">Quota</TableHead>
+                      <TableHead>{t('buckets.tenant')}</TableHead>
+                      <TableHead numeric>{t('buckets.objects')}</TableHead>
+                      <TableHead numeric>{t('buckets.size')}</TableHead>
+                      <TableHead className="hidden sm:table-cell">{t('buckets.quota')}</TableHead>
                       <TableHead>
-                        <span className="sr-only">Actions</span>
+                        <span className="sr-only">{t('common.actions')}</span>
                       </TableHead>
                     </TableRow>
                   </TableHeader>
@@ -214,6 +213,7 @@ export function BucketsPage() {
 }
 
 function TenantQuotaButton({ tenant, quota }: { tenant: string; quota: Quota | null }) {
+  const { t, rich } = useI18n();
   const [open, setOpen] = useState(false);
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -224,32 +224,32 @@ function TenantQuotaButton({ tenant, quota }: { tenant: string; quota: Quota | n
   const save = useMutation({
     mutationFn: (q: Quota) => api.putTenantQuota(tenant, q),
     onSuccess: () => {
-      toast.success(`Quota of tenant ${tenant} saved`);
+      toast.success(t('buckets.tenantQuotaSaved', { tenant }));
       done();
     },
-    onError: (e) => toast.error(e, 'Could not save the quota'),
+    onError: (error) => toast.error(error, t('quota.saveFailed')),
   });
   const clear = useMutation({
     mutationFn: () => api.deleteTenantQuota(tenant),
     onSuccess: () => {
-      toast.success(`Quota of tenant ${tenant} removed`);
+      toast.success(t('buckets.tenantQuotaRemoved', { tenant }));
       done();
     },
-    onError: (e) => toast.error(e, 'Could not remove the quota'),
+    onError: (error) => toast.error(error, t('quota.removeFailed')),
   });
   return (
     <>
       <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
-        {quota ? 'Edit quota' : 'Set quota'}
+        {quota ? t('buckets.editQuota') : t('buckets.setQuota')}
       </Button>
       {open && (
         <Modal
-          title={`Quota of tenant ${tenant}`}
-          description="Caps the total size or object count of all buckets of this tenant. Uploads beyond it are refused."
+          title={t('buckets.tenantQuotaTitle', { tenant })}
+          description={t('buckets.tenantQuotaDescription')}
           onClose={() => setOpen(false)}
         >
           <QuotaEditor
-            subject={`Tenant ${tenant}`}
+            clearMessage={rich('buckets.tenantQuotaClear', { tenant, code: (chunks) => <Code>{chunks}</Code> })}
             quota={quota}
             busy={save.isPending || clear.isPending}
             onSave={(q) => save.mutate(q)}

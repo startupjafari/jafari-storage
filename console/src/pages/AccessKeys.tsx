@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Plus, Power, PowerOff, Trash2 } from 'lucide-react';
 import { api, keys } from '../api/endpoints';
@@ -26,16 +26,17 @@ import { QueryView } from '../components/states';
 import { Code, CopyButton, Hint, None, RelativeTime } from '../components/data';
 import { ConfirmDialog, Modal } from '../components/dialog';
 import { useToast } from '../components/toast';
+import { useI18n } from '../i18n';
 
-const ROLES: { value: Role; label: string; hint: string }[] = [
-  { value: 'read-write', label: 'Read-write', hint: 'read and write objects' },
-  { value: 'read-only', label: 'Read-only', hint: 'read objects only' },
-  { value: 'owner', label: 'Owner', hint: 'everything, including bucket settings' },
-];
+const ROLES: Role[] = ['read-write', 'read-only', 'owner'];
+
+const strong = (chunks: ReactNode) => <strong className="font-medium text-foreground">{chunks}</strong>;
+const code = (chunks: ReactNode) => <Code>{chunks}</Code>;
 
 const ROLE_TONE: Record<Role, BadgeVariant> = { owner: 'default', 'read-write': 'info', 'read-only': 'secondary' };
 
 export function AccessKeysPage() {
+  const { t, rich } = useI18n();
   const list = useQuery({ queryKey: keys.accessKeys, queryFn: api.accessKeys });
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<CreatedKey | null>(null);
@@ -43,19 +44,19 @@ export function AccessKeysPage() {
   return (
     <Page>
       <PageHeader
-        title="Access keys"
-        subtitle="S3 credentials for applications and people. Each key has a role and can be limited to some buckets."
+        title={t('accessKeys.title')}
+        subtitle={t('accessKeys.subtitle')}
         actions={
           <Button size="md" onClick={() => setCreating(true)}>
             <Plus aria-hidden />
-            Create key
+            {t('accessKeys.create')}
           </Button>
         }
       />
       <SectionPanel
         icon={<KeyRound aria-hidden />}
-        title="Keys"
-        subtitle="Disable a key to stop it at once and keep the option to enable it again; delete it when it is no longer needed."
+        title={t('accessKeys.keys')}
+        subtitle={t('accessKeys.keysSubtitle')}
         flush
       >
         <QueryView query={list} skeleton="table">
@@ -64,28 +65,28 @@ export function AccessKeysPage() {
               <EmptyState
                 className="m-4"
                 icon={<KeyRound />}
-                title="No access keys yet"
-                description="Applications sign their S3 requests with an access key. Create one, then give its ID and secret to the application."
+                title={t('accessKeys.emptyTitle')}
+                description={t('accessKeys.emptyDescription')}
                 action={
                   <Button variant="outline" size="md" onClick={() => setCreating(true)}>
                     <Plus aria-hidden />
-                    Create the first key
+                    {t('accessKeys.createFirst')}
                   </Button>
                 }
               />
             ) : (
-              <TableContainer label="Access keys">
+              <TableContainer label={t('accessKeys.title')}>
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>Access key ID</TableHead>
-                      <TableHead>Role</TableHead>
-                      <TableHead className="hidden sm:table-cell">Status</TableHead>
-                      <TableHead className="hidden md:table-cell">Buckets</TableHead>
-                      <TableHead className="hidden lg:table-cell">Description</TableHead>
-                      <TableHead className="hidden xl:table-cell">Created</TableHead>
+                      <TableHead>{t('accessKeys.id')}</TableHead>
+                      <TableHead>{t('accessKeys.role')}</TableHead>
+                      <TableHead className="hidden sm:table-cell">{t('accessKeys.status')}</TableHead>
+                      <TableHead className="hidden md:table-cell">{t('accessKeys.buckets')}</TableHead>
+                      <TableHead className="hidden lg:table-cell">{t('accessKeys.description')}</TableHead>
+                      <TableHead className="hidden xl:table-cell">{t('accessKeys.created')}</TableHead>
                       <TableHead>
-                        <span className="sr-only">Actions</span>
+                        <span className="sr-only">{t('common.actions')}</span>
                       </TableHead>
                     </TableRow>
                   </TableHeader>
@@ -100,12 +101,7 @@ export function AccessKeysPage() {
           }
         </QueryView>
       </SectionPanel>
-      <Hint title="Roles.">
-        <strong className="font-medium text-foreground">Read-only</strong> keys can list and download objects.{' '}
-        <strong className="font-medium text-foreground">Read-write</strong> keys can also upload and delete them.{' '}
-        <strong className="font-medium text-foreground">Owner</strong> keys can do everything, including changing bucket
-        settings. Give each application the smallest role and only the buckets it needs.
-      </Hint>
+      <Hint title={t('accessKeys.rolesTitle')}>{rich('accessKeys.rolesHint', { b: strong })}</Hint>
       {creating && (
         <CreateKeyDialog
           onClose={() => setCreating(false)}
@@ -121,6 +117,7 @@ export function AccessKeysPage() {
 }
 
 function KeyRow({ k }: { k: AccessKey }) {
+  const { t, rich, e } = useI18n();
   const toast = useToast();
   const queryClient = useQueryClient();
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -128,18 +125,20 @@ function KeyRow({ k }: { k: AccessKey }) {
   const toggle = useMutation({
     mutationFn: () => api.setAccessKeyStatus(k.accessKeyId, active ? 'disabled' : 'active'),
     onSuccess: () => {
-      toast.success(`Key ${k.accessKeyId} ${active ? 'disabled' : 'enabled'}`);
+      toast.success(
+        active ? t('accessKeys.disabled', { id: k.accessKeyId }) : t('accessKeys.enabled', { id: k.accessKeyId }),
+      );
       void queryClient.invalidateQueries({ queryKey: keys.accessKeys });
     },
-    onError: (e) => toast.error(e, 'Could not change the key'),
+    onError: (error) => toast.error(error, t('accessKeys.changeFailed')),
   });
   const remove = useMutation({
     mutationFn: () => api.deleteAccessKey(k.accessKeyId),
     onSuccess: () => {
-      toast.success(`Key ${k.accessKeyId} deleted`);
+      toast.success(t('accessKeys.deleted', { id: k.accessKeyId }));
       void queryClient.invalidateQueries({ queryKey: keys.accessKeys });
     },
-    onError: (e) => toast.error(e, 'Could not delete the key'),
+    onError: (error) => toast.error(error, t('accessKeys.deleteFailed')),
     onSettled: () => setConfirmDelete(false),
   });
   return (
@@ -148,13 +147,13 @@ function KeyRow({ k }: { k: AccessKey }) {
         <Code>{k.accessKeyId}</Code>
       </TableCell>
       <TableCell>
-        <Badge variant={ROLE_TONE[k.role] ?? 'secondary'}>{k.role}</Badge>
+        <Badge variant={ROLE_TONE[k.role] ?? 'secondary'}>{e('role', k.role)}</Badge>
       </TableCell>
       <TableCell className="hidden sm:table-cell">
-        <Badge variant={active ? 'success' : 'secondary'}>{k.status}</Badge>
+        <Badge variant={active ? 'success' : 'secondary'}>{e('keyStatus', k.status)}</Badge>
       </TableCell>
       <TableCell className="hidden md:table-cell">
-        {k.bucketScope?.length ? k.bucketScope.join(', ') : <None>all buckets</None>}
+        {k.bucketScope?.length ? k.bucketScope.join(t('common.listSeparator')) : <None>{t('accessKeys.allBuckets')}</None>}
       </TableCell>
       <TableCell className="hidden max-w-64 break-words lg:table-cell">{k.description ?? <None />}</TableCell>
       <TableCell className="hidden text-muted-foreground xl:table-cell">
@@ -164,24 +163,23 @@ function KeyRow({ k }: { k: AccessKey }) {
         <TableActions>
           <Button variant="ghost" size="sm" onClick={() => toggle.mutate()} loading={toggle.isPending}>
             {active ? <PowerOff aria-hidden /> : <Power aria-hidden />}
-            <ActionLabel>{active ? 'Disable' : 'Enable'}</ActionLabel>
+            <ActionLabel>{active ? t('common.disable') : t('common.enable')}</ActionLabel>
           </Button>
           <Button variant="destructive" size="sm" onClick={() => setConfirmDelete(true)} disabled={remove.isPending}>
             <Trash2 aria-hidden />
-            <ActionLabel>Delete</ActionLabel>
+            <ActionLabel>{t('common.delete')}</ActionLabel>
           </Button>
         </TableActions>
         {confirmDelete && (
           <ConfirmDialog
-            title="Delete access key?"
-            confirmLabel="Delete key"
+            title={t('accessKeys.deleteTitle')}
+            confirmLabel={t('accessKeys.deleteConfirm')}
             danger
             busy={remove.isPending}
             onCancel={() => setConfirmDelete(false)}
             onConfirm={() => remove.mutate()}
           >
-            Clients using <Code>{k.accessKeyId}</Code> stop working immediately. This cannot be undone; disable the key
-            instead if you may need it again.
+            {rich('accessKeys.deleteBody', { id: k.accessKeyId, code })}
           </ConfirmDialog>
         )}
       </TableCell>
@@ -190,6 +188,7 @@ function KeyRow({ k }: { k: AccessKey }) {
 }
 
 function CreateKeyDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (k: CreatedKey) => void }) {
+  const { t } = useI18n();
   const toast = useToast();
   const queryClient = useQueryClient();
   const buckets = useQuery({ queryKey: keys.buckets, queryFn: api.buckets });
@@ -207,10 +206,10 @@ function CreateKeyDialog({ onClose, onCreated }: { onClose: () => void; onCreate
       }),
     onSuccess: (k) => {
       void queryClient.invalidateQueries({ queryKey: keys.accessKeys });
-      toast.success(`Key ${k.accessKeyId} created`);
+      toast.success(t('accessKeys.createdToast', { id: k.accessKeyId }));
       onCreated(k);
     },
-    onError: (e) => toast.error(e, 'Could not create the key'),
+    onError: (error) => toast.error(error, t('accessKeys.createFailed')),
   });
 
   function submit(event: FormEvent) {
@@ -220,35 +219,36 @@ function CreateKeyDialog({ onClose, onCreated }: { onClose: () => void; onCreate
 
   return (
     <Modal
-      title="Create access key"
-      description="The secret is shown once, right after creation."
+      title={t('accessKeys.createTitle')}
+      description={t('accessKeys.createDescription')}
       onClose={onClose}
       footer={
         <>
           <Button variant="outline" onClick={onClose} disabled={create.isPending}>
-            Cancel
+            {t('common.cancel')}
           </Button>
           <Button type="submit" form={formId} loading={create.isPending}>
-            Create key
+            {t('accessKeys.create')}
           </Button>
         </>
       }
     >
       <form id={formId} onSubmit={submit} className="flex flex-col gap-5">
-        <Fieldset legend="Role">
+        <Fieldset legend={t('accessKeys.role')}>
           {ROLES.map((r) => (
-            <ChoiceRow key={r.value} checked={role === r.value}>
-              <Radio name="role" value={r.value} checked={role === r.value} onChange={() => setRole(r.value)} />
+            <ChoiceRow key={r} checked={role === r}>
+              <Radio name="role" value={r} checked={role === r} onChange={() => setRole(r)} />
               <span>
-                <span className="font-medium">{r.label}</span> <span className="text-muted-foreground">— {r.hint}</span>
+                <span className="font-medium">{t(`accessKeys.roles.${r}.label`)}</span>{' '}
+                <span className="text-muted-foreground">— {t(`accessKeys.roles.${r}.hint`)}</span>
               </span>
             </ChoiceRow>
           ))}
         </Fieldset>
-        <Fieldset legend="Bucket scope" hint="Leave all unchecked to allow every bucket.">
-          {buckets.isPending && <span className="text-xs text-muted-foreground">Loading buckets…</span>}
+        <Fieldset legend={t('accessKeys.scope')} hint={t('accessKeys.scopeHint')}>
+          {buckets.isPending && <span className="text-xs text-muted-foreground">{t('accessKeys.loadingBuckets')}</span>}
           {buckets.data && buckets.data.buckets.length === 0 && (
-            <span className="text-xs text-muted-foreground">No buckets yet.</span>
+            <span className="text-xs text-muted-foreground">{t('accessKeys.noBuckets')}</span>
           )}
           <div className="flex flex-wrap gap-2">
             {buckets.data?.buckets.map((b) => (
@@ -267,12 +267,12 @@ function CreateKeyDialog({ onClose, onCreated }: { onClose: () => void; onCreate
             ))}
           </div>
         </Fieldset>
-        <Field id={descId} label="Description" hint="Who or what uses the key, so you recognise it later.">
+        <Field id={descId} label={t('accessKeys.description')} hint={t('accessKeys.descriptionHint')}>
           <Input
             id={descId}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            placeholder="e.g. backup job on host-7"
+            placeholder={t('accessKeys.descriptionPlaceholder')}
             maxLength={256}
           />
         </Field>
@@ -282,23 +282,24 @@ function CreateKeyDialog({ onClose, onCreated }: { onClose: () => void; onCreate
 }
 
 function SecretDialog({ created, onClose }: { created: CreatedKey; onClose: () => void }) {
+  const { t, e } = useI18n();
   return (
     <Modal
-      title="New access key"
-      description={`Role: ${created.role}`}
+      title={t('accessKeys.secretTitle')}
+      description={t('accessKeys.secretRole', { role: e('role', created.role) })}
       onClose={onClose}
       footer={
         <>
           <span />
-          <Button onClick={onClose}>I have stored the secret</Button>
+          <Button onClick={onClose}>{t('accessKeys.secretStored')}</Button>
         </>
       }
     >
-      <Alert variant="warning" role="alert" title="Copy the secret now.">
-        It is shown only this once and cannot be retrieved later. If it is lost, delete the key and create a new one.
+      <Alert variant="warning" role="alert" title={t('accessKeys.secretWarnTitle')}>
+        {t('accessKeys.secretWarnBody')}
       </Alert>
-      <SecretField label="Access key ID" value={created.accessKeyId} copyLabel="Copy" />
-      <SecretField label="Secret access key" value={created.secretAccessKey} copyLabel="Copy secret" />
+      <SecretField label={t('accessKeys.id')} value={created.accessKeyId} copyLabel={t('common.copy')} />
+      <SecretField label={t('accessKeys.secretLabel')} value={created.secretAccessKey} copyLabel={t('accessKeys.copySecret')} />
     </Modal>
   );
 }

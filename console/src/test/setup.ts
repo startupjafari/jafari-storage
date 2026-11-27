@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach } from 'vitest';
 import { cleanup, configure } from '@testing-library/react';
+import { setLocale } from '../i18n';
 
 // Radix dialogs and toasts render a little later than plain markup; give
 // findBy* queries room on a busy machine.
@@ -35,4 +36,5 @@ afterEach(() => {
   cleanup();
   window.sessionStorage.clear();
   window.localStorage.clear();
+  setLocale('en', false);
 });

@@ -54,7 +54,9 @@ export function MetricTile({
             </span>
             {!loading && badge}
           </span>
-          <span className="block truncate text-xs text-muted-foreground">{label}</span>
+          <span className="block truncate text-xs text-muted-foreground" title={label}>
+            {label}
+          </span>
         </span>
         {to && (
           <ChevronRight

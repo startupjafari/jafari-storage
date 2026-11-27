@@ -2,6 +2,7 @@
 // the admin API's error envelope `{"error":{"code","message"}}`.
 
 import { currentToken, signOut } from './auth';
+import { translate } from '../i18n';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -24,8 +25,17 @@ export function isNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404;
 }
 
+/**
+ * The detail of an error for people: the server's own message (the admin
+ * API answers in English; it is shown as the detail under a translated
+ * lead), or a translated text for failures the console itself detects.
+ */
 export function errorMessage(error: unknown): string {
-  if (error instanceof ApiError) return error.message;
+  if (error instanceof ApiError) {
+    if (error.code === 'NetworkError') return translate('errors.network');
+    if (error.code === 'InvalidResponse') return translate('errors.invalidResponse');
+    return error.message;
+  }
   if (error instanceof Error) return error.message;
   return String(error);
 }

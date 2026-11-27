@@ -13,6 +13,7 @@ import { EmptyState } from '../components/ui/empty-state';
 import { Table, TableBody, TableCell, TableContainer, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { ErrorState, LoadingState } from '../components/states';
 import { Code, None, RelativeTime } from '../components/data';
+import { useI18n } from '../i18n';
 
 /** Actions recorded by the server (storage_core::audit::actions). */
 export const AUDIT_ACTIONS = [
@@ -52,13 +53,15 @@ export const AUDIT_ACTIONS = [
   'admin.auth',
 ];
 
-const WINDOWS: { value: string; label: string; seconds: number | null }[] = [
-  { value: 'all', label: 'Any time', seconds: null },
-  { value: '1h', label: 'Last hour', seconds: 3600 },
-  { value: '24h', label: 'Last 24 hours', seconds: 86400 },
-  { value: '7d', label: 'Last 7 days', seconds: 7 * 86400 },
-  { value: '30d', label: 'Last 30 days', seconds: 30 * 86400 },
-];
+const WINDOWS = [
+  { value: 'all', seconds: null },
+  { value: '1h', seconds: 3600 },
+  { value: '24h', seconds: 86400 },
+  { value: '7d', seconds: 7 * 86400 },
+  { value: '30d', seconds: 30 * 86400 },
+] as const;
+
+type Window = (typeof WINDOWS)[number]['value'];
 
 const OUTCOME_TONE: Record<AuditOutcome, BadgeVariant> = { success: 'success', failure: 'destructive', denied: 'warning' };
 const PAGE = 100;
@@ -67,17 +70,18 @@ interface Filters {
   action: string;
   actorId: string;
   outcome: AuditOutcome | '';
-  window: string;
+  window: Window;
 }
 
 const EMPTY: Filters = { action: '', actorId: '', outcome: '', window: '24h' };
 
-function since(window: string, now: number): string | undefined {
+function since(window: Window, now: number): string | undefined {
   const w = WINDOWS.find((x) => x.value === window);
   return w?.seconds ? new Date(now - w.seconds * 1000).toISOString() : undefined;
 }
 
 export function AuditPage() {
+  const { t, rich, e } = useI18n();
   const [draft, setDraft] = useState<Filters>(EMPTY);
   // Applied filters plus the moment the window was anchored.
   const [applied, setApplied] = useState({ ...EMPTY, at: Date.now() });
@@ -113,23 +117,23 @@ export function AuditPage() {
   return (
     <Page>
       <PageHeader
-        title="Audit log"
-        subtitle="Who changed what on this node, and every refused sign-in or request. Newest first."
+        title={t('audit.title')}
+        subtitle={t('audit.subtitle')}
       />
       <SectionPanel
         icon={<Filter aria-hidden />}
-        title="Filters"
-        subtitle="An action ending in “.” matches the whole area, e.g. access-key. matches create, enable, disable and delete."
+        title={t('audit.filters')}
+        subtitle={rich('audit.filtersSubtitle', { code: (chunks) => <Code>{chunks}</Code> })}
       >
         <form className="grid grid-cols-1 items-end gap-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,0.9fr)_auto]" onSubmit={submit}>
-          <Field id={ids.action} label="Action">
+          <Field id={ids.action} label={t('audit.action')}>
             <Input
               id={ids.action}
               size="md"
               list={ids.list}
               value={draft.action}
               onChange={(e) => setDraft({ ...draft, action: e.target.value })}
-              placeholder="e.g. access-key. or quota.put"
+              placeholder={t('audit.actionPlaceholder')}
             />
             <datalist id={ids.list}>
               {AUDIT_ACTIONS.map((a) => (
@@ -137,51 +141,56 @@ export function AuditPage() {
               ))}
             </datalist>
           </Field>
-          <Field id={ids.actor} label="Actor ID">
+          <Field id={ids.actor} label={t('audit.actorId')}>
             <Input
               id={ids.actor}
               size="md"
               value={draft.actorId}
               onChange={(e) => setDraft({ ...draft, actorId: e.target.value })}
-              placeholder="access key or user id"
+              placeholder={t('audit.actorPlaceholder')}
             />
           </Field>
-          <Field id={ids.outcome} label="Outcome">
+          <Field id={ids.outcome} label={t('audit.outcome')}>
             <NativeSelect
               id={ids.outcome}
               size="md"
               value={draft.outcome}
-              onChange={(e) => setDraft({ ...draft, outcome: e.target.value as AuditOutcome | '' })}
+              onChange={(event) => setDraft({ ...draft, outcome: event.target.value as AuditOutcome | '' })}
             >
-              <option value="">any</option>
-              <option value="success">success</option>
-              <option value="failure">failure</option>
-              <option value="denied">denied</option>
+              <option value="">{t('audit.any')}</option>
+              <option value="success">{e('outcome', 'success')}</option>
+              <option value="failure">{e('outcome', 'failure')}</option>
+              <option value="denied">{e('outcome', 'denied')}</option>
             </NativeSelect>
           </Field>
-          <Field id={ids.window} label="Time">
-            <NativeSelect id={ids.window} size="md" value={draft.window} onChange={(e) => setDraft({ ...draft, window: e.target.value })}>
+          <Field id={ids.window} label={t('audit.time')}>
+            <NativeSelect
+              id={ids.window}
+              size="md"
+              value={draft.window}
+              onChange={(event) => setDraft({ ...draft, window: event.target.value as Window })}
+            >
               {WINDOWS.map((w) => (
                 <option key={w.value} value={w.value}>
-                  {w.label}
+                  {t(`audit.windows.${w.value}`)}
                 </option>
               ))}
             </NativeSelect>
           </Field>
           <div className="flex gap-2 sm:col-span-2 lg:col-span-1">
             <Button type="button" variant="ghost" size="md" onClick={reset}>
-              Reset
+              {t('common.reset')}
             </Button>
             <Button type="submit" size="md" className="flex-1 lg:flex-none">
-              Apply
+              {t('common.apply')}
             </Button>
           </div>
         </form>
       </SectionPanel>
       <SectionPanel
         icon={<ScrollText aria-hidden />}
-        title="Events"
-        subtitle="Success, failure (the action broke) or denied (no permission or a bad credential)."
+        title={t('audit.events')}
+        subtitle={t('audit.eventsSubtitle')}
         flush
       >
         {audit.isPending ? (
@@ -192,29 +201,29 @@ export function AuditPage() {
           <EmptyState
             className="m-4"
             icon={<ScrollText />}
-            title="No events match these filters"
-            description={filtered ? 'Widen the time window or clear the filters.' : 'Nothing has happened in this time window yet.'}
+            title={t('audit.emptyTitle')}
+            description={filtered ? t('audit.emptyFiltered') : t('audit.emptyAll')}
             action={
               filtered ? (
                 <Button variant="outline" size="sm" onClick={reset}>
                   <RotateCcw aria-hidden />
-                  Reset filters
+                  {t('audit.resetFilters')}
                 </Button>
               ) : undefined
             }
           />
         ) : (
           <>
-            <TableContainer label="Audit events">
+            <TableContainer label={t('audit.tableLabel')}>
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>When</TableHead>
-                    <TableHead>Action</TableHead>
-                    <TableHead>Outcome</TableHead>
-                    <TableHead className="hidden md:table-cell">Actor</TableHead>
-                    <TableHead className="hidden lg:table-cell">Resource</TableHead>
-                    <TableHead className="hidden sm:table-cell">Detail</TableHead>
+                    <TableHead>{t('audit.when')}</TableHead>
+                    <TableHead>{t('audit.action')}</TableHead>
+                    <TableHead>{t('audit.outcome')}</TableHead>
+                    <TableHead className="hidden md:table-cell">{t('audit.actor')}</TableHead>
+                    <TableHead className="hidden lg:table-cell">{t('audit.resource')}</TableHead>
+                    <TableHead className="hidden sm:table-cell">{t('audit.detail')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -225,10 +234,10 @@ export function AuditPage() {
               </Table>
             </TableContainer>
             <div className="flex items-center justify-between gap-2 border-t border-border px-4 py-2.5">
-              <span className="text-xs text-muted-foreground">{events.length} events shown</span>
+              <span className="text-xs text-muted-foreground">{t('audit.shown', { count: events.length })}</span>
               {audit.hasNextPage && (
                 <Button variant="outline" size="sm" onClick={() => void audit.fetchNextPage()} loading={audit.isFetchingNextPage}>
-                  Load older
+                  {t('audit.loadOlder')}
                 </Button>
               )}
             </div>
@@ -240,6 +249,7 @@ export function AuditPage() {
 }
 
 function AuditRow({ e }: { e: AuditEvent }) {
+  const { t, e: label } = useI18n();
   const hasDetail = e.detail !== null && e.detail !== undefined;
   return (
     <TableRow className="align-top">
@@ -250,10 +260,10 @@ function AuditRow({ e }: { e: AuditEvent }) {
         <Code>{e.action}</Code>
       </TableCell>
       <TableCell>
-        <Badge variant={OUTCOME_TONE[e.outcome] ?? 'secondary'}>{e.outcome}</Badge>
+        <Badge variant={OUTCOME_TONE[e.outcome] ?? 'secondary'}>{label('outcome', e.outcome)}</Badge>
       </TableCell>
       <TableCell className="hidden md:table-cell">
-        {e.actor.kind}
+        {label('actorKind', e.actor.kind)}
         {e.actor.id && (
           <>
             {' '}
@@ -264,13 +274,13 @@ function AuditRow({ e }: { e: AuditEvent }) {
       </TableCell>
       <TableCell className="hidden max-w-64 break-all lg:table-cell">
         {e.resource ?? <None />}
-        {e.tenantId && <div className="text-xs text-muted-foreground">tenant {e.tenantId}</div>}
+        {e.tenantId && <div className="text-xs text-muted-foreground">{t('audit.tenant', { id: e.tenantId })}</div>}
       </TableCell>
       <TableCell className="hidden sm:table-cell">
         {hasDetail ? (
           <details className="group">
             <summary className="w-fit cursor-pointer rounded-md text-xs font-medium text-primary outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40">
-              View
+              {t('common.view')}
             </summary>
             <pre className="mt-1.5 max-w-96 overflow-auto rounded-lg bg-muted/60 p-2 font-mono text-[0.6875rem] leading-relaxed">
               {JSON.stringify(e.detail, null, 2)}

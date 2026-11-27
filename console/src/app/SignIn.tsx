@@ -5,13 +5,21 @@ import { ApiError, errorMessage } from '../api/client';
 import { setToken, signOutReason } from '../api/auth';
 import { Button } from '../components/ui/button';
 import { Input, Label } from '../components/ui/input';
-import { ThemeSwitch } from './Shell';
+import { LanguageSwitch, ThemeSwitch } from './Shell';
+import { useI18n, type Key } from '../i18n';
+
+/** What went wrong: a translated lead, and the server's own words as detail. */
+interface Problem {
+  lead: Key;
+  detail?: string;
+}
 
 export function SignIn() {
+  const { t, rich } = useI18n();
   const [token, setTokenValue] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(() =>
-    signOutReason() === 'expired' ? 'Your session ended: the token was rejected. Sign in again.' : null,
+  const [error, setError] = useState<Problem | null>(() =>
+    signOutReason() === 'expired' ? { lead: 'signIn.expired' } : null,
   );
   const inputId = useId();
   const errorId = useId();
@@ -21,7 +29,7 @@ export function SignIn() {
     event.preventDefault();
     const candidate = token.trim();
     if (!candidate) {
-      setError('Enter the admin token.');
+      setError({ lead: 'signIn.empty' });
       return;
     }
     setBusy(true);
@@ -31,16 +39,17 @@ export function SignIn() {
       await api.info(candidate);
       setToken(candidate);
     } catch (e) {
-      if (e instanceof ApiError && e.status === 401) setError('This token was not accepted.');
-      else if (e instanceof ApiError && e.code === 'AdminApiDisabled') setError(e.message);
-      else setError(errorMessage(e));
+      if (e instanceof ApiError && e.status === 401) setError({ lead: 'signIn.rejected' });
+      else if (e instanceof ApiError && e.code === 'AdminApiDisabled') setError({ lead: 'signIn.apiDisabled', detail: e.message });
+      else setError({ lead: 'signIn.failed', detail: errorMessage(e) });
       setBusy(false);
     }
   }
 
   return (
-    <div className="auth-backdrop relative flex min-h-dvh flex-col items-center justify-center overflow-hidden bg-muted/30 px-4 py-10">
-      <div className="absolute top-4 right-4 z-10">
+    <div className="auth-backdrop relative flex min-h-dvh flex-col items-center justify-center overflow-hidden bg-muted/30 px-4 pt-16 pb-10">
+      <div className="absolute top-4 right-4 z-10 flex items-center gap-2">
+        <LanguageSwitch />
         <ThemeSwitch />
       </div>
       <div className="relative z-10 flex w-full max-w-sm flex-col items-center gap-6 sh-stagger">
@@ -50,7 +59,7 @@ export function SignIn() {
           </span>
           <div className="flex flex-col gap-1">
             <p className="text-lg font-bold">Jafari Storage</p>
-            <h1 className="text-2xl font-semibold tracking-tight">Admin console</h1>
+            <h1 className="text-2xl font-semibold tracking-tight">{t('app.adminConsole')}</h1>
           </div>
         </div>
         <form
@@ -59,7 +68,7 @@ export function SignIn() {
           noValidate
         >
           <div className="flex flex-col gap-2">
-            <Label htmlFor={inputId}>Admin token</Label>
+            <Label htmlFor={inputId}>{t('signIn.tokenLabel')}</Label>
             <div className="relative">
               <KeyRound
                 className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground"
@@ -78,18 +87,20 @@ export function SignIn() {
               />
             </div>
             {error && (
-              <p id={errorId} className="text-sm text-destructive" role="alert">
-                {error}
+              <p id={errorId} className="flex flex-col gap-0.5 text-sm text-destructive" role="alert">
+                <span>{t(error.lead)}</span>
+                {error.detail && <span className="text-xs break-words opacity-80">{error.detail}</span>}
               </p>
             )}
             <p id={hintId} className="text-xs leading-relaxed text-muted-foreground">
-              The node&apos;s admin token, the value of <code className="font-mono text-foreground">JAFARI_ADMIN__TOKEN</code>.
-              It is kept only in this tab&apos;s session storage and is gone when the tab closes.
+              {rich('signIn.hint', {
+                code: (chunks) => <code className="font-mono break-all text-foreground">{chunks}</code>,
+              })}
             </p>
           </div>
           <Button type="submit" size="xl" loading={busy} className="w-full">
             <LogIn aria-hidden />
-            Sign in
+            {t('signIn.submit')}
           </Button>
         </form>
       </div>

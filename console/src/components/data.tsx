@@ -3,6 +3,7 @@ import { Check, Copy, Lightbulb } from 'lucide-react';
 import { Button } from './ui/button';
 import { formatBytes, formatDateTime, formatRelative } from '../lib/format';
 import { cn } from '../lib/utils';
+import { useI18n } from '../i18n';
 
 /** Re-renders every `ms` so relative times stay fresh. */
 export function useNow(ms = 15000): Date {
@@ -16,18 +17,23 @@ export function useNow(ms = 15000): Date {
 
 export function RelativeTime({ iso, className }: { iso: string | null | undefined; className?: string }) {
   const now = useNow();
-  if (!iso) return <span className="text-muted-foreground">never</span>;
+  const { t, locale } = useI18n();
+  if (!iso) return <span className="text-muted-foreground">{t('common.never')}</span>;
   return (
-    <time dateTime={iso} title={formatDateTime(iso)} className={cn('whitespace-nowrap', className)}>
-      {formatRelative(iso, now)}
+    <time dateTime={iso} title={formatDateTime(iso, locale)} className={cn('whitespace-nowrap', className)}>
+      {formatRelative(iso, now, locale)}
     </time>
   );
 }
 
 export function Bytes({ value }: { value: number | null | undefined }) {
+  const { t, locale } = useI18n();
   return (
-    <span className="whitespace-nowrap tabular-nums" title={value === null || value === undefined ? undefined : `${value} bytes`}>
-      {formatBytes(value)}
+    <span
+      className="whitespace-nowrap tabular-nums"
+      title={value === null || value === undefined ? undefined : t('units.bytes', { count: value })}
+    >
+      {formatBytes(value, locale)}
     </span>
   );
 }
@@ -42,11 +48,13 @@ export function Code({ children, className }: { children: ReactNode; className?:
 }
 
 /** "None" in a cell: a word, not a dash a screen reader skips. */
-export function None({ children = 'none' }: { children?: ReactNode }) {
-  return <span className="text-muted-foreground">{children}</span>;
+export function None({ children }: { children?: ReactNode }) {
+  const { t } = useI18n();
+  return <span className="text-muted-foreground">{children ?? t('common.none')}</span>;
 }
 
-export function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) {
+export function CopyButton({ text, label }: { text: string; label?: string }) {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   return (
     <Button
@@ -63,7 +71,7 @@ export function CopyButton({ text, label = 'Copy' }: { text: string; label?: str
       }}
     >
       {copied ? <Check aria-hidden className="text-success" /> : <Copy aria-hidden />}
-      {copied ? 'Copied' : label}
+      {copied ? t('common.copied') : (label ?? t('common.copy'))}
     </Button>
   );
 }
@@ -87,7 +95,7 @@ export function Facts({ items, className }: { items: [string, ReactNode][]; clas
     <dl className={cn('flex flex-col', className)}>
       {items.map(([k, v]) => (
         <div key={k} className="flex items-baseline justify-between gap-4 border-b border-border py-1.5 last:border-b-0">
-          <dt className="shrink-0 text-muted-foreground">{k}</dt>
+          <dt className="max-w-[55%] shrink-0 text-muted-foreground">{k}</dt>
           <dd className="min-w-0 text-right break-words">{v}</dd>
         </div>
       ))}
@@ -112,7 +120,9 @@ export function Hint({ title, children, className }: { title?: ReactNode; childr
 export function Stat({ label, value, hint, tone }: { label: string; value: ReactNode; hint?: ReactNode; tone?: string }) {
   return (
     <div className="flex min-w-0 flex-col gap-0.5 rounded-lg bg-muted/40 px-3 py-2">
-      <span className="text-xs leading-tight text-muted-foreground">{label}</span>
+      <span className="line-clamp-2 text-xs leading-tight break-words text-muted-foreground" title={label}>
+        {label}
+      </span>
       <span className={cn('truncate text-base font-semibold tabular-nums', tone)}>{value}</span>
       {hint && <span className="truncate text-[0.6875rem] text-muted-foreground">{hint}</span>}
     </div>

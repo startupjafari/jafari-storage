@@ -16,6 +16,7 @@ import { Bytes, Facts, Hint, None, RelativeTime } from '../components/data';
 import { useToast } from '../components/toast';
 import { Snippet } from '../lib/snippet';
 import { formatNumber } from '../lib/format';
+import { useI18n } from '../i18n';
 
 interface Params {
   q: string;
@@ -24,11 +25,7 @@ interface Params {
   prefix: string;
 }
 
-const MODES: { value: SearchMode; label: string }[] = [
-  { value: 'hybrid', label: 'Hybrid' },
-  { value: 'text', label: 'Text' },
-  { value: 'semantic', label: 'Semantic' },
-];
+const MODES: SearchMode[] = ['hybrid', 'text', 'semantic'];
 
 /** The folder part of a key, for linking to the object browser. */
 function folderOf(key: string): string | undefined {
@@ -37,6 +34,7 @@ function folderOf(key: string): string | undefined {
 }
 
 export function SearchPage() {
+  const { t, rich, e, locale } = useI18n();
   const toast = useToast();
   const queryClient = useQueryClient();
   const status = useQuery({ queryKey: keys.searchStatus, queryFn: api.searchStatus });
@@ -61,10 +59,10 @@ export function SearchPage() {
   const reindex = useMutation({
     mutationFn: api.reindex,
     onSuccess: () => {
-      toast.success('Reindex started in the background');
+      toast.success(t('search.reindexStarted'));
       void queryClient.invalidateQueries({ queryKey: keys.searchStatus });
     },
-    onError: (e) => toast.error(e, 'Could not start the reindex'),
+    onError: (error) => toast.error(error, t('search.reindexFailed')),
   });
 
   function submit(event: FormEvent) {
@@ -77,7 +75,7 @@ export function SearchPage() {
 
   return (
     <Page>
-      <PageHeader title="Search" subtitle="Find objects by what is inside them (text documents) and by their metadata." />
+      <PageHeader title={t('search.title')} subtitle={t('search.subtitle')} />
       <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_20rem]">
         <div className="flex min-w-0 flex-col gap-4">
           <form
@@ -85,7 +83,7 @@ export function SearchPage() {
             onSubmit={submit}
             role="search"
           >
-            <Field id={ids.q} label="Query">
+            <Field id={ids.q} label={t('search.query')}>
               <div className="flex flex-col gap-2 sm:flex-row">
                 <div className="relative min-w-0 flex-1">
                   <SearchIcon
@@ -99,16 +97,16 @@ export function SearchPage() {
                     className="pl-10"
                     value={draft.q}
                     onChange={(e) => setDraft({ ...draft, q: e.target.value })}
-                    placeholder="e.g. quarterly budget"
+                    placeholder={t('search.placeholder')}
                   />
                 </div>
                 <Button type="submit" size="xl" disabled={!draft.q.trim()}>
-                  Search
+                  {t('search.submit')}
                 </Button>
               </div>
             </Field>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <Field id={ids.mode} label="Mode">
+              <Field id={ids.mode} label={t('search.mode')}>
                 <NativeSelect
                   id={ids.mode}
                   size="md"
@@ -116,15 +114,15 @@ export function SearchPage() {
                   onChange={(e) => setDraft({ ...draft, mode: e.target.value as SearchMode })}
                 >
                   {MODES.map((m) => (
-                    <option key={m.value} value={m.value} disabled={m.value !== 'text' && status.isSuccess && !semanticAvailable}>
-                      {m.label}
+                    <option key={m} value={m} disabled={m !== 'text' && status.isSuccess && !semanticAvailable}>
+                      {e('searchMode', m)}
                     </option>
                   ))}
                 </NativeSelect>
               </Field>
-              <Field id={ids.bucket} label="Bucket">
+              <Field id={ids.bucket} label={t('search.bucket')}>
                 <NativeSelect id={ids.bucket} size="md" value={draft.bucket} onChange={(e) => setDraft({ ...draft, bucket: e.target.value })}>
-                  <option value="">all (default tenant)</option>
+                  <option value="">{t('search.allBuckets')}</option>
                   {buckets.data?.buckets.map((b) => (
                     <option key={b.name} value={b.name}>
                       {b.name}
@@ -132,39 +130,49 @@ export function SearchPage() {
                   ))}
                 </NativeSelect>
               </Field>
-              <Field id={ids.prefix} label="Prefix">
+              <Field id={ids.prefix} label={t('search.prefix')}>
                 <Input
                   id={ids.prefix}
                   size="md"
                   value={draft.prefix}
                   onChange={(e) => setDraft({ ...draft, prefix: e.target.value })}
-                  placeholder="optional, e.g. reports/"
+                  placeholder={t('search.prefixPlaceholder')}
                 />
               </Field>
             </div>
-            <Hint title="Modes.">
-              <strong className="font-medium text-foreground">Text</strong> finds the words you type.{' '}
-              <strong className="font-medium text-foreground">Semantic</strong> finds objects with a similar meaning even
-              when the words differ. <strong className="font-medium text-foreground">Hybrid</strong> combines both and is
-              usually best.
-              {status.isSuccess && !semanticAvailable && ' No embedder is configured, so only text search is available.'}
+            <Hint title={t('search.modesTitle')}>
+              {rich('search.modes', { b: (chunks) => <strong className="font-medium text-foreground">{chunks}</strong> })}
+              {status.isSuccess && !semanticAvailable && ` ${t('search.noEmbedder')}`}
             </Hint>
           </form>
 
           {submitted ? (
             <SectionPanel
-              title="Results"
-              subtitle={`For “${submitted.q}” · ${submitted.mode}${submitted.bucket ? ` · in ${submitted.bucket}` : ''}. Best matches first.`}
+              title={t('search.results')}
+              subtitle={
+                submitted.bucket
+                  ? t('search.resultsForIn', {
+                      query: submitted.q,
+                      mode: e('searchMode', submitted.mode),
+                      bucket: submitted.bucket,
+                    })
+                  : t('search.resultsFor', { query: submitted.q, mode: e('searchMode', submitted.mode) })
+              }
               flush
             >
-              <QueryView query={results} feature="Search" skeleton="table" notConfiguredDetail="Enable search in the node configuration.">
+              <QueryView
+                query={results}
+                feature={t('search.feature')}
+                skeleton="table"
+                notConfiguredDetail={t('search.notConfigured')}
+              >
                 {({ results: hits }) =>
                   hits.length === 0 ? (
                     <EmptyState
                       className="m-4"
                       icon={<SearchX />}
-                      title={`Nothing found for “${submitted.q}”`}
-                      description="Try other words, another mode, or remove the bucket and prefix filters."
+                      title={t('search.nothing', { query: submitted.q })}
+                      description={t('search.nothingDescription')}
                     />
                   ) : (
                     <ol className="divide-y divide-border">
@@ -188,7 +196,12 @@ export function SearchPage() {
                                 <span className="font-medium break-all">{h.key}</span>
                               )}
                               <Badge variant="secondary" className="shrink-0 tabular-nums">
-                                score {h.score.toFixed(3)}
+                                {t('search.score', {
+                                  value: new Intl.NumberFormat(locale, {
+                                    minimumFractionDigits: 3,
+                                    maximumFractionDigits: 3,
+                                  }).format(h.score),
+                                })}
                               </Badge>
                             </div>
                             {h.snippet && (
@@ -197,9 +210,9 @@ export function SearchPage() {
                               </p>
                             )}
                             <div className="text-xs text-muted-foreground">
-                              {h.contentType ?? 'unknown type'} · <Bytes value={h.size} /> · modified{' '}
-                              <RelativeTime iso={h.lastModified} />
-                              {h.intent && <> · intent {h.intent}</>}
+                              {h.contentType ?? t('search.unknownType')} · <Bytes value={h.size} /> ·{' '}
+                              {rich('search.modified', { time: <RelativeTime iso={h.lastModified} /> })}
+                              {h.intent && <> · {t('search.intent', { name: h.intent })}</>}
                             </div>
                           </div>
                         </li>
@@ -212,16 +225,16 @@ export function SearchPage() {
           ) : (
             <EmptyState
               icon={<SearchIcon />}
-              title="Type a query to search"
-              description="Results link straight to the object in its bucket."
+              title={t('search.typeQuery')}
+              description={t('search.typeQueryDescription')}
             />
           )}
         </div>
 
         <SectionPanel
           icon={<DatabaseZap aria-hidden />}
-          title="Index"
-          subtitle="What has been indexed so far. Reindex after changing the embedder or if results look stale."
+          title={t('search.index')}
+          subtitle={t('search.indexSubtitle')}
           actions={
             <Button
               variant="outline"
@@ -231,7 +244,7 @@ export function SearchPage() {
               disabled={status.data?.enabled === false}
             >
               <RefreshCcw aria-hidden />
-              Reindex
+              {t('search.reindex')}
             </Button>
           }
         >
@@ -240,15 +253,18 @@ export function SearchPage() {
               s.enabled ? (
                 <Facts
                   items={[
-                    ['Status', <Badge key="s" variant="success">enabled</Badge>],
-                    ['Embedder', s.embedder ?? <None key="e">none (text search only)</None>],
-                    ['Documents', formatNumber(s.index.documents)],
-                    ['With embeddings', formatNumber(s.index.embedded)],
-                    ...s.index.models.map(([model, n]): [string, string] => [`Model ${model}`, formatNumber(n)]),
+                    [t('search.status'), <Badge key="s" variant="success">{t('search.enabled')}</Badge>],
+                    [t('search.embedder'), s.embedder ?? <None key="e">{t('search.embedderNone')}</None>],
+                    [t('search.documents'), formatNumber(s.index.documents)],
+                    [t('search.withEmbeddings'), formatNumber(s.index.embedded)],
+                    ...s.index.models.map(([model, n]): [string, string] => [
+                      t('search.model', { name: model }),
+                      formatNumber(n),
+                    ]),
                   ]}
                 />
               ) : (
-                <p className="text-sm text-muted-foreground">Search is disabled on this node.</p>
+                <p className="text-sm text-muted-foreground">{t('search.disabled')}</p>
               )
             }
           </QueryView>
