@@ -43,6 +43,8 @@ struct Inner {
 pub struct L2Entry {
     pub path: PathBuf,
     pub size: u64,
+    /// Filled by this call (not served from the cache): verify before use.
+    pub fresh: bool,
     id: BlobId,
     inner: Arc<Inner>,
 }
@@ -116,6 +118,7 @@ impl Inner {
         Some(L2Entry {
             path: self.path(id),
             size,
+            fresh: false,
             id: id.clone(),
             inner: self.clone(),
         })
@@ -259,6 +262,7 @@ impl L2Cache {
         Ok(L2Entry {
             path,
             size: written,
+            fresh: true,
             id: id.clone(),
             inner: self.inner.clone(),
         })

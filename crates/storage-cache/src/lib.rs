@@ -20,7 +20,7 @@ mod l1;
 mod l2;
 
 pub use l1::{L1Cache, L1Config};
-pub use l2::{L2Cache, L2Config};
+pub use l2::{L2Cache, L2Config, L2Entry};
 
 /// Counters of one cache tier.
 #[derive(Debug, Clone, Copy, Default, serde::Serialize)]

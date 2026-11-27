@@ -13,6 +13,7 @@ members = [
     "crates/storage-kms",
     "crates/storage-cache",
     "crates/storage-backends",
+    "crates/storage-cluster",
     "services/storage-server",
     "tests/s3-compatibility",
     "sdks/rust",
@@ -37,6 +38,7 @@ storage-checksum = { path = "crates/storage-checksum" }
 storage-engine = { path = "crates/storage-engine" }
 storage-cache = { path = "crates/storage-cache" }
 storage-backends = { path = "crates/storage-backends" }
+storage-cluster = { path = "crates/storage-cluster" }
 storage-metadata = { path = "crates/storage-metadata" }
 storage-auth = { path = "crates/storage-auth" }
 storage-s3 = { path = "crates/storage-s3" }
