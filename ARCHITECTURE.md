@@ -16,7 +16,7 @@ processes later without changing the core.
                                  │
         ┌──── data plane :9000 ──┴───────────┐     ┌── control plane :9001 ─┐
         │ storage-s3  (S3 API, SigV4)        │     │ storage-api admin      │
-        │ storage-api (JTP capabilities)     │     │ /admin/v1  /metrics    │
+        │ storage-jtp (JTP resources)        │     │ /admin/v1  /metrics    │
         └─────────────────┬──────────────────┘     │ /health/*              │
                           │                        └───────────┬────────────┘
                  ┌────────▼────────────────────────────────────▼───┐
@@ -41,7 +41,8 @@ processes later without changing the core.
 | `storage-metadata` | `SqliteMetadataStore`: schema, migrations, transactional operations | core |
 | `storage-auth` | SigV4 (header, presigned, `aws-chunked`), sealed secrets, credential cache, policies | core |
 | `storage-s3` | S3 routing, operation handlers, XML, error mapping | core, auth, checksum |
-| `storage-api` | Gateway: data/admin routers, connection loop, metrics exporter | core, auth, s3 |
+| `storage-jtp` | JTP resources (relations, graph, deletion plans, intents, manifests, delivery) authenticated through the S3 gateway | core, auth, s3 |
+| `storage-api` | Gateway: data/admin routers, connection loop, TLS, metrics exporter | core, auth, s3, jtp |
 | `storage-server` | Config, bootstrap, recovery, maintenance loops, `jafari-storage` binary | all |
 
 **Deviation from the target tree (spec §8):** the `MetadataStore` trait lives
@@ -347,6 +348,21 @@ damage cannot spread by reference. Each transition to a damaged state is
 audited once (`integrity.damage`, with the affected versions and parts).
 Operators repair by restoring the file (the next pass marks it healthy) or
 by deleting or overwriting the affected objects; GC then removes the blob.
+
+### Object graph
+
+`object_relations` stores directed, typed edges between keys of one tenant
+(owned by the source; unique per source, type and target). Dependency
+relations (`derived_from`, `thumbnail_of`, `variant_of`, `part_of`,
+`attachment_of`) must stay acyclic: before inserting `A → B` the core walks
+dependency edges from `B` (bounded at 10 000 nodes; an unverifiable graph
+is treated as cyclic) and refuses if it reaches `A`. Traversals are
+breadth-first with depth and node bounds and report truncation. A deletion
+plan collects the root's dependents transitively over incoming dependency
+edges and orders them leaves first; incoming `references` from objects
+outside the plan block it. Executing re-plans, requires `s3:DeleteObject`
+on every member, deletes the latest versions (delete markers in versioned
+buckets) and drops the members' edges. Plain S3 deletes never cascade.
 
 ## 9. Events
 

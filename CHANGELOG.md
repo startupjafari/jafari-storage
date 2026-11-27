@@ -14,6 +14,16 @@ All notable changes are documented here. The format follows
   work (scrubbing, lifecycle, media jobs) takes per-class slots that shrink
   with pressure; critical mode sheds uploads beyond 25 % of capacity.
   `[governor.adaptive]`, `GET /admin/v1/governor`, metrics.
+- Object graph (migration `0006`): typed relations (`derived_from`,
+  `thumbnail_of`, `variant_of`, `part_of`, `attachment_of`, `references`,
+  `related_to`) over JTP `/jtp/v1/relations`, bounded traversal
+  (`/jtp/v1/graph`), dependency-cycle checks, and safe deletion planning
+  with dry run (`/jtp/v1/delete-plan`). Hourly pruning of edges whose
+  source is gone. Capability `objectGraph: true`.
+- JTP authentication: every JTP resource authenticates and authorizes like
+  S3 (SigV4 or policy-allowed anonymous access); JSON errors with
+  `requestId` and `retryable`, `x-request-id` on responses. New crate
+  `storage-jtp`.
 
 ### Added
 

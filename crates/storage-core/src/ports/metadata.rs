@@ -236,6 +236,34 @@ pub struct ScopeUsage {
     pub quota: Option<Quota>,
 }
 
+/// One end of a relation (by bucket id and key).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct NodeRef {
+    pub bucket_id: BucketId,
+    pub key: String,
+}
+
+/// A stored relation edge `source --relation--> target`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationRecord {
+    pub id: i64,
+    pub tenant_id: TenantId,
+    pub source: NodeRef,
+    pub relation: String,
+    pub target: NodeRef,
+    pub metadata: Option<serde_json::Value>,
+    pub created_at: DateTime<Utc>,
+    pub created_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EdgeDirection {
+    /// Edges whose source is the node.
+    Outgoing,
+    /// Edges whose target is the node.
+    Incoming,
+}
+
 /// Active blobs per health state (integrity overview).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -345,6 +373,30 @@ pub trait MetadataStore: Send + Sync + 'static {
     /// Object versions and multipart parts that use the blob.
     async fn blob_references(&self, id: &BlobId, limit: u32) -> Result<Vec<BlobReference>>;
     async fn blob_health_summary(&self) -> Result<BlobHealthSummary>;
+
+    // ---- object graph -----------------------------------------------------
+    /// Insert an edge. Returns `None` when the identical edge exists.
+    async fn insert_relation(&self, relation: &RelationRecord) -> Result<Option<i64>>;
+    async fn delete_relation(
+        &self,
+        source: &NodeRef,
+        relation: &str,
+        target: &NodeRef,
+    ) -> Result<bool>;
+    /// Edges of one node, by id after `after_id`, optionally of one type.
+    async fn list_relations(
+        &self,
+        node: &NodeRef,
+        direction: EdgeDirection,
+        relation: Option<&str>,
+        after_id: i64,
+        limit: u32,
+    ) -> Result<Vec<RelationRecord>>;
+    async fn count_relations(&self, node: &NodeRef, direction: EdgeDirection) -> Result<u64>;
+    /// Remove every edge touching the node (both directions).
+    async fn delete_relations_of(&self, node: &NodeRef) -> Result<u64>;
+    /// Page through all edges by id (maintenance).
+    async fn scan_relations(&self, after_id: i64, limit: u32) -> Result<Vec<RelationRecord>>;
 
     // ---- usage & quotas ---------------------------------------------------
     /// Usage and quota of one tenant or bucket (zero usage if unknown).

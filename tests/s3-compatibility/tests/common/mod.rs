@@ -164,3 +164,85 @@ pub fn with_json(
         .header("content-type", "application/json")
         .body(body.to_string())
 }
+
+/// A SigV4-signed HTTP request to any data-plane path (JTP), as an AWS
+/// SDK would sign it for S3.
+pub async fn signed_request(
+    method: &str,
+    url: &str,
+    body: Vec<u8>,
+    access_key: &str,
+    secret: &str,
+) -> reqwest::Response {
+    use aws_sigv4::http_request::{
+        PayloadChecksumKind, PercentEncodingMode, SignableBody, SignableRequest, SigningSettings,
+        UriPathNormalizationMode, sign,
+    };
+    use aws_sigv4::sign::v4;
+
+    let identity = Credentials::new(access_key, secret, None, None, "test").into();
+    let mut settings = SigningSettings::default();
+    settings.payload_checksum_kind = PayloadChecksumKind::XAmzSha256;
+    settings.percent_encoding_mode = PercentEncodingMode::Single;
+    settings.uri_path_normalization_mode = UriPathNormalizationMode::Disabled;
+    let params = v4::SigningParams::builder()
+        .identity(&identity)
+        .region(REGION)
+        .name("s3")
+        .time(std::time::SystemTime::now())
+        .settings(settings)
+        .build()
+        .unwrap()
+        .into();
+    let host = url.split("://").nth(1).unwrap().split('/').next().unwrap();
+    let content_type = if body.is_empty() {
+        None
+    } else {
+        Some("application/json")
+    };
+    let mut headers = vec![("host", host)];
+    if let Some(ct) = content_type {
+        headers.push(("content-type", ct));
+    }
+    let signable = SignableRequest::new(
+        method,
+        url,
+        headers.clone().into_iter(),
+        SignableBody::Bytes(&body),
+    )
+    .unwrap();
+    let (instructions, _) = sign(signable, &params).unwrap().into_parts();
+    let mut request = http::Request::builder()
+        .method(method)
+        .uri(url)
+        .body(body.clone())
+        .unwrap();
+    for (name, value) in &headers {
+        request.headers_mut().insert(*name, value.parse().unwrap());
+    }
+    instructions.apply_to_request_http1x(&mut request);
+    let client = reqwest::Client::new();
+    let mut builder = client.request(method.parse().unwrap(), url).body(body);
+    for (name, value) in request.headers() {
+        if name != "host" {
+            builder = builder.header(name.as_str(), value.to_str().unwrap());
+        }
+    }
+    builder.send().await.unwrap()
+}
+
+/// Signed JTP call with the root key; returns (status, JSON or Null).
+pub async fn jtp(
+    node: &TestNode,
+    method: &str,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> (u16, serde_json::Value) {
+    let url = format!("{}{path}", node.endpoint);
+    let body = body.map(|b| b.to_string().into_bytes()).unwrap_or_default();
+    let response = signed_request(method, &url, body, ACCESS_KEY, SECRET_KEY).await;
+    let status = response.status().as_u16();
+    let text = response.text().await.unwrap();
+    let json = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+    (status, json)
+}

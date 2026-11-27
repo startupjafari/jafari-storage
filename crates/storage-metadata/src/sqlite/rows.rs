@@ -5,6 +5,7 @@ use sqlx::Row;
 use sqlx::sqlite::SqliteRow;
 use storage_core::errors::{Result, StorageError};
 use storage_core::events::OutboxEvent;
+use storage_core::ports::{NodeRef, RelationRecord};
 use storage_core::types::{
     AccessKey, BlobHealthState, BlobId, BlobRecord, BlobState, Bucket, BucketId, ChecksumAlgorithm,
     KeyStatus, MultipartPart, MultipartUpload, ObjectAttributes, ObjectChecksum, ObjectId,
@@ -28,6 +29,32 @@ pub(super) const UPLOAD_COLUMNS: &str = "upload_id, tenant_id, bucket_id, owner_
      attributes, tags, checksum_algorithm, initiated";
 pub(super) const PART_COLUMNS: &str = "upload_id, part_number, blob_id, size, etag, blake3, \
      checksum_algorithm, checksum_value, last_modified";
+
+pub(super) const RELATION_COLUMNS: &str = "id, tenant_id, source_bucket_id, source_key, \
+     relation, target_bucket_id, target_key, metadata, created_at, created_by";
+
+pub(super) fn relation_from_row(row: &SqliteRow) -> Result<RelationRecord> {
+    let metadata: Option<String> = get(row, "metadata")?;
+    Ok(RelationRecord {
+        id: get(row, "id")?,
+        tenant_id: TenantId::from_raw(get::<String>(row, "tenant_id")?),
+        source: NodeRef {
+            bucket_id: BucketId::from_raw(get::<String>(row, "source_bucket_id")?),
+            key: get(row, "source_key")?,
+        },
+        relation: get(row, "relation")?,
+        target: NodeRef {
+            bucket_id: BucketId::from_raw(get::<String>(row, "target_bucket_id")?),
+            key: get(row, "target_key")?,
+        },
+        metadata: metadata
+            .map(|m| serde_json::from_str(&m))
+            .transpose()
+            .map_err(|_| corrupt("relation metadata"))?,
+        created_at: ts(get(row, "created_at")?),
+        created_by: get(row, "created_by")?,
+    })
+}
 
 pub(super) fn ts(ms: i64) -> DateTime<Utc> {
     DateTime::from_timestamp_millis(ms).unwrap_or_default()

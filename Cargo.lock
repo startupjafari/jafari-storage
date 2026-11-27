@@ -2932,10 +2932,12 @@ version = "0.1.0"
 dependencies = [
  "aws-credential-types",
  "aws-sdk-s3",
+ "aws-sigv4",
  "aws-smithy-http-client",
  "base64 0.23.1",
  "chrono",
  "hex",
+ "http 1.5.0",
  "md-5",
  "rcgen",
  "reqwest",
@@ -3442,6 +3444,7 @@ dependencies = [
  "sha2",
  "storage-auth",
  "storage-core",
+ "storage-jtp",
  "storage-s3",
  "subtle",
  "tokio",
@@ -3534,6 +3537,27 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "storage-jtp"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "chrono",
+ "futures",
+ "http 1.5.0",
+ "http-body-util",
+ "metrics",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "storage-auth",
+ "storage-core",
+ "storage-s3",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

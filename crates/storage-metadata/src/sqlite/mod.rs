@@ -17,8 +17,9 @@ use storage_core::errors::{Result, StorageError};
 use storage_core::events::{OutboxEvent, StorageEvent};
 use storage_core::ports::{
     AttachPart, BlobHealthSummary, BucketConfigKind, CommitVersion, CommittedVersion,
-    DeleteObjectOutcome, DeleteObjectRequest, DeletePrecondition, KeyStart, MetadataStore, NewBlob,
-    Quota, QuotaScope, QuotaState, ScopeUsage, SegmentSource, StoreStats, Usage, VersionStart,
+    DeleteObjectOutcome, DeleteObjectRequest, DeletePrecondition, EdgeDirection, KeyStart,
+    MetadataStore, NewBlob, NodeRef, Quota, QuotaScope, QuotaState, RelationRecord, ScopeUsage,
+    SegmentSource, StoreStats, Usage, VersionStart,
 };
 use storage_core::types::ids::{NULL_VERSION_ID, new_version_id};
 use storage_core::types::{
@@ -1108,6 +1109,138 @@ impl MetadataStore for SqliteMetadataStore {
             }
         }
         Ok(summary)
+    }
+
+    // ---- object graph -----------------------------------------------------
+
+    async fn insert_relation(&self, relation: &RelationRecord) -> Result<Option<i64>> {
+        let metadata = relation
+            .metadata
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| StorageError::internal(e.to_string()))?;
+        let id: Option<i64> = sqlx::query_scalar(
+            "INSERT INTO object_relations (tenant_id, source_bucket_id, source_key, relation,
+                 target_bucket_id, target_key, metadata, created_at, created_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (source_bucket_id, source_key, relation, target_bucket_id, target_key)
+             DO NOTHING
+             RETURNING id",
+        )
+        .bind(relation.tenant_id.as_str())
+        .bind(relation.source.bucket_id.as_str())
+        .bind(&relation.source.key)
+        .bind(&relation.relation)
+        .bind(relation.target.bucket_id.as_str())
+        .bind(&relation.target.key)
+        .bind(metadata)
+        .bind(relation.created_at.timestamp_millis())
+        .bind(&relation.created_by)
+        .fetch_optional(&self.writer)
+        .await
+        .map_err(db)?;
+        Ok(id)
+    }
+
+    async fn delete_relation(
+        &self,
+        source: &NodeRef,
+        relation: &str,
+        target: &NodeRef,
+    ) -> Result<bool> {
+        let done = sqlx::query(
+            "DELETE FROM object_relations
+             WHERE source_bucket_id = ? AND source_key = ? AND relation = ?
+               AND target_bucket_id = ? AND target_key = ?",
+        )
+        .bind(source.bucket_id.as_str())
+        .bind(&source.key)
+        .bind(relation)
+        .bind(target.bucket_id.as_str())
+        .bind(&target.key)
+        .execute(&self.writer)
+        .await
+        .map_err(db)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn list_relations(
+        &self,
+        node: &NodeRef,
+        direction: EdgeDirection,
+        relation: Option<&str>,
+        after_id: i64,
+        limit: u32,
+    ) -> Result<Vec<RelationRecord>> {
+        let side = match direction {
+            EdgeDirection::Outgoing => "source",
+            EdgeDirection::Incoming => "target",
+        };
+        sqlx::query(AssertSqlSafe(format!(
+            "SELECT {RELATION_COLUMNS} FROM object_relations
+             WHERE {side}_bucket_id = ? AND {side}_key = ? AND (? IS NULL OR relation = ?)
+               AND id > ?
+             ORDER BY id LIMIT ?"
+        )))
+        .bind(node.bucket_id.as_str())
+        .bind(&node.key)
+        .bind(relation)
+        .bind(relation)
+        .bind(after_id)
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(relation_from_row)
+        .collect()
+    }
+
+    async fn count_relations(&self, node: &NodeRef, direction: EdgeDirection) -> Result<u64> {
+        let side = match direction {
+            EdgeDirection::Outgoing => "source",
+            EdgeDirection::Incoming => "target",
+        };
+        let count: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM object_relations WHERE {side}_bucket_id = ? AND {side}_key = ?"
+        )))
+        .bind(node.bucket_id.as_str())
+        .bind(&node.key)
+        .fetch_one(&self.reader)
+        .await
+        .map_err(db)?;
+        Ok(count.max(0) as u64)
+    }
+
+    async fn delete_relations_of(&self, node: &NodeRef) -> Result<u64> {
+        let done = sqlx::query(
+            "DELETE FROM object_relations
+             WHERE (source_bucket_id = ? AND source_key = ?)
+                OR (target_bucket_id = ? AND target_key = ?)",
+        )
+        .bind(node.bucket_id.as_str())
+        .bind(&node.key)
+        .bind(node.bucket_id.as_str())
+        .bind(&node.key)
+        .execute(&self.writer)
+        .await
+        .map_err(db)?;
+        Ok(done.rows_affected())
+    }
+
+    async fn scan_relations(&self, after_id: i64, limit: u32) -> Result<Vec<RelationRecord>> {
+        sqlx::query(AssertSqlSafe(format!(
+            "SELECT {RELATION_COLUMNS} FROM object_relations WHERE id > ? ORDER BY id LIMIT ?"
+        )))
+        .bind(after_id)
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(relation_from_row)
+        .collect()
     }
 
     // ---- usage & quotas ---------------------------------------------------

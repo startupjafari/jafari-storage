@@ -19,6 +19,7 @@ mod cors;
 mod error;
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing;
+pub mod gateway;
 mod handlers;
 mod headers;
 mod request;

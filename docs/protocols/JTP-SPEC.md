@@ -64,7 +64,7 @@ are added together with the first mutating JTP resource.
     "adaptiveDelivery": false,
     "intentPolicies": false,
     "intentMetadata": true,
-    "objectGraph": false,
+    "objectGraph": true,
     "mediaManifest": false,
     "semanticSearch": false,
     "objectHealth": false,
@@ -99,7 +99,45 @@ Built-in intent names reserved by the specification: `avatar`, `social-feed`,
 Intent can never widen access: authorization is evaluated before any intent
 policy, and administrator restrictions take precedence.
 
-## 5. Planned resources
+## 5. Authentication of resources
+
+Every resource below authenticates exactly like S3: a SigV4 `Authorization`
+header or presigned query (credential scope service `s3`), or no signature
+at all — then the request is anonymous and only passes where a bucket policy
+allows `Principal: "*"`. Authorization uses the S3 action named for each
+endpoint, with the caller's role, bucket scope and the bucket policy, so JTP
+can never grant more than S3. Failed authentications count towards the same
+per-address block. Responses carry `x-request-id`; errors use §2.1 with
+`requestId` and `retryable`.
+
+## 6. Object graph — implemented (`objectGraph: true`)
+
+Typed, directed edges `source --relation--> target` between objects of one
+tenant, addressed by bucket and key.
+
+| Relation | Meaning | Acyclic | Deleting the target |
+|---|---|---|---|
+| `derived_from`, `thumbnail_of`, `variant_of`, `part_of`, `attachment_of` | the source depends on the target | yes | deletes the source too |
+| `references` | the source points at the target | no | blocks the plan (unless `force`) |
+| `related_to` | informational | no | removes the edge |
+
+| Endpoint | Action | Purpose |
+|---|---|---|
+| `GET /jtp/v1/relations/{bucket}/{key}?direction=out\|in&relation=&after=&limit=` | `s3:GetObject` | one hop, paginated (`next`) |
+| `PUT /jtp/v1/relations/{bucket}/{key}` `{"relation","target":{"bucket","key"},"metadata"?}` | `s3:PutObject` on source, `s3:GetObject` on target | add an edge (idempotent) |
+| `DELETE /jtp/v1/relations/{bucket}/{key}?relation=&targetBucket=&targetKey=` | `s3:PutObject` | remove an edge |
+| `GET /jtp/v1/graph/{bucket}/{key}?direction=both&relations=a,b&depth=3&maxNodes=200` | `s3:GetObject` | bounded traversal: `nodes` (with `depth`, `exists`), `edges`, `truncated`, `redacted` |
+| `GET /jtp/v1/delete-plan/{bucket}/{key}` | `s3:GetObject` | dry run: `delete` (dependents first), `edgesRemoved`, `blockedBy`, `truncated` |
+| `POST /jtp/v1/delete-plan/{bucket}/{key}?force=` | `s3:DeleteObject` on every object | re-plan and execute; `409 DeletePlanBlocked` when blocked or truncated |
+
+Bounds: depth ≤ 8, nodes ≤ 1000, 1000 outgoing edges per object, metadata
+≤ 4 KiB (JSON object). Both objects must exist when an edge is added; adding
+a dependency edge that would close a cycle answers `400`. Traversals omit
+objects the caller may not read (`redacted: true`). Edges whose source
+object no longer exists are pruned hourly; edges to a deleted target stay
+(the node shows `exists: false`), so orphans can be found.
+
+## 7. Planned resources
 
 | Resource | Purpose |
 |---|---|
@@ -109,14 +147,13 @@ policy, and administrator restrictions take precedence.
 | `manifests` | Media manifests (placeholder, variants, dimensions) |
 | `delivery` | Variant selection from client constraints (viewport, DPR, formats, byte and latency budgets) |
 | `intents` | Read the intent registry and versioned policies |
-| `relations` | Object graph edges (`derived_from`, `thumbnail_of`, …), bounded traversal |
 | `health` | Object health passports (last verification, replica state) |
 | `objects`, `buckets`, `search`, `events`, `batch` | Stable-id object access, search, event subscription, batching |
 
 Each resource gets its own section, with request/response schemas, an OpenAPI
 document and conformance tests, before its capability flag is turned on.
 
-## 6. Security requirements
+## 8. Security requirements
 
 * Authenticate every request except capabilities/health.
 * Re-check authorization on every response, including cached ones.

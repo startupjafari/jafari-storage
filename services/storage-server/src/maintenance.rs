@@ -282,6 +282,30 @@ pub fn spawn(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cancellatio
         ));
     }
 
+    // Object graph: drop edges whose source object is gone (hourly).
+    let rt = runtime.clone();
+    let stop = shutdown.clone();
+    tracker.spawn(every(
+        Duration::from_secs(3600),
+        shutdown.clone(),
+        "graph",
+        async move || {
+            let Some(_slot) = rt
+                .governor
+                .adaptive()
+                .background(Priority::Maintenance, &stop)
+                .await
+            else {
+                return Ok(());
+            };
+            let pruned = rt.core.prune_relations(100_000).await?;
+            if pruned > 0 {
+                tracing::info!(pruned, "pruned relations of deleted objects");
+            }
+            Ok(())
+        },
+    ));
+
     // Adaptive governor: sample resources and update the operating mode.
     if runtime.config.governor.adaptive.enabled {
         let rt = runtime.clone();

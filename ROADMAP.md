@@ -42,7 +42,7 @@ Section numbers (§) refer to the product specification. Status:
 - **Jafari Intent** (§12): intent registry, versioned policies compiled to actions, outbox-driven workers, idempotent jobs.
 - **Media Engine** (§23): sandboxed workers (libvips, FFmpeg) with CPU, memory, time and pixel limits; thumbnails, WebP/AVIF, BlurHash/ThumbHash.
 - **Instant Media** (§18) and **Adaptive Delivery** (§13): variant registry, delivery scoring, bounded transformation profiles, JTP `/delivery` and `/manifests`.
-- **Object Graph** (§16): `object_relations` table, bounded traversal, cycle checks, safe-deletion planning with dry run.
+- ✅ **Object Graph** (§16): `object_relations` table, bounded traversal, cycle checks, safe-deletion planning with dry run.
 - ✅ **Resource Governor v2** (§17): EMA-smoothed signals, Performance/Balanced/Protection/Critical/Recovery modes with hysteresis, priority classes 0–4, cgroup awareness.
 
 ## Stage 4 — Transfer efficiency

@@ -1,0 +1,107 @@
+//! # Jafari Transfer Protocol (JTP) resources
+//!
+//! JTP complements S3 with what S3 cannot express (see
+//! `docs/protocols/JTP-SPEC.md`). Every resource here authenticates exactly
+//! like S3 (SigV4 header or presigned URL, or anonymously where a bucket
+//! policy allows it) and authorizes with the matching S3 action, so JTP can
+//! never widen access.
+//!
+//! | Path | Resource |
+//! |---|---|
+//! | `/jtp/v1/relations/{bucket}/{key}` | object graph edges (GET list, PUT add, DELETE remove) |
+//! | `/jtp/v1/graph/{bucket}/{key}` | bounded traversal |
+//! | `/jtp/v1/delete-plan/{bucket}/{key}` | safe deletion: GET plan (dry run), POST execute |
+
+mod error;
+mod relations;
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use bytes::Bytes;
+use http::HeaderValue;
+use http::request::Parts;
+use http_body_util::BodyExt;
+use storage_s3::S3State;
+use storage_s3::gateway::{Caller, authenticate_caller};
+
+pub use error::{JtpError, JtpResult};
+
+/// Largest JSON request body.
+const MAX_JSON_BODY: usize = 64 * 1024;
+
+/// JTP routes, to be nested in the data-plane router.
+pub fn router(state: Arc<S3State>) -> Router {
+    Router::new()
+        .route(
+            "/jtp/v1/relations/{bucket}/{*key}",
+            get(relations::list)
+                .put(relations::add)
+                .delete(relations::remove),
+        )
+        .route("/jtp/v1/graph/{bucket}/{*key}", get(relations::graph))
+        .route(
+            "/jtp/v1/delete-plan/{bucket}/{*key}",
+            get(relations::plan).post(relations::execute_plan),
+        )
+        .with_state(state)
+}
+
+pub(crate) fn new_request_id() -> String {
+    let id = uuid::Uuid::new_v4()
+        .simple()
+        .to_string()
+        .to_ascii_uppercase();
+    id[..16].to_owned()
+}
+
+/// Finish a request: request id on the response and in error bodies.
+pub(crate) fn respond(request_id: &str, result: JtpResult<Response>) -> Response {
+    let mut response = match result {
+        Ok(response) => response,
+        Err(err) => {
+            if err.status.is_server_error() {
+                tracing::error!(request_id, code = err.code, message = %err.message, "JTP request failed");
+            }
+            err.with_request_id(request_id).into_response()
+        }
+    };
+    if let Ok(value) = HeaderValue::from_str(request_id) {
+        response.headers_mut().insert("x-request-id", value);
+    }
+    response
+}
+
+/// Authenticate the request and keep its parts for later authorization.
+pub(crate) async fn caller(
+    state: &Arc<S3State>,
+    request: axum::extract::Request,
+    request_id: &str,
+) -> JtpResult<(Caller, Body)> {
+    let (parts, body): (Parts, Body) = request.into_parts();
+    let caller = authenticate_caller(state, &parts, request_id).await?;
+    Ok((caller, body))
+}
+
+/// Read a small JSON body.
+pub(crate) async fn json_body<T: serde::de::DeserializeOwned>(body: Body) -> JtpResult<T> {
+    let limited = http_body_util::Limited::new(body, MAX_JSON_BODY);
+    let bytes: Bytes = limited
+        .collect()
+        .await
+        .map_err(|_| {
+            JtpError::bad_request(format!(
+                "request body must be at most {MAX_JSON_BODY} bytes of JSON"
+            ))
+        })?
+        .to_bytes();
+    serde_json::from_slice(&bytes)
+        .map_err(|e| JtpError::bad_request(format!("invalid JSON body: {e}")))
+}
+
+pub(crate) fn json<T: serde::Serialize>(status: http::StatusCode, value: &T) -> Response {
+    (status, axum::Json(value)).into_response()
+}
