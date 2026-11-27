@@ -119,6 +119,9 @@ impact you observed. We aim to acknowledge reports within 3 working days.
   Vault, give the server a token limited to `encrypt`, `decrypt` and (for
   rotation) `rotate` on its Transit key, and back up the Transit key — data
   is unreadable without it.
+* In a cluster every node needs the same master key (it seals access-key
+  and backend secrets in the shared metadata); nodes refuse to start in
+  cluster mode rather than generate one of their own.
 * Keep the cluster listener (`cluster.listen`) on a private network, or
   enable `[cluster.tls]`: HMAC authenticates nodes but does not encrypt the
   plaintext range reads that nodes serve each other. Use a long random

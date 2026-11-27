@@ -211,6 +211,13 @@ fn load_master_key(config: &Config) -> anyhow::Result<[u8; MASTER_KEY_LEN]> {
             .with_context(|| format!("cannot read master key {}", path.display()))?;
         return decode_master_key(&encoded, &path.display().to_string());
     }
+    if config.cluster.enabled {
+        bail!(
+            "a cluster needs the same master key on every node: set security.master_key \
+             (JAFARI_SECURITY__MASTER_KEY) or provide security.master_key_file; it seals the \
+             secrets that all nodes read from the shared metadata"
+        );
+    }
     let key = secrets::generate_master_key()?;
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;

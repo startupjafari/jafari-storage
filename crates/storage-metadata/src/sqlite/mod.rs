@@ -1850,7 +1850,7 @@ impl MetadataStore for SqliteMetadataStore {
     async fn list_variants(&self, version_seq: i64) -> Result<Vec<VariantRecord>> {
         sqlx::query(
             "SELECT v.version_seq, v.name, v.blob_id, v.content_type, v.format, v.width, v.height,
-                 v.size, v.etag, v.policy_version, v.created_at, b.blake3, b.health, b.format,
+                 v.size, v.etag, v.policy_version, v.created_at, b.blake3, b.health, b.format AS blob_format,
                  b.key_id, b.wrapped_key
              FROM object_variants v JOIN blobs b ON b.id = v.blob_id
              WHERE v.version_seq = ? ORDER BY v.name",
@@ -2171,7 +2171,7 @@ impl MetadataStore for SqliteMetadataStore {
         };
         let mut version = version_from_row(&row)?;
         let segments = sqlx::query(
-            "SELECT s.blob_id, b.size, b.blake3, b.health, b.format, b.key_id, b.wrapped_key
+            "SELECT s.blob_id, b.size, b.blake3, b.health, b.format AS blob_format, b.key_id, b.wrapped_key
              FROM version_segments s
              JOIN blobs b ON b.id = s.blob_id
              WHERE s.version_seq = ? ORDER BY s.ordinal",
@@ -2192,7 +2192,7 @@ impl MetadataStore for SqliteMetadataStore {
                     blake3: r.try_get(2).map_err(db)?,
                     health: BlobHealthState::parse(&r.try_get::<String, _>(3).map_err(db)?)
                         .ok_or_else(|| StorageError::internal("invalid blob health in metadata"))?,
-                    format: blob_format(r, "format")?,
+                    format: blob_format(r, "blob_format")?,
                     key: wrapped_key(r, "key_id", "wrapped_key")?,
                 })
             })

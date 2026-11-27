@@ -136,7 +136,7 @@ pub(super) fn variant_from_row(row: &PgRow) -> Result<VariantRecord> {
             blake3: get(row, "blake3")?,
             health: BlobHealthState::parse(&get::<String>(row, "health")?)
                 .ok_or_else(|| corrupt("blob health"))?,
-            format: blob_format(row, "format")?,
+            format: blob_format(row, "blob_format")?,
             key: wrapped_key(row, "key_id", "wrapped_key")?,
         },
     })

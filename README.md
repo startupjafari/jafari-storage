@@ -206,6 +206,7 @@ JAFARI_CLUSTER__NODE_ID=node-a            # unique, never changed
 JAFARI_CLUSTER__ZONE=rack-1
 JAFARI_CLUSTER__ADVERTISE_URL=http://10.0.0.5:9100
 JAFARI_CLUSTER__SECRET=…                   # same on every node, 32+ chars
+JAFARI_SECURITY__MASTER_KEY=…              # same on every node (seals shared secrets)
 ```
 
 **Web console.** Build it (`cd console && npm ci && npm run build`) and set

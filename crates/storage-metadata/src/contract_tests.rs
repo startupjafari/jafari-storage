@@ -13,7 +13,7 @@ use chrono::{Duration, Utc};
 use sqlx::Connection;
 use storage_core::ports::{
     AttachPart, BucketConfigKind, CommitVersion, DeleteObjectRequest, KeyStart, MetadataStore,
-    NewBlob, SegmentSource, VersionStart, WritePrecondition,
+    NewBlob, SegmentSource, VariantRecord, VersionStart, WritePrecondition,
 };
 use storage_core::types::{
     BlobHealthState, BlobId, BlobReference, Bucket, BucketId, MultipartUpload, ObjectAttributes,
@@ -392,7 +392,50 @@ contract_tests!(
     placement_registry,
     leases_have_one_holder_under_contention,
     full_text_and_vectors,
+    variants_keep_their_own_format,
 );
+
+async fn variants_keep_their_own_format(backend: Backend) {
+    let f = fixture(&backend).await;
+    f.put("photo.jpg").await;
+    let version = f
+        .store
+        .get_version(&f.bucket.id, "photo.jpg", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let blob = f.pending_blob().await;
+    let variant = VariantRecord {
+        version_seq: version.seq,
+        name: "w320".into(),
+        content_type: "image/webp".into(),
+        format: "webp".into(),
+        width: Some(320),
+        height: Some(240),
+        etag: "e".into(),
+        policy_version: 0,
+        created_at: chrono::Utc::now(),
+        segment: storage_core::types::Segment {
+            blob_id: blob,
+            size: 10,
+            blake3: "00".into(),
+            health: storage_core::types::BlobHealthState::Unverified,
+            format: Default::default(),
+            key: None,
+        },
+    };
+    assert!(f.store.commit_variant(&variant).await.unwrap());
+    let listed = f.store.list_variants(version.seq).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        listed[0].format, "webp",
+        "the rendition's format, not the blob layout"
+    );
+    assert_eq!(
+        listed[0].segment.format,
+        storage_core::types::BlobFormat::Raw
+    );
+}
 
 async fn overwrite_in_unversioned_bucket_releases_old_blob(backend: Backend) {
     let f = fixture(&backend).await;

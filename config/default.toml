@@ -222,6 +222,7 @@ weight = 100                  # share of new copies (e.g. by capacity)
 listen = "0.0.0.0:9100"       # internal API (keep it on a private network)
 advertise_url = ""            # e.g. "http://10.0.0.5:9100" (required in a cluster)
 # secret = ""                 # 32+ chars, same on every node; JAFARI_CLUSTER__SECRET
+#                             # every node also needs the same security.master_key
 # ca_file = "/etc/jafari-storage/cluster-ca.pem"
 replicas = 2                  # copies of every blob across nodes
 write_quorum = 1              # copies made before a write is acknowledged
