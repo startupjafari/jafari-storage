@@ -3611,6 +3611,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "storage-cache"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "metrics",
+ "serde",
+ "storage-core",
+ "storage-engine",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "storage-checksum"
 version = "0.1.0"
 dependencies = [
