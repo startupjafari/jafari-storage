@@ -29,6 +29,8 @@ pub enum BucketConfigKind {
     /// protocol layer, which owns the policy language).
     Policy,
     Lifecycle,
+    /// Residency rules (where copies of the bucket's data may live).
+    Residency,
 }
 
 impl BucketConfigKind {
@@ -37,6 +39,7 @@ impl BucketConfigKind {
             Self::Cors => "cors",
             Self::Policy => "policy",
             Self::Lifecycle => "lifecycle",
+            Self::Residency => "residency",
         }
     }
 }

@@ -5,6 +5,8 @@
 
 mod blob;
 mod metadata;
+mod placement;
 
 pub use blob::*;
 pub use metadata::*;
+pub use placement::*;

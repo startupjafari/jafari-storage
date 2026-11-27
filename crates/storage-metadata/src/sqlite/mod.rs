@@ -1,6 +1,7 @@
 //! SQLite implementation of the metadata store.
 
 mod journal;
+mod placement;
 mod rows;
 
 use std::path::{Path, PathBuf};
