@@ -45,6 +45,9 @@ export const ru: Messages = {
     light: 'Светлая тема',
     dark: 'Тёмная тема',
     system: 'Системная тема',
+    lightShort: 'Светлая',
+    darkShort: 'Тёмная',
+    systemShort: 'Системная',
   },
 
   common: {

@@ -24,6 +24,9 @@ export const en = {
     light: 'Light theme',
     dark: 'Dark theme',
     system: 'System theme',
+    lightShort: 'Light',
+    darkShort: 'Dark',
+    systemShort: 'System',
   },
 
   common: {

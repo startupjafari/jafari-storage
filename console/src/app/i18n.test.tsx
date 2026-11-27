@@ -52,27 +52,30 @@ describe('language switch', () => {
     const user = userEvent.setup();
     renderAt('/cache');
     expect(await screen.findByRole('heading', { name: 'Smart Cache', level: 1 })).toBeInTheDocument();
-    const group = screen.getByRole('group', { name: 'Language' });
-    expect(within(group).getByRole('button', { name: 'English' })).toHaveAttribute('aria-pressed', 'true');
+    const language = screen.getByRole('combobox', { name: 'Language' });
+    expect(language).toHaveTextContent('English');
+    const choose = async (label: string, name: string) => {
+      await user.click(screen.getByRole('combobox', { name: label }));
+      await user.click(await screen.findByRole('option', { name }));
+    };
 
-    await user.click(within(group).getByRole('button', { name: 'Русский' }));
+    await choose('Language', 'Русский');
     expect(document.documentElement.lang).toBe('ru');
     expect(document.title).toBe('Консоль Jafari Storage');
     expect(window.localStorage.getItem('jafari.console.locale')).toBe('ru');
     expect(screen.getByRole('link', { name: 'Бакеты' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Выйти' })).toBeInTheDocument();
     expect(screen.getByText('Функция «Smart Cache» не настроена на этом узле.')).toBeInTheDocument();
-    expect(screen.getByRole('group', { name: 'Язык' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Тёмная тема' })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Тема' })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Қазақша' }));
+    await choose('Язык', 'Қазақша');
     expect(document.documentElement.lang).toBe('kk');
     expect(document.title).toBe('Jafari Storage консолі');
     expect(window.localStorage.getItem('jafari.console.locale')).toBe('kk');
     expect(screen.getByRole('link', { name: 'Бакеттер' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Шығу' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Қазақша' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('button', { name: 'Қазақша' })).toHaveAttribute('lang', 'kk');
+    expect(screen.getByRole('combobox', { name: 'Тіл' })).toHaveTextContent('Қазақша');
+    expect(screen.getByRole('combobox', { name: 'Тіл' })).toHaveAttribute('lang', 'kk');
   });
 
   it('is on the sign-in page too', async () => {
@@ -80,7 +83,8 @@ describe('language switch', () => {
     const user = userEvent.setup();
     renderAt('/');
     expect(await screen.findByLabelText('Admin token')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Русский' }));
+    await user.click(screen.getByRole('combobox', { name: 'Language' }));
+    await user.click(await screen.findByRole('option', { name: 'Русский' }));
     const input = screen.getByLabelText('Токен администратора');
     await user.type(input, 'wrong');
     await user.click(screen.getByRole('button', { name: 'Войти' }));

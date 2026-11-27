@@ -25,12 +25,13 @@ import {
 import { api, keys } from '../api/endpoints';
 import { signOut } from '../api/auth';
 import { useTheme, type ThemeChoice } from '../lib/theme';
-import { LOCALES, LOCALE_INFO, useI18n, type Key } from '../i18n';
+import { LOCALE_INFO, useI18n, type Key, type Locale } from '../i18n';
+import { Flag } from '../components/ui/flag';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { cn } from '../lib/utils';
 import { formatDateTime } from '../lib/format';
 import { Button } from '../components/ui/button';
 import { Sheet, SheetClose, SheetContent } from '../components/ui/sheet';
-import { Tooltip, TooltipContent, TooltipTrigger } from '../components/ui/tooltip';
 
 interface NavItem {
   to: string;
@@ -68,10 +69,10 @@ const NAV: { group?: Key; items: NavItem[] }[] = [
   },
 ];
 
-const THEMES: { value: ThemeChoice; label: Key; icon: LucideIcon }[] = [
-  { value: 'light', label: 'theme.light', icon: Sun },
-  { value: 'dark', label: 'theme.dark', icon: Moon },
-  { value: 'system', label: 'theme.system', icon: Monitor },
+const THEMES: { value: ThemeChoice; label: Key; short: Key; icon: LucideIcon }[] = [
+  { value: 'light', label: 'theme.light', short: 'theme.lightShort', icon: Sun },
+  { value: 'dark', label: 'theme.dark', short: 'theme.darkShort', icon: Moon },
+  { value: 'system', label: 'theme.system', short: 'theme.systemShort', icon: Monitor },
 ];
 
 function Brand() {
@@ -92,68 +93,52 @@ function Brand() {
   );
 }
 
-const SEGMENT = 'flex h-7 items-center justify-center rounded-lg outline-none focus-visible:ring-4 focus-visible:ring-ring/20';
-const SEGMENT_ON = 'bg-background text-foreground shadow-sm';
-const SEGMENT_OFF = 'text-muted-foreground hover:text-foreground';
 
-export function ThemeSwitch() {
+/** Light / dark / system, as StudentHub's theme select: icon and name. */
+export function ThemeSwitch({ className }: { className?: string }) {
   const { choice, setChoice } = useTheme();
   const { t } = useI18n();
   return (
-    <div
-      role="group"
-      aria-label={t('theme.label')}
-      className="flex shrink-0 items-center gap-0.5 rounded-xl border border-border bg-muted/50 p-0.5"
-    >
-      {THEMES.map((theme) => (
-        <Tooltip key={theme.value}>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label={t(theme.label)}
-              aria-pressed={choice === theme.value}
-              onClick={() => setChoice(theme.value)}
-              className={cn(SEGMENT, 'w-7', choice === theme.value ? SEGMENT_ON : SEGMENT_OFF)}
-            >
-              <theme.icon className="size-3.5" aria-hidden />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent>{t(theme.label)}</TooltipContent>
-        </Tooltip>
-      ))}
-    </div>
+    <Select value={choice} onValueChange={(v) => setChoice(v as ThemeChoice)}>
+      <SelectTrigger aria-label={t('theme.label')} className={cn('w-44', className)}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {THEMES.map((theme) => (
+          <SelectItem key={theme.value} value={theme.value}>
+            <theme.icon className="size-4 text-muted-foreground" aria-hidden />
+            {t(theme.short)}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }
 
-/** EN / RU / ҚАЗ: each button names its language in that language. */
-export function LanguageSwitch() {
+/**
+ * The interface language, as StudentHub's language select: a flag and each language's
+ * own name (endonyms are never translated). Same order as StudentHub.
+ */
+export function LanguageSwitch({ className }: { className?: string }) {
   const { locale, setLocale, t } = useI18n();
   return (
-    <div
-      role="group"
-      aria-label={t('language.label')}
-      className="flex shrink-0 items-center gap-0.5 rounded-xl border border-border bg-muted/50 p-0.5"
-    >
-      {LOCALES.map((l) => (
-        <Tooltip key={l}>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              lang={l}
-              aria-label={LOCALE_INFO[l].name}
-              aria-pressed={locale === l}
-              onClick={() => setLocale(l)}
-              className={cn(SEGMENT, 'min-w-9 px-1.5 text-[0.6875rem] font-semibold tracking-wide', locale === l ? SEGMENT_ON : SEGMENT_OFF)}
-            >
-              {LOCALE_INFO[l].short}
-            </button>
-          </TooltipTrigger>
-          <TooltipContent lang={l}>{LOCALE_INFO[l].name}</TooltipContent>
-        </Tooltip>
-      ))}
-    </div>
+    <Select value={locale} onValueChange={(v) => setLocale(v as Locale)}>
+      <SelectTrigger aria-label={t('language.label')} lang={locale} className={cn('w-44', className)}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {MENU_LOCALES.map((l) => (
+          <SelectItem key={l} value={l} lang={l}>
+            <Flag locale={l} />
+            {LOCALE_INFO[l].name}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }
+
+const MENU_LOCALES: Locale[] = ['ru', 'kk', 'en'];
 
 function NodeChip() {
   const { t, e, locale } = useI18n();
@@ -217,9 +202,9 @@ function SidebarBody({ inSheet = false }: { inSheet?: boolean }) {
       </nav>
       <div className="flex shrink-0 flex-col gap-3 border-t border-sidebar-border px-4 py-3">
         <NodeChip />
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <LanguageSwitch />
-          <ThemeSwitch />
+        <div className="grid grid-cols-1 gap-2">
+          <LanguageSwitch className="w-full" />
+          <ThemeSwitch className="w-full" />
         </div>
         <Button variant="ghost" size="sm" className="justify-start self-start" onClick={() => signOut('manual')}>
           <LogOut aria-hidden />

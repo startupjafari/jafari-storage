@@ -23,14 +23,18 @@ describe('shell', () => {
     mockApi({ 'GET /admin/v1/info': INFO, 'GET /admin/v1/cache': notImplemented() });
     const user = userEvent.setup();
     renderAt('/cache');
-    await user.click(await screen.findByRole('button', { name: 'Dark theme' }));
+    const pick = async (name: string) => {
+      await user.click(await screen.findByRole('combobox', { name: 'Theme' }));
+      await user.click(await screen.findByRole('option', { name }));
+    };
+    await pick('Dark');
     expect(document.documentElement).toHaveClass('dark');
     expect(window.localStorage.getItem('jafari.console.theme')).toBe('dark');
-    expect(screen.getByRole('button', { name: 'Dark theme' })).toHaveAttribute('aria-pressed', 'true');
-    await user.click(screen.getByRole('button', { name: 'Light theme' }));
+    expect(screen.getByRole('combobox', { name: 'Theme' })).toHaveTextContent('Dark');
+    await pick('Light');
     expect(document.documentElement).not.toHaveClass('dark');
     expect(document.documentElement).toHaveClass('light');
-    await user.click(screen.getByRole('button', { name: 'System theme' }));
+    await pick('System');
     expect(window.localStorage.getItem('jafari.console.theme')).toBeNull();
   });
 

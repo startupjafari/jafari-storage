@@ -48,6 +48,9 @@ export const kk: Messages = {
     light: 'Ашық тақырып',
     dark: 'Күңгірт тақырып',
     system: 'Жүйелік тақырып',
+    lightShort: 'Ашық',
+    darkShort: 'Күңгірт',
+    systemShort: 'Жүйелік',
   },
 
   common: {
