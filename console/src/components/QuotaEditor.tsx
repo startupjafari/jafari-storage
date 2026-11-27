@@ -2,31 +2,43 @@ import { useId, useState, type FormEvent } from 'react';
 import type { Quota, UsageEntry } from '../api/types';
 import { exactBytes, formatBytes, formatNumber, parseBytes } from '../lib/format';
 import { ConfirmDialog } from './dialog';
-import { Meter } from './ui';
+import { Button } from './ui/button';
+import { Field } from './ui/field';
+import { Input } from './ui/input';
+import { Progress, usageTone } from './ui/progress';
+import { None } from './data';
 
 /** Usage against a quota, one line per limited dimension. */
 export function QuotaUsage({ entry }: { entry: UsageEntry | undefined }) {
-  if (!entry) return <span className="muted">—</span>;
+  if (!entry) return <None>unknown</None>;
   const q = entry.quota;
-  if (!q) return <span className="muted">no quota</span>;
+  if (!q) return <None>no quota</None>;
   return (
-    <div className="quota-usage">
+    <div className="flex min-w-36 flex-col gap-2">
       {q.maxBytes !== null && (
-        <div>
-          <span className="small">
-            {formatBytes(entry.bytes)} / {formatBytes(q.maxBytes)}
-          </span>
-          <Meter label="Bytes used of quota" value={q.maxBytes > 0 ? entry.bytes / q.maxBytes : 1} />
-        </div>
+        <QuotaLine
+          text={`${formatBytes(entry.bytes)} of ${formatBytes(q.maxBytes)}`}
+          label="Bytes used of quota"
+          share={q.maxBytes > 0 ? entry.bytes / q.maxBytes : 1}
+        />
       )}
       {q.maxObjects !== null && (
-        <div>
-          <span className="small">
-            {formatNumber(entry.objects)} / {formatNumber(q.maxObjects)} objects
-          </span>
-          <Meter label="Objects used of quota" value={q.maxObjects > 0 ? entry.objects / q.maxObjects : 1} />
-        </div>
+        <QuotaLine
+          text={`${formatNumber(entry.objects)} of ${formatNumber(q.maxObjects)} objects`}
+          label="Objects used of quota"
+          share={q.maxObjects > 0 ? entry.objects / q.maxObjects : 1}
+        />
       )}
+    </div>
+  );
+}
+
+function QuotaLine({ text, label, share }: { text: string; label: string; share: number }) {
+  const pct = share * 100;
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">{text}</span>
+      <Progress label={label} value={pct} className="h-1.5" indicatorClassName={usageTone(pct)} />
     </div>
   );
 }
@@ -76,45 +88,46 @@ export function QuotaEditor({ quota, busy, onSave, onClear, subject }: Props) {
   }
 
   return (
-    <form className="quota-editor" onSubmit={submit} noValidate>
-      <div className="form-row">
-        <div className="field">
-          <label htmlFor={bytesId}>Max size</label>
-          <input
+    <form className="flex flex-col gap-4" onSubmit={submit} noValidate>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <Field id={bytesId} label="Max size" hint="With a unit: MiB, GiB, TiB.">
+          <Input
             id={bytesId}
             value={bytes}
             onChange={(e) => setBytes(e.target.value)}
             placeholder="e.g. 100 GiB"
-            inputMode="text"
+            aria-invalid={error ? true : undefined}
             aria-describedby={error ? errorId : undefined}
           />
-        </div>
-        <div className="field">
-          <label htmlFor={objectsId}>Max objects</label>
-          <input
+        </Field>
+        <Field id={objectsId} label="Max objects" hint="Leave empty for no limit.">
+          <Input
             id={objectsId}
             value={objects}
             onChange={(e) => setObjects(e.target.value)}
             placeholder="e.g. 1000000"
             inputMode="numeric"
+            aria-invalid={error ? true : undefined}
             aria-describedby={error ? errorId : undefined}
           />
-        </div>
+        </Field>
       </div>
       {error && (
-        <p id={errorId} className="form-error" role="alert">
+        <p id={errorId} className="text-sm text-destructive" role="alert">
           {error}
         </p>
       )}
-      <div className="button-row">
-        <button type="submit" className="button button-primary" disabled={busy}>
-          {busy ? 'Saving…' : 'Save quota'}
-        </button>
-        {quota && (
-          <button type="button" className="button button-danger-outline" disabled={busy} onClick={() => setConfirmClear(true)}>
+      <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
+        {quota ? (
+          <Button variant="destructive" disabled={busy} onClick={() => setConfirmClear(true)}>
             Remove quota
-          </button>
+          </Button>
+        ) : (
+          <span />
         )}
+        <Button type="submit" loading={busy}>
+          Save quota
+        </Button>
       </div>
       {confirmClear && (
         <ConfirmDialog

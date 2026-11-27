@@ -1,82 +1,40 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useId, useRef, useState, type ReactNode } from 'react';
+import { Button } from './ui/button';
+import { Input, Label } from './ui/input';
+import {
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogRoot,
+  DialogBody,
+  DialogContent,
+  DialogFooter,
+  DialogRoot,
+} from './ui/dialog';
+import { buttonVariants } from './ui/button';
+import { cn } from '../lib/utils';
 
 interface ModalProps {
   title: string;
+  description?: ReactNode;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
   wide?: boolean;
 }
 
-/** Accessible modal: focus moves in, Escape closes, Tab stays inside. */
-export function Modal({ title, onClose, children, footer, wide }: ModalProps) {
-  const titleId = useId();
-  const ref = useRef<HTMLDivElement>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-
-  useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    const panel = ref.current;
-    const focusable =
-      panel?.querySelector<HTMLElement>('[data-autofocus]') ??
-      panel?.querySelector<HTMLElement>('.modal-body input, .modal-body textarea, .modal-body select') ??
-      panel?.querySelector<HTMLElement>('.modal-footer button') ??
-      panel?.querySelector<HTMLElement>('button');
-    focusable?.focus();
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation();
-        onCloseRef.current();
-      } else if (event.key === 'Tab' && panel) {
-        const items = Array.from(
-          panel.querySelectorAll<HTMLElement>(
-            'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
-          ),
-        );
-        const first = items[0];
-        const last = items[items.length - 1];
-        if (!first || !last) return;
-        if (event.shiftKey && document.activeElement === first) {
-          event.preventDefault();
-          last.focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
-          event.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      previous?.focus?.();
-    };
-  }, []);
-
+/**
+ * A modal window, mounted while open: title, close button, scrolling body,
+ * optional footer. Focus moves in, Escape closes, Tab stays inside (Radix).
+ */
+export function Modal({ title, description, onClose, children, footer, wide }: ModalProps) {
   return (
-    <div
-      className="modal-backdrop"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div
-        ref={ref}
-        className={`modal${wide ? ' modal-wide' : ''}`}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-      >
-        <div className="modal-header">
-          <h2 id={titleId}>{title}</h2>
-          <button type="button" className="icon-button" aria-label="Close" onClick={onClose}>
-            ×
-          </button>
-        </div>
-        <div className="modal-body">{children}</div>
-        {footer && <div className="modal-footer">{footer}</div>}
-      </div>
-    </div>
+    <DialogRoot open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent title={title} description={description} size={wide ? 'lg' : 'md'}>
+        <DialogBody>{children}</DialogBody>
+        {footer && <DialogFooter>{footer}</DialogFooter>}
+      </DialogContent>
+    </DialogRoot>
   );
 }
 
@@ -92,6 +50,7 @@ interface ConfirmProps {
   onCancel: () => void;
 }
 
+/** Confirmation of an action; `danger` for the irreversible ones (red button, a verb as label). */
 export function ConfirmDialog({
   title,
   children,
@@ -104,43 +63,54 @@ export function ConfirmDialog({
 }: ConfirmProps) {
   const [typed, setTyped] = useState('');
   const inputId = useId();
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const blocked = typeToConfirm !== undefined && typed !== typeToConfirm;
   return (
-    <Modal
-      title={title}
-      onClose={onCancel}
-      footer={
-        <>
-          <button type="button" className="button" onClick={onCancel} disabled={busy}>
+    <AlertDialogRoot open onOpenChange={(open) => !open && !busy && onCancel()}>
+      <AlertDialogContent
+        title={title}
+        onOpenAutoFocus={(e) => {
+          // Irreversible actions start on Cancel (Radix's default for alert
+          // dialogs); the others on the confirm button; typed ones in the field.
+          if (danger && typeToConfirm === undefined) return;
+          e.preventDefault();
+          (typeToConfirm !== undefined ? inputRef.current : confirmRef.current)?.focus();
+        }}
+      >
+        <AlertDialogDescription asChild>
+          <div className="space-y-3 text-sm leading-relaxed text-muted-foreground [&_code]:text-foreground">{children}</div>
+        </AlertDialogDescription>
+        {typeToConfirm !== undefined && (
+          <div className="flex flex-col gap-2">
+            <Label htmlFor={inputId}>
+              Type <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">{typeToConfirm}</code> to confirm
+            </Label>
+            <Input
+              ref={inputRef}
+              id={inputId}
+              value={typed}
+              onChange={(e) => setTyped(e.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </div>
+        )}
+        <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:items-center sm:justify-between">
+          <AlertDialogCancel className={cn(buttonVariants({ variant: 'outline' }))} disabled={busy}>
             Cancel
-          </button>
-          <button
-            type="button"
-            className={`button ${danger ? 'button-danger' : 'button-primary'}`}
+          </AlertDialogCancel>
+          <Button
+            ref={confirmRef}
+            variant={danger ? 'destructive' : 'default'}
             onClick={onConfirm}
-            disabled={busy || blocked}
-            data-autofocus={typeToConfirm === undefined ? true : undefined}
+            disabled={blocked}
+            loading={busy}
           >
-            {busy ? 'Working…' : confirmLabel}
-          </button>
-        </>
-      }
-    >
-      <div className="confirm-body">{children}</div>
-      {typeToConfirm !== undefined && (
-        <div className="field">
-          <label htmlFor={inputId}>
-            Type <code>{typeToConfirm}</code> to confirm
-          </label>
-          <input
-            id={inputId}
-            value={typed}
-            onChange={(e) => setTyped(e.target.value)}
-            autoComplete="off"
-            data-autofocus
-          />
+            {confirmLabel}
+          </Button>
         </div>
-      )}
-    </Modal>
+      </AlertDialogContent>
+    </AlertDialogRoot>
   );
 }
