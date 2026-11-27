@@ -48,6 +48,8 @@ pub struct StorageCore {
     pub(crate) region: String,
     /// Runs one job inline (instant renditions); set by the server.
     pub(crate) renderer: std::sync::OnceLock<Arc<dyn crate::intent::Renderer>>,
+    /// Search settings (embedder); unset = search disabled.
+    pub(crate) search: std::sync::OnceLock<Arc<crate::search::SearchSettings>>,
 }
 
 /// Result of the ingest pipeline: a durable, placed, *pending* blob (or none
@@ -138,6 +140,7 @@ impl StorageCore {
             limits,
             region: region.into(),
             renderer: std::sync::OnceLock::new(),
+            search: std::sync::OnceLock::new(),
         }
     }
 
