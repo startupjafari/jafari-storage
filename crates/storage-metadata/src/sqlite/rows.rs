@@ -9,10 +9,10 @@ use storage_core::ports::{
     JobRecord, JobState, MediaRecord, NewJob, NodeRef, RelationRecord, StoredPolicy, VariantRecord,
 };
 use storage_core::types::{
-    AccessKey, BlobHealthState, BlobId, BlobRecord, BlobState, Bucket, BucketId, ChecksumAlgorithm,
-    KeyStatus, MultipartPart, MultipartUpload, ObjectAttributes, ObjectChecksum, ObjectId,
-    ObjectSummary, ObjectVersion, Role, Segment, Tag, TenantId, UserId, VersionSummary,
-    VersioningState,
+    AccessKey, BlobFormat, BlobHealthState, BlobId, BlobRecord, BlobState, Bucket, BucketId,
+    ChecksumAlgorithm, KeyStatus, MultipartPart, MultipartUpload, ObjectAttributes, ObjectChecksum,
+    ObjectId, ObjectSummary, ObjectVersion, Role, Segment, Tag, TenantId, UserId, VersionSummary,
+    VersioningState, WrappedKey,
 };
 
 use super::db;
@@ -21,8 +21,8 @@ pub(super) const ACCESS_KEY_COLUMNS: &str = "access_key_id, tenant_id, user_id, 
      role, status, bucket_scope, description, created_at";
 pub(super) const BUCKET_COLUMNS: &str =
     "id, tenant_id, owner_id, name, region, versioning, created_at";
-pub(super) const BLOB_COLUMNS: &str =
-    "id, tenant_id, size, blake3, state, ref_count, created_at, updated_at, health, verified_at";
+pub(super) const BLOB_COLUMNS: &str = "id, tenant_id, size, blake3, state, ref_count, created_at, updated_at, health, verified_at, \
+     format, key_id, wrapped_key";
 pub(super) const VERSION_COLUMNS: &str = "seq, object_id, tenant_id, bucket_id, object_key, \
      version_id, is_latest, is_delete_marker, size, etag, content_hash, checksum_algorithm, \
      checksum_value, attributes, tags, parts_count, last_modified";
@@ -136,6 +136,8 @@ pub(super) fn variant_from_row(row: &SqliteRow) -> Result<VariantRecord> {
             blake3: get(row, "blake3")?,
             health: BlobHealthState::parse(&get::<String>(row, "health")?)
                 .ok_or_else(|| corrupt("blob health"))?,
+            format: blob_format(row, "format")?,
+            key: wrapped_key(row, "key_id", "wrapped_key")?,
         },
     })
 }
@@ -218,7 +220,24 @@ pub(super) fn blob_from_row(row: &SqliteRow) -> Result<BlobRecord> {
         health: BlobHealthState::parse(&get::<String>(row, "health")?)
             .ok_or_else(|| corrupt("blob health"))?,
         verified_at: get::<Option<i64>>(row, "verified_at")?.map(ts),
+        format: blob_format(row, "format")?,
+        key: wrapped_key(row, "key_id", "wrapped_key")?,
     })
+}
+
+pub(super) fn blob_format(row: &SqliteRow, column: &str) -> Result<BlobFormat> {
+    BlobFormat::parse(&get::<String>(row, column)?).ok_or_else(|| corrupt("blob format"))
+}
+
+pub(super) fn wrapped_key(row: &SqliteRow, id: &str, wrapped: &str) -> Result<Option<WrappedKey>> {
+    match (
+        get::<Option<String>>(row, id)?,
+        get::<Option<Vec<u8>>>(row, wrapped)?,
+    ) {
+        (Some(key_id), Some(wrapped)) => Ok(Some(WrappedKey { key_id, wrapped })),
+        (None, None) => Ok(None),
+        _ => Err(corrupt("blob key")),
+    }
 }
 
 pub(super) fn version_from_row(row: &SqliteRow) -> Result<ObjectVersion> {

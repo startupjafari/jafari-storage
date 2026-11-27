@@ -223,7 +223,11 @@ impl From<StorageError> for S3Error {
             )
             .header("retry-after", "1"),
             E::NotImplemented(what) => Self::not_implemented(what),
-            E::Integrity { .. } | E::Io(_) | E::Metadata(_) | E::Internal(_) => Self::internal(),
+            E::Integrity { .. }
+            | E::BlobUnavailable { .. }
+            | E::Io(_)
+            | E::Metadata(_)
+            | E::Internal(_) => Self::internal(),
         }
     }
 }

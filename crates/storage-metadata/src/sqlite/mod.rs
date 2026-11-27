@@ -26,7 +26,7 @@ use storage_core::types::ids::{NULL_VERSION_ID, new_version_id};
 use storage_core::types::{
     AccessKey, BlobHealthState, BlobId, BlobRecord, BlobReference, Bucket, BucketId, KeyStatus,
     MultipartPart, MultipartUpload, ObjectId, ObjectSummary, ObjectVersion, Segment, Tag, TenantId,
-    UserId, VersionSummary, VersioningState,
+    UserId, VersionSummary, VersioningState, WrappedKey,
 };
 
 use rows::*;
@@ -571,6 +571,7 @@ impl MetadataStore for SqliteMetadataStore {
                 (SELECT COALESCE(SUM(objects + delete_markers), 0) FROM bucket_usage),
                 (SELECT value FROM store_counters WHERE name = 'blobs'),
                 (SELECT value FROM store_counters WHERE name = 'blob_bytes'),
+                (SELECT COALESCE((SELECT value FROM store_counters WHERE name = 'stored_bytes'), 0)),
                 (SELECT COUNT(*) FROM blobs WHERE state = 'pending'),
                 (SELECT COUNT(*) FROM blobs WHERE state != 'pending' AND ref_count = 0),
                 (SELECT COUNT(*) FROM multipart_uploads),
@@ -586,10 +587,11 @@ impl MetadataStore for SqliteMetadataStore {
             object_versions: get(1)?,
             blobs: get(2)?,
             blob_bytes: get(3)?,
-            pending_blobs: get(4)?,
-            garbage_blobs: get(5)?,
-            multipart_uploads: get(6)?,
-            outbox_backlog: get(7)?,
+            stored_bytes: get(4)?,
+            pending_blobs: get(5)?,
+            garbage_blobs: get(6)?,
+            multipart_uploads: get(7)?,
+            outbox_backlog: get(8)?,
         })
     }
 
@@ -901,6 +903,209 @@ impl MetadataStore for SqliteMetadataStore {
 
     async fn insert_pending_blob(&self, blob: &NewBlob) -> Result<()> {
         self.journal.insert(blob).await
+    }
+
+    async fn blobs_with_other_key(
+        &self,
+        current: &str,
+        after: Option<&BlobId>,
+        limit: u32,
+    ) -> Result<Vec<BlobRecord>> {
+        sqlx::query(AssertSqlSafe(format!(
+            "SELECT {BLOB_COLUMNS} FROM blobs
+             WHERE key_id IS NOT NULL AND key_id != ? AND state = 'active' AND id > ?
+             ORDER BY id LIMIT ?"
+        )))
+        .bind(current)
+        .bind(after.map_or("", |b| b.as_str()))
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(blob_from_row)
+        .collect()
+    }
+
+    async fn set_blob_key(&self, id: &BlobId, old_key_id: &str, key: &WrappedKey) -> Result<bool> {
+        let done =
+            sqlx::query("UPDATE blobs SET key_id = ?, wrapped_key = ? WHERE id = ? AND key_id = ?")
+                .bind(&key.key_id)
+                .bind(key.wrapped.as_slice())
+                .bind(id.as_str())
+                .bind(old_key_id)
+                .execute(&self.writer)
+                .await
+                .map_err(db)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn key_usage(&self) -> Result<Vec<(Option<String>, u64, u64)>> {
+        let rows: Vec<(Option<String>, i64, i64)> = sqlx::query_as(
+            "SELECT key_id, COUNT(*), COALESCE(SUM(COALESCE(stored_size, size)), 0)
+             FROM blobs WHERE state = 'active' GROUP BY key_id ORDER BY key_id",
+        )
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?;
+        Ok(rows
+            .into_iter()
+            .map(|(k, n, b)| (k, n.max(0) as u64, b.max(0) as u64))
+            .collect())
+    }
+
+    async fn activate_blob(&self, id: &BlobId) -> Result<bool> {
+        let done = sqlx::query(
+            "UPDATE blobs SET state = 'active', ref_count = 0, updated_at = ?
+             WHERE id = ? AND state = 'pending'",
+        )
+        .bind(now_ms())
+        .bind(id.as_str())
+        .execute(&self.writer)
+        .await
+        .map_err(db)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn blob_references_count(
+        &self,
+        after: Option<&BlobId>,
+        limit: u32,
+    ) -> Result<Vec<(BlobId, i64, i64)>> {
+        let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT b.id, b.ref_count,
+                    (SELECT COUNT(*) FROM version_segments s WHERE s.blob_id = b.id)
+                  + (SELECT COUNT(*) FROM multipart_parts p WHERE p.blob_id = b.id)
+                  + (SELECT COUNT(*) FROM object_variants v WHERE v.blob_id = b.id)
+             FROM blobs b WHERE b.state = 'active' AND b.id > ? ORDER BY b.id LIMIT ?",
+        )
+        .bind(after.map_or("", |b| b.as_str()))
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?;
+        rows.into_iter()
+            .map(|(id, stored, actual)| {
+                Ok((
+                    BlobId::parse(&id).ok_or_else(|| StorageError::internal("invalid blob id"))?,
+                    stored,
+                    actual,
+                ))
+            })
+            .collect()
+    }
+
+    async fn fix_ref_count(&self, id: &BlobId, expected: i64, actual: i64) -> Result<bool> {
+        let done = sqlx::query(
+            "UPDATE blobs SET ref_count = ?, updated_at = ?
+             WHERE id = ? AND ref_count = ? AND state = 'active'",
+        )
+        .bind(actual)
+        .bind(now_ms())
+        .bind(id.as_str())
+        .bind(expected)
+        .execute(&self.writer)
+        .await
+        .map_err(db)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn duplicate_blobs(&self, limit: u32) -> Result<Vec<Vec<BlobRecord>>> {
+        let groups: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT tenant_id, blake3, size FROM blobs
+             WHERE state = 'active' AND health IN ('healthy', 'unverified')
+             GROUP BY tenant_id, blake3, size HAVING COUNT(*) > 1 LIMIT ?",
+        )
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?;
+        let mut out = Vec::with_capacity(groups.len());
+        for (tenant, blake3, size) in groups {
+            let members = sqlx::query(AssertSqlSafe(format!(
+                "SELECT {BLOB_COLUMNS} FROM blobs
+                 WHERE tenant_id = ? AND blake3 = ? AND size = ? AND state = 'active'
+                   AND health IN ('healthy', 'unverified')
+                 ORDER BY ref_count DESC, created_at"
+            )))
+            .bind(tenant)
+            .bind(blake3)
+            .bind(size)
+            .fetch_all(&self.reader)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(blob_from_row)
+            .collect::<Result<Vec<_>>>()?;
+            out.push(members);
+        }
+        Ok(out)
+    }
+
+    async fn merge_blob(&self, keep: &BlobId, duplicate: &BlobId) -> Result<u64> {
+        let now = now_ms();
+        let mut tx = self.begin().await?;
+        let same: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM blobs k JOIN blobs d
+               ON d.tenant_id = k.tenant_id AND d.blake3 = k.blake3 AND d.size = k.size
+             WHERE k.id = ? AND d.id = ? AND k.state = 'active' AND d.state = 'active'",
+        )
+        .bind(keep.as_str())
+        .bind(duplicate.as_str())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        if same.is_none() {
+            return Ok(0);
+        }
+        let mut moved = 0;
+        for table in ["version_segments", "multipart_parts", "object_variants"] {
+            moved += sqlx::query(AssertSqlSafe(format!(
+                "UPDATE {table} SET blob_id = ? WHERE blob_id = ?"
+            )))
+            .bind(keep.as_str())
+            .bind(duplicate.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?
+            .rows_affected();
+        }
+        sqlx::query("UPDATE blobs SET ref_count = ref_count + ?, updated_at = ? WHERE id = ?")
+            .bind(moved as i64)
+            .bind(now)
+            .bind(keep.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        sqlx::query("UPDATE blobs SET ref_count = 0, updated_at = ? WHERE id = ?")
+            .bind(now)
+            .bind(duplicate.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(moved)
+    }
+
+    async fn find_blob(
+        &self,
+        tenant_id: &TenantId,
+        blake3: &str,
+        size: u64,
+    ) -> Result<Option<BlobRecord>> {
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {BLOB_COLUMNS} FROM blobs
+             WHERE tenant_id = ? AND blake3 = ? AND size = ? AND state = 'active'
+               AND health IN ('healthy', 'unverified')
+             ORDER BY ref_count DESC LIMIT 1"
+        )))
+        .bind(tenant_id.as_str())
+        .bind(blake3)
+        .bind(size as i64)
+        .fetch_optional(&self.reader)
+        .await
+        .map_err(db)?;
+        row.as_ref().map(blob_from_row).transpose()
     }
 
     async fn delete_pending_blob(&self, id: &BlobId) -> Result<()> {
@@ -1643,7 +1848,8 @@ impl MetadataStore for SqliteMetadataStore {
     async fn list_variants(&self, version_seq: i64) -> Result<Vec<VariantRecord>> {
         sqlx::query(
             "SELECT v.version_seq, v.name, v.blob_id, v.content_type, v.format, v.width, v.height,
-                 v.size, v.etag, v.policy_version, v.created_at, b.blake3, b.health
+                 v.size, v.etag, v.policy_version, v.created_at, b.blake3, b.health, b.format,
+                 b.key_id, b.wrapped_key
              FROM object_variants v JOIN blobs b ON b.id = v.blob_id
              WHERE v.version_seq = ? ORDER BY v.name",
         )
@@ -1876,9 +2082,9 @@ impl MetadataStore for SqliteMetadataStore {
                 .map_err(db)?
                 .rows_affected();
             if updated != 1 {
-                return Err(StorageError::internal(format!(
-                    "blob {blob_id} is not available for referencing"
-                )));
+                return Err(StorageError::BlobUnavailable {
+                    blob_id: blob_id.to_string(),
+                });
             }
             sqlx::query(
                 "INSERT INTO version_segments (version_seq, ordinal, blob_id) VALUES (?, ?, ?)",
@@ -1963,7 +2169,8 @@ impl MetadataStore for SqliteMetadataStore {
         };
         let mut version = version_from_row(&row)?;
         let segments = sqlx::query(
-            "SELECT s.blob_id, b.size, b.blake3, b.health FROM version_segments s
+            "SELECT s.blob_id, b.size, b.blake3, b.health, b.format, b.key_id, b.wrapped_key
+             FROM version_segments s
              JOIN blobs b ON b.id = s.blob_id
              WHERE s.version_seq = ? ORDER BY s.ordinal",
         )
@@ -1983,6 +2190,8 @@ impl MetadataStore for SqliteMetadataStore {
                     blake3: r.try_get(2).map_err(db)?,
                     health: BlobHealthState::parse(&r.try_get::<String, _>(3).map_err(db)?)
                         .ok_or_else(|| StorageError::internal("invalid blob health in metadata"))?,
+                    format: blob_format(r, "format")?,
+                    key: wrapped_key(r, "key_id", "wrapped_key")?,
                 })
             })
             .collect::<Result<_>>()?;

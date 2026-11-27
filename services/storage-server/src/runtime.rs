@@ -16,7 +16,7 @@ use storage_auth::secrets::{self, MASTER_KEY_LEN};
 use storage_auth::{CredentialStore, SecretSealer};
 use storage_core::audit::{Actor, AuditEvent, AuditLog, actions};
 use storage_core::governor::{GovernorLimits, TransferGovernor};
-use storage_core::ports::{BlobStore, MetadataStore};
+use storage_core::ports::{BlobStore, KeyProvider, MetadataStore};
 use storage_core::types::{Role, TenantId, UserId};
 use storage_core::{CoreLimits, StorageCore};
 use storage_engine::{Durability, FsBlobStore, FsBlobStoreConfig};
@@ -36,6 +36,8 @@ pub struct Runtime {
     pub credentials: Arc<CredentialStore>,
     pub governor: Arc<TransferGovernor>,
     pub audit: Arc<AuditLog>,
+    /// KEK provider (when encryption is configured or was used before).
+    pub keys: Option<Arc<dyn KeyProvider>>,
     pub tenant: TenantId,
     pub user: UserId,
     /// Exclusive lock on the data directory while serving.
@@ -64,6 +66,48 @@ fn lock_data_dir(data_dir: &Path) -> anyhow::Result<File> {
         );
     }
     Ok(file)
+}
+
+/// The KEK provider: when encryption is on, or when a local keyring exists
+/// (encrypted blobs must stay readable after turning encryption off).
+async fn key_provider(
+    config: &Config,
+    master_key: &[u8; MASTER_KEY_LEN],
+) -> anyhow::Result<Option<Arc<dyn KeyProvider>>> {
+    let encryption = &config.encryption;
+    match encryption.provider.as_str() {
+        "vault" if encryption.enabled || encryption.vault.token.is_some() => {
+            let vault = &encryption.vault;
+            let token = vault
+                .token
+                .as_ref()
+                .context("encryption.vault.token is not set")?;
+            let transit = storage_kms::VaultTransit::new(storage_kms::VaultConfig {
+                address: vault.address.clone(),
+                token: token.expose().to_owned(),
+                mount: vault.mount.clone(),
+                key: vault.key.clone(),
+                namespace: vault.namespace.clone(),
+                ca_file: vault.ca_file.clone(),
+                timeout: Duration::from_secs(vault.timeout_secs.max(1)),
+            })?;
+            transit
+                .ensure_key()
+                .await
+                .context("cannot reach the Vault Transit key")?;
+            Ok(Some(Arc::new(transit)))
+        }
+        "local" => {
+            let dir = config.storage.data_dir.join("keys").join("kek");
+            if !encryption.enabled && !dir.exists() {
+                return Ok(None);
+            }
+            let ring = storage_kms::LocalKeyring::open(&dir, master_key)
+                .context("cannot open the local KEK keyring")?;
+            Ok(Some(Arc::new(ring)))
+        }
+        _ => Ok(None),
+    }
 }
 
 fn decode_master_key(encoded: &str, source: &str) -> anyhow::Result<[u8; MASTER_KEY_LEN]> {
@@ -153,6 +197,7 @@ impl Runtime {
             .await
             .context("cannot open metadata store")?,
         );
+        let keys = key_provider(&config, &master_key).await?;
         let blobs = Arc::new(
             FsBlobStore::open(FsBlobStoreConfig {
                 root: config.blob_root(),
@@ -164,6 +209,15 @@ impl Runtime {
                 read_buffer_size: config.storage.read_buffer_bytes,
                 write_queue_depth: config.storage.write_queue_depth,
                 min_free_bytes: config.storage.min_free_bytes,
+                compression: config.storage.compression.enabled.then_some(
+                    storage_engine::framed::Compression {
+                        level: config.storage.compression.level,
+                        min_ratio: config.storage.compression.min_ratio,
+                    },
+                ),
+                block_size: config.storage.compression.block_size_kib * 1024,
+                keys: keys.clone(),
+                encrypt: config.encryption.enabled,
             })
             .await
             .context("cannot open blob store")?,
@@ -183,6 +237,7 @@ impl Runtime {
                 min_part_size: config.storage.min_part_size,
                 max_parts: 10_000,
                 verify_on_read: config.storage.verify_on_read,
+                dedup: config.storage.dedup,
             },
             config.server.region.clone(),
         ));
@@ -209,6 +264,7 @@ impl Runtime {
             credentials,
             governor,
             audit,
+            keys,
             tenant,
             user,
             _lock: lock,

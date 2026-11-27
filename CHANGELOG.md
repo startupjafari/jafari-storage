@@ -6,6 +6,43 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Added (Stage 4)
+
+- Framed blob format `JSB1` (migration `0008`: `blobs.format`, `key_id`,
+  `wrapped_key`, `stored_size`): fixed plaintext blocks with an index and
+  footer, so ranges decode only the blocks they touch. Raw blobs remain
+  readable unchanged.
+- Compression: Zstandard per block for compressible content types (text,
+  JSON, XML, CSV, logs…), kept only where a block shrinks below
+  `min_ratio`. Config `[storage.compression]`; gauge `jafari_stored_bytes`.
+- Encryption at rest: per-blob data keys, AES-256-GCM per block bound to
+  the blob id, block index and flags; data keys wrapped by a KEK from the
+  new `storage-kms` crate — local keyring (KEKs sealed by the master key)
+  or HashiCorp Vault Transit. KEK rotation re-wraps data keys in metadata
+  only; background re-wrap loop. Admin `GET /admin/v1/encryption`,
+  `POST /admin/v1/encryption/rotate` (audited `encryption.kek.rotate`),
+  `POST /admin/v1/encryption/rewrap`; CLI
+  `jafari-storage encryption status|rotate|rewrap`. Config `[encryption]`.
+- Deduplication within the tenant: identical uploads (BLAKE3 + size) share
+  one blob (`[storage] dedup`, on by default); safe against concurrent GC.
+- Reconciliation (migration `0009`): hourly reference-count repair and
+  merging of duplicate blobs; `POST /admin/v1/reconcile`.
+- Delta transfer: JTP FastCDC v1, `POST /jtp/v1/chunks/query`,
+  `PUT|GET /jtp/v1/chunks/{hash}` (server-verified BLAKE3),
+  `POST /jtp/v1/delta/commit`, `GET /jtp/v1/delta/{bucket}/{key}` (chunk
+  manifest). Capability `deltaTransfer: true` and a `chunking` block.
+- Resumable uploads: `POST /jtp/v1/uploads`, `PUT …/parts/{n}` (any part
+  size), `GET`, `POST …/complete`, `DELETE`. Capability
+  `resumableUpload: true`.
+- Prefetch budgets from the governor mode (`GET /jtp/v1/prefetch`,
+  `x-jafari-prefetch` on delivery and manifest responses); manifest
+  `ETag`/`304`; `immutable` caching for delivery addressed by `versionId`.
+- SDKs in `sdks/`: Rust (`jafari-sdk`), JavaScript (`@jafari/storage`, with
+  `PrefetchScheduler`), Python, Go, Kotlin and Swift — delta upload and
+  download, resumable uploads, manifests, presigned delivery URLs, prefetch
+  budgets; shared CDC vectors (`sdks/cdc-vectors.json`) and an end-to-end
+  harness (`sdks/e2e-server.sh`).
+
 ### Added (Stage 3)
 
 - Resource Governor v2: cgroup-aware CPU/memory, disk and latency signals

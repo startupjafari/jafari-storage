@@ -22,6 +22,7 @@ use crate::{S3State, SecureTransport, access, security};
 /// object of a deletion plan) without re-verifying the signature.
 pub struct Caller {
     state: Arc<S3State>,
+    auth: crate::auth::Authenticated,
     pub principal: Option<Principal>,
     pub client_ip: Option<IpAddr>,
     secure: bool,
@@ -54,7 +55,8 @@ pub async fn authenticate_caller(
         }
         Ok(Caller {
             state: state.clone(),
-            principal: auth.principal,
+            principal: auth.principal.clone(),
+            auth,
             client_ip: ip,
             secure: parts.extensions.get::<SecureTransport>().is_some(),
             query: Query::parse(parts.uri.query().unwrap_or(""))?,
@@ -152,5 +154,23 @@ impl Caller {
 
     pub fn state(&self) -> &Arc<S3State> {
         &self.state
+    }
+
+    /// The request body as the core consumes it: decoded (`aws-chunked`),
+    /// length-checked, with the integrity the client signed (payload
+    /// SHA-256, `Content-MD5`, `x-amz-checksum-*`).
+    pub fn payload(
+        &self,
+        body: axum::body::Body,
+    ) -> Result<
+        (
+            storage_core::types::ByteStream,
+            Option<u64>,
+            storage_core::object::PayloadIntegrity,
+        ),
+        S3Error,
+    > {
+        let payload = crate::auth::prepare_payload(body, &self.parts.headers, &self.auth)?;
+        Ok((payload.stream, payload.length, payload.integrity))
     }
 }

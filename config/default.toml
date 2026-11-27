@@ -58,6 +58,16 @@ max_part_size = 5368709120        # 5 GiB
 min_part_size = 5242880           # 5 MiB (all parts except the last)
 read_buffer_bytes = 262144
 write_queue_depth = 8
+# Store identical content (same BLAKE3 and size) once per tenant.
+dedup = true
+
+[storage.compression]
+# zstd per block for compressible content types (text, JSON, XML, CSV, …).
+# Affects new blobs only; existing blobs stay readable either way.
+enabled = true
+level = 3                 # 1-19
+min_ratio = 0.9           # keep a block compressed only if it shrinks to <= 90 %
+block_size_kib = 256      # range reads decode whole blocks
 
 [metadata]
 backend = "sqlite"
@@ -72,6 +82,24 @@ journal_batch = 64
 # master_key_file = "./data/keys/master.key"   # default; generated on first start
 max_clock_skew_secs = 900
 credential_cache_ttl_secs = 30
+
+[encryption]
+# Envelope encryption at rest (AES-256-GCM per block, a data key per blob,
+# wrapped by a KEK). New blobs only; existing blobs stay readable.
+enabled = false
+provider = "local"        # local: KEKs in <data_dir>/keys/kek, sealed by the master key
+                          # vault: HashiCorp Vault Transit ([encryption.vault])
+rewrap_interval_secs = 3600   # re-wrap data keys of older KEKs in the background
+rewrap_batch = 10000
+
+[encryption.vault]
+address = "http://127.0.0.1:8200"
+# token = ""              # prefer JAFARI_ENCRYPTION__VAULT__TOKEN
+mount = "transit"
+key = "jafari-storage"    # created (aes256-gcm96) if missing
+# namespace = ""          # Vault Enterprise
+# ca_file = "/etc/ssl/vault-ca.pem"
+timeout_secs = 10
 
 [governor.transfer]
 max_concurrent_uploads = 128

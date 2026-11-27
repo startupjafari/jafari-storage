@@ -87,8 +87,8 @@ async fn insert_all(writer: &SqlitePool, blobs: &[&NewBlob]) -> Result<()> {
     for blob in blobs {
         sqlx::query(
             "INSERT INTO blobs (id, tenant_id, size, blake3, state, ref_count, created_at, updated_at,
-                                health, verified_at)
-             VALUES (?, ?, ?, ?, 'pending', 0, ?, ?, 'healthy', ?)",
+                                health, verified_at, format, key_id, wrapped_key, stored_size)
+             VALUES (?, ?, ?, ?, 'pending', 0, ?, ?, 'healthy', ?, ?, ?, ?, ?)",
         )
         .bind(blob.id.as_str())
         .bind(blob.tenant_id.as_str())
@@ -97,6 +97,10 @@ async fn insert_all(writer: &SqlitePool, blobs: &[&NewBlob]) -> Result<()> {
         .bind(now)
         .bind(now)
         .bind(now)
+        .bind(blob.format.as_str())
+        .bind(blob.key.as_ref().map(|k| k.key_id.as_str()))
+        .bind(blob.key.as_ref().map(|k| k.wrapped.as_slice()))
+        .bind((blob.stored_size != blob.size).then_some(blob.stored_size as i64))
         .execute(&mut *tx)
         .await
         .map_err(db)?;

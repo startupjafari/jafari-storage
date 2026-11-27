@@ -37,14 +37,18 @@ processes later without changing the core.
 |---|---|---|
 | `storage-core` | Domain model, invariants, **ports** (`MetadataStore`, `BlobStore`), services (`StorageCore`), listing algorithm, governor, events, intents, object graph, delivery selection | media (profile types) |
 | `storage-checksum` | S3 checksums (CRC32/CRC32C/CRC64NVME/SHA1/SHA256), BLAKE3/MD5/SHA-256 helpers | core |
-| `storage-engine` | `FsBlobStore`: streaming staged writes, atomic placement, verified reads, recovery | core, checksum |
+| `storage-engine` | `FsBlobStore`: streaming staged writes, atomic placement, verified reads, recovery; the framed blob format (block compression, chunked AEAD) | core, checksum |
+| `storage-kms` | Key providers for envelope encryption: local keyring (KEKs sealed by the master key), HashiCorp Vault Transit | core |
 | `storage-metadata` | `SqliteMetadataStore`: schema, migrations, transactional operations | core |
 | `storage-auth` | SigV4 (header, presigned, `aws-chunked`), sealed secrets, credential cache, policies | core |
 | `storage-s3` | S3 routing, operation handlers, XML, error mapping | core, auth, checksum |
 | `storage-media` | Media Engine: sandboxed libvips/FFmpeg processes (prlimit, network namespace, timeouts, pixel limits), bounded image/video profiles, BlurHash/ThumbHash | — |
-| `storage-jtp` | JTP resources (relations, graph, deletion plans, intents, manifests, delivery) authenticated through the S3 gateway | core, auth, s3 |
+| `storage-jtp` | JTP resources (relations, graph, deletion plans, intents, manifests, delivery, chunks/delta, resumable uploads, prefetch) authenticated through the S3 gateway | core, auth, s3 |
 | `storage-api` | Gateway: data/admin routers, connection loop, TLS, metrics exporter | core, auth, s3, jtp |
 | `storage-server` | Config, bootstrap, recovery, maintenance loops, `jafari-storage` binary | all |
+
+Client SDKs live in `sdks/` (Rust, JavaScript, Python, Go, Kotlin, Swift);
+they are not workspace crates and only speak S3 and JTP over HTTP (§11).
 
 **Deviation from the target tree (spec §8):** the `MetadataStore` trait lives
 in `storage-core/src/ports`, not in `storage-metadata/src/traits`. The core
@@ -102,13 +106,59 @@ blob rolled back by a stale-pending sweep can never be committed later.
 ├── staging/<blob id>.tmp          in-flight writes only
 ├── quarantine/<blob id>[.<ms>]    corrupted blobs moved aside by the scrubber
 ├── metadata/jafari.db             SQLite (WAL)
-├── keys/master.key                0600, seals access-key secrets
+├── keys/master.key                0600, seals access-key secrets and local KEKs
+├── keys/kek/<n>.kek               local key-encryption keys (sealed), when used
 └── .lock                          exclusive lock held by the serving process
 ```
 
 User input never reaches a path: names derive from validated random blob ids
 (`[0-9a-f]{32}`), so path traversal and name collisions are impossible by
 construction.
+
+### Blob formats: compression and encryption
+
+A blob is stored either **raw** (the bytes as uploaded) or **framed**
+(`JSB1`), recorded per blob in `blobs.format` together with the wrapped data
+key. Framed blobs keep ranges cheap: content is cut into fixed plaintext
+blocks (`compression.block_size_kib`, 256 KiB), each compressed and/or
+sealed independently, and an index locates any block without reading the
+others.
+
+```text
+header (16 B)  "JSB1" · version 1 · flags (bit0 encrypted) · block size
+block i        flag u8 (bit0 zstd) · payload [· 16-byte GCM tag]
+index          u32 stored length per block
+footer (32 B)  plaintext size · block count · index offset · block size · "JSBF"
+```
+
+* **Compression** (zstd, `compression.level`) applies to compressible
+  content types only (text, JSON, XML, CSV, logs, …; never images, video,
+  archives). A block stays compressed only when it shrinks to
+  `min_ratio` (0.9) or less; after an incompressible first block the writer
+  stops trying. Blocks therefore mix compressed and stored payloads.
+* **Encryption at rest** is envelope encryption. Every blob gets a random
+  256-bit data key (DEK); each block is sealed with AES-256-GCM, nonce =
+  `0⁴ ‖ block index (BE)`, AAD = `blob id ‖ block index ‖ last-block flag ‖
+  block flag`, so blocks cannot be reordered, truncated, moved between blobs
+  or have their compression flag flipped. The DEK is wrapped by a
+  key-encryption key (KEK) from a `KeyProvider` and stored as
+  `(key_id, wrapped_key)`; plaintext DEKs never touch the disk.
+* **Key providers**: `local` keeps KEKs in `keys/kek/<n>.kek`, sealed by the
+  master key (key id `local:<n>`); `vault` uses HashiCorp Vault Transit
+  (`vault:<key>:v<N>`; the blob binding is part of the wrapped plaintext,
+  since Transit has no AAD for non-derived keys).
+* **Rotation** creates a new KEK and **re-wraps** older data keys in
+  metadata only (compare-and-set per blob); data files are never rewritten.
+  A background loop re-wraps continuously (`rewrap_interval_secs`), and
+  `jafari-storage encryption rotate|rewrap|status` does it offline.
+* Turning encryption off keeps old blobs readable (their key ids stay
+  resolvable) and stores new blobs unencrypted; turning compression off
+  likewise only affects new blobs.
+
+Reads of a framed blob decode only the blocks a range touches, on a
+blocking thread feeding a bounded channel. Verification (reads, scrubbing)
+hashes the decoded plaintext, so integrity always refers to what the client
+uploaded; `stored_size` tracks the bytes on disk (`jafari_stored_bytes`).
 
 ## 3. Read path
 
@@ -168,6 +218,31 @@ The GC **claims** candidates with a single `UPDATE … RETURNING` (active,
 then purges the rows. A concurrent copy can only reference `active` blobs,
 so it cannot resurrect a blob being deleted. The grace period protects reads
 that resolved metadata just before the last reference disappeared.
+
+### Deduplication and the chunk registry
+
+**Object-level.** Ingest computes BLAKE3 while staging; before journalling
+it looks up an `active` blob of the same tenant with the same hash and size
+(`idx_blobs_content`). On a hit the staged copy is discarded and the new
+version references the existing blob (`ref_count + 1` in the commit
+transaction). Dedup never crosses tenants, so it cannot reveal another
+tenant's content. If GC claims the blob between lookup and commit, the
+commit fails with `BlobUnavailable` and ingest falls back to placing its own
+staged copy — a reference to a `deleting` blob is never made.
+
+**Chunk-level (delta transfer).** The same tenant-scoped blob table is the
+chunk registry: JTP chunks are blobs addressed by BLAKE3. An uploaded chunk
+is activated with `ref_count = 0` (it survives the GC grace period, long
+enough to commit), and `delta/commit` builds a version whose segments are
+existing blobs, in order. Chunks shared by versions or objects are stored
+once.
+
+**Reconciliation** (hourly, and `POST /admin/v1/reconcile`) is the safety
+net for both: it recomputes `ref_count` from `version_segments`,
+`multipart_parts` and `object_variants` and fixes drift with
+compare-and-set, then merges duplicate active blobs of a tenant (same hash
+and size, e.g. from concurrent uploads) by repointing references to one
+survivor; the others reach `ref_count = 0` and are collected normally.
 
 ## 5. Listing
 
@@ -423,6 +498,26 @@ that exact job (`claim_job`) and runs it inline through the server's
 Delivered bytes hold a download permit of the transfer governor for the
 whole stream.
 
+### Delta transfer, resumable uploads and prefetch
+
+Delta transfer (JTP §9) is a thin layer over the chunk registry above:
+`chunks/query` looks blobs up by (tenant, hash, size); `PUT chunks/{hash}`
+runs the normal ingest path (staging, fsync, journal) with dedup on and
+refuses content whose BLAKE3 differs from the name; `delta/commit` commits a
+version of `Existing` segments in one transaction, so an object made of
+chunks is indistinguishable from a multipart object for S3 reads, copies,
+scrubbing and GC. Downloads read the version's segments as a chunk manifest
+and serve single chunks only through a version the caller can read.
+
+Resumable uploads (JTP §10) are multipart uploads addressed by id with the
+5 MiB part minimum lifted (`allow_small_parts`); the session's status is the
+list of received parts, so any client can resume.
+
+Prefetch budgets (JTP §11) are a pure function of the adaptive governor's
+mode, returned by `GET /jtp/v1/prefetch` and attached as
+`x-jafari-prefetch` to delivery and manifest responses; clients back off as
+the node approaches protection.
+
 ## 9. Events
 
 Mutations append to `outbox_events` **in the same transaction**, so an event
@@ -441,3 +536,25 @@ integration point for the Intent engine, the media workers and indexing.
 * Security counters: `jafari_auth_failures_total`, `jafari_rate_limited_total`
   (`reason` = `key` / `auth-failures`), `jafari_audit_events_total`,
   `jafari_audit_write_failures_total`.
+* Data at rest and transfer: `jafari_stored_bytes` (on disk, after
+  compression), `jafari_delta_chunks_total` (`outcome` = stored/existing),
+  `jafari_delta_commits_total`.
+
+## 11. SDKs
+
+`sdks/` holds one SDK per language; each is self-contained (no generated
+code) and speaks S3 for plain object access and JTP for the rest.
+
+| SDK | Package | Notes |
+|---|---|---|
+| Rust | `jafari-sdk` (`sdks/rust`) | async, `reqwest`; writes `sdks/cdc-vectors.json` |
+| JavaScript | `@jafari/storage` (`sdks/js`) | browsers and Node 18+, `PrefetchScheduler` |
+| Python | `jafari-storage` (`sdks/python`) | Python 3.9+, sync, standard-library HTTP, `blake3` |
+| Go | `sdks/go` | standard library, `lukechampine.com/blake3` |
+| Kotlin | `sdks/kotlin` | JVM 21, `java.net.http`, Bouncy Castle BLAKE3 |
+| Swift | `sdks/swift` | Swift 5.9+, macOS/iOS/Linux, pure-Swift BLAKE3 |
+
+Every SDK implements JTP FastCDC v1 and is tested against the shared vectors
+(identical chunk boundaries everywhere, so content uploaded from one
+language deduplicates against another), SigV4 against the AWS reference
+example, and an end-to-end suite against a live node (`sdks/e2e-server.sh`).

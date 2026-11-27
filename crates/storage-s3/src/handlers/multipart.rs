@@ -155,6 +155,7 @@ pub async fn complete(call: Call<'_>, body: Body) -> Result<Response, S3Error> {
                     .collect(),
                 precondition,
                 expected_checksum,
+                allow_small_parts: false,
             },
         )
         .await?;

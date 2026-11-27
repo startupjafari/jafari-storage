@@ -10,8 +10,10 @@ members = [
     "crates/storage-api",
     "crates/storage-jtp",
     "crates/storage-media",
+    "crates/storage-kms",
     "services/storage-server",
     "tests/s3-compatibility",
+    "sdks/rust",
 ]
 default-members = ["services/storage-server"]
 # Fuzz targets build with nightly + sanitizers in their own workspace.
@@ -37,6 +39,7 @@ storage-s3 = { path = "crates/storage-s3" }
 storage-api = { path = "crates/storage-api" }
 storage-jtp = { path = "crates/storage-jtp" }
 storage-media = { path = "crates/storage-media" }
+storage-kms = { path = "crates/storage-kms" }
 storage-server = { path = "services/storage-server" }
 
 # Async runtime & HTTP
@@ -93,6 +96,7 @@ crc32c = "0.6.9"
 crc64fast-nvme = "1.2"
 aes-gcm = "0.11"
 getrandom = "0.4"
+zstd = { version = "0.13", default-features = false }
 percent-encoding = "2.3"
 
 # CLI

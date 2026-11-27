@@ -59,6 +59,8 @@ pub struct CompleteUploadInput {
     /// Whole-object checksum the client claims (`x-amz-checksum-*` on the
     /// completion request), checked against the composite of the parts.
     pub expected_checksum: Option<ObjectChecksum>,
+    /// JTP resumable uploads: parts of any size (S3 requires 5 MiB).
+    pub allow_small_parts: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -203,7 +205,8 @@ impl StorageCore {
             )));
         }
         let bucket = self.bucket_for(ctx, &input.bucket).await?;
-        self.upload_for(ctx, &bucket, &input.key, &input.upload_id)
+        let upload = self
+            .upload_for(ctx, &bucket, &input.key, &input.upload_id)
             .await?;
         // Parts count once the upload completes; only a part that can
         // never fit is refused here.
@@ -217,6 +220,10 @@ impl StorageCore {
                 input.content_length,
                 self.limits.max_part_size,
                 &input.integrity,
+                crate::service::IngestHints {
+                    content_type: upload.attributes.content_type.as_deref(),
+                    dedup: false,
+                },
             )
             .await?;
         let etag = hex::encode(ingested.md5);
@@ -285,9 +292,10 @@ impl StorageCore {
             chosen.push(*part);
         }
         let last = chosen.len() - 1;
-        if chosen[..last]
-            .iter()
-            .any(|p| p.size < self.limits.min_part_size)
+        if !input.allow_small_parts
+            && chosen[..last]
+                .iter()
+                .any(|p| p.size < self.limits.min_part_size)
         {
             return Err(StorageError::EntityTooSmall);
         }
@@ -389,6 +397,34 @@ impl StorageCore {
             bucket,
             checksum,
         })
+    }
+
+    /// A resumable upload session: the upload, its bucket name and every
+    /// part received so far.
+    pub async fn upload_session(
+        &self,
+        ctx: &RequestContext,
+        upload_id: &str,
+    ) -> Result<(Bucket, MultipartUpload, Vec<MultipartPart>)> {
+        let upload = self
+            .meta
+            .get_upload(upload_id)
+            .await?
+            .filter(|u| u.tenant_id == ctx.tenant_id)
+            .ok_or_else(|| StorageError::NoSuchUpload {
+                upload_id: upload_id.to_owned(),
+            })?;
+        let bucket = self
+            .meta
+            .list_buckets(Some(&ctx.tenant_id))
+            .await?
+            .into_iter()
+            .find(|b| b.id == upload.bucket_id)
+            .ok_or_else(|| StorageError::NoSuchUpload {
+                upload_id: upload_id.to_owned(),
+            })?;
+        let parts = self.all_parts(upload_id).await?;
+        Ok((bucket, upload, parts))
     }
 
     async fn all_parts(&self, upload_id: &str) -> Result<Vec<MultipartPart>> {

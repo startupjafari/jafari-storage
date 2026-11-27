@@ -16,11 +16,11 @@ Section numbers (§) refer to the product specification. Status:
 | Secrets sealed at rest, roles, bucket scopes, separate admin plane (§28) | ✅ | Audit log ✅; OIDC, RBAC tables ⬜ |
 | Resource governor — transfer admission & load shedding (§17) | ✅ | Adaptive modes and priority classes (Stage 3) |
 | Transactional outbox + dispatcher (§12.5) | ✅ | |
-| Garbage collection with grace period, multipart expiry (§16.5, §29) | ✅ | Mark-and-sweep reconciliation ⬜ |
+| Garbage collection with grace period, multipart expiry (§16.5, §29) | ✅ | Reference-count reconciliation and duplicate merging (Stage 4) |
 | Integrity scrubber (§21) | ✅ | Periodic, governor-throttled scrubbing, health passports, quarantine (Stage 2) |
 | Metrics, health, structured logs (§5.7) | ✅ | OpenTelemetry tracing export ⬜ |
 | Docker, Compose, systemd, CI (§5.7) | ✅ | Helm/Kubernetes ⬜ |
-| JTP capabilities endpoint, JTP-SPEC draft (§24) | 🟡 | Intents, manifests, delivery, relations implemented in Stage 3; uploads, delta ⬜ |
+| JTP capabilities endpoint, JTP-SPEC draft (§24) | ✅ | Intents, manifests, delivery, relations (Stage 3); uploads, delta, prefetch (Stage 4); health passports, search ⬜ |
 
 ## Stage 2 — Production hardening for StudentHub — ✅ complete
 
@@ -45,14 +45,15 @@ Section numbers (§) refer to the product specification. Status:
 - ✅ **Object Graph** (§16): `object_relations` table, bounded traversal, cycle checks, safe-deletion planning with dry run.
 - ✅ **Resource Governor v2** (§17): EMA-smoothed signals, Performance/Balanced/Protection/Critical/Recovery modes with hysteresis, priority classes 0–4, cgroup awareness.
 
-## Stage 4 — Transfer efficiency
+## Stage 4 — Transfer efficiency — ✅ complete
 
-- **Delta Transfer** (§14): FastCDC (256 KiB / 1 MiB / 4 MiB starting parameters, tuned by benchmarks), chunk manifests, tenant-scoped chunk registry, JTP `/delta`.
-- **Deduplication** (§26): object-level and chunk-level within a tenant scope, with reference-counted registries and background reconciliation.
-- **Compression** (§27): Zstandard for compressible types, with a block layout that preserves range reads.
-- **Encryption at rest** (§28): envelope encryption (DEK/KEK), chunked AEAD with range support, KMS integration, key rotation.
-- Resumable uploads (JTP `/uploads`), client cache negotiation and prefetch budgets (§15, §24).
-- SDKs (§8): JavaScript (with prefetch scheduler), Rust, Python; then Go, Swift, Kotlin.
+- ✅ **Delta Transfer** (§14): JTP FastCDC v1 (256 KiB / 1 MiB / 4 MiB, shared conformance vectors), chunk manifests, tenant-scoped chunk registry, JTP `/chunks` and `/delta`.
+- ✅ **Deduplication** (§26): object-level and chunk-level within the tenant, reference-counted blobs, hourly reconciliation (ref-count repair, duplicate merging).
+- ✅ **Compression** (§27): Zstandard for compressible types in a framed block layout that keeps range reads cheap.
+- ✅ **Encryption at rest** (§28): envelope encryption (per-blob DEK, KEK), AES-256-GCM per block with range support, local keyring and HashiCorp Vault Transit, KEK rotation with metadata-only re-wrapping.
+- ✅ Resumable uploads (JTP `/uploads`), cache negotiation (manifest ETags, immutable versioned variants and chunks) and prefetch budgets (§15, §24).
+- ✅ SDKs (§8): Rust, JavaScript (with prefetch scheduler), Python, Go, Swift, Kotlin — CDC parity, SigV4 and end-to-end tests. Publishing to registries ⬜.
+- Follow-ups: AWS KMS / GCP KMS providers ⬜; tuning the CDC profile with production benchmarks ⬜.
 
 ## Stage 5 — Scale-out
 

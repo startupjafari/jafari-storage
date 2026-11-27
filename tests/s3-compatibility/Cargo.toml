@@ -9,6 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dev-dependencies]
+jafari-sdk = { path = "../../sdks/rust" }
+blake3.workspace = true
 storage-server.workspace = true
 storage-core.workspace = true
 storage-auth.workspace = true

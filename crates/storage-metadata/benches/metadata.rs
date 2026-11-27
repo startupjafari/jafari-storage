@@ -55,6 +55,9 @@ fn new_blob(tenant: &TenantId) -> NewBlob {
         tenant_id: tenant.clone(),
         size: 1024,
         blake3: "00".repeat(32),
+        format: Default::default(),
+        key: None,
+        stored_size: 1024,
     }
 }
 

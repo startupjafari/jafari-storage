@@ -87,6 +87,11 @@ enum Command {
         #[command(subcommand)]
         command: QuotaCommand,
     },
+    /// Encryption at rest: status, KEK rotation, data-key re-wrapping.
+    Encryption {
+        #[command(subcommand)]
+        command: EncryptionCommand,
+    },
     /// Show the security audit log, newest first.
     Audit {
         /// Exact action, or an area such as `access-key.` or `bucket.*`.
@@ -107,6 +112,17 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum EncryptionCommand {
+    /// Provider, current KEK, blobs per KEK, compression savings.
+    Status,
+    /// Create a new KEK version and re-wrap every data key under it
+    /// (server stopped; use POST /admin/v1/encryption/rotate while it runs).
+    Rotate,
+    /// Re-wrap data keys still under an older KEK (server stopped).
+    Rewrap,
 }
 
 #[derive(clap::Args)]
@@ -575,6 +591,55 @@ async fn execute(command: Command, config: Config) -> anyhow::Result<ExitCode> {
             rt.audit.record(event).await;
             let entry = rt.metadata.scope_usage(&scope).await?;
             println!("{}", storage_api::usage_json(&entry));
+            rt.close().await;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Encryption { command } => {
+            let exclusive = !matches!(command, EncryptionCommand::Status);
+            let rt = Runtime::open(config, exclusive).await?;
+            let Some(keys) = rt.keys.clone() else {
+                println!("encryption at rest is not configured (see [encryption])");
+                rt.close().await;
+                return Ok(ExitCode::SUCCESS);
+            };
+            if matches!(command, EncryptionCommand::Rotate) {
+                let id = keys.rotate().await?;
+                rt.audit
+                    .record(AuditEvent::success(cli_actor(), actions::KEK_ROTATE, &id))
+                    .await;
+                println!("new KEK: {id}");
+            }
+            if !matches!(command, EncryptionCommand::Status) {
+                let report = rt.core.rewrap_keys(keys.as_ref(), u64::MAX).await?;
+                println!(
+                    "re-wrapped {} data keys under {} ({} failed)",
+                    report.rewrapped, report.current_key_id, report.failed
+                );
+            }
+            let current = keys.current_key_id().await?;
+            println!(
+                "provider {} · new blobs {} · current KEK {current}",
+                keys.name(),
+                if rt.config.encryption.enabled {
+                    "encrypted"
+                } else {
+                    "not encrypted"
+                }
+            );
+            for (key, blobs, bytes) in rt.metadata.key_usage().await? {
+                let label = key.as_deref().unwrap_or("(not encrypted)");
+                let mark = if key.as_deref() == Some(current.as_str()) {
+                    "  ← current"
+                } else {
+                    ""
+                };
+                println!("  {label:<28} {blobs:>10} blobs {bytes:>16} bytes{mark}");
+            }
+            let stats = rt.metadata.stats().await?;
+            println!(
+                "logical {} bytes · on disk {} bytes",
+                stats.blob_bytes, stats.stored_bytes
+            );
             rt.close().await;
             Ok(ExitCode::SUCCESS)
         }

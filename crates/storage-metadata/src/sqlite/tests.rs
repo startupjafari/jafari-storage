@@ -56,6 +56,9 @@ impl Fixture {
                 tenant_id: self.tenant.clone(),
                 size: 10,
                 blake3: "00".into(),
+                format: Default::default(),
+                key: None,
+                stored_size: 10,
             })
             .await
             .unwrap();
@@ -726,6 +729,9 @@ async fn journal_inserts_are_group_committed_and_isolated() {
         tenant_id: tenant.clone(),
         size: 1,
         blake3: "00".into(),
+        format: Default::default(),
+        key: None,
+        stored_size: 1,
     };
     // A burst of concurrent inserts, one of them a duplicate: it fails
     // alone, every other row is durable.
@@ -844,4 +850,62 @@ async fn usage_counters_never_drift() {
         .await
         .unwrap();
     assert_counters_consistent(&f.store).await;
+}
+
+#[tokio::test]
+async fn reconciliation_fixes_counts_and_merges_duplicates() {
+    let f = fixture().await;
+    // Two keys with identical content stored as two blobs ("00", size 10).
+    let a = f.pending_blob().await;
+    let b = f.pending_blob().await;
+    for (key, blob) in [("a", &a), ("b", &b)] {
+        f.store
+            .commit_version(f.commit(key, vec![SegmentSource::Pending(blob.clone())]))
+            .await
+            .unwrap();
+    }
+    let groups = f.store.duplicate_blobs(10).await.unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].len(), 2);
+    let (keep, dup) = (&groups[0][0].id, &groups[0][1].id);
+    assert_eq!(f.store.merge_blob(keep, dup).await.unwrap(), 1);
+    let refs = f.store.blob_references_count(None, 10).await.unwrap();
+    let count = |id: &BlobId| {
+        refs.iter()
+            .find(|(b, ..)| b == id)
+            .map(|(_, s, a)| (*s, *a))
+            .unwrap()
+    };
+    assert_eq!(count(keep), (2, 2));
+    assert_eq!(count(dup), (0, 0));
+    // Both keys now read the kept blob.
+    for key in ["a", "b"] {
+        let v = f
+            .store
+            .get_version(&f.bucket.id, key, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&v.segments[0].blob_id, keep);
+    }
+    // A tampered count is detected and corrected (compare-and-set).
+    sqlx::query("UPDATE blobs SET ref_count = 7 WHERE id = ?")
+        .bind(keep.as_str())
+        .execute(&f.store.writer)
+        .await
+        .unwrap();
+    let refs = f.store.blob_references_count(None, 10).await.unwrap();
+    assert_eq!(count_of(&refs, keep), (7, 2));
+    assert!(
+        !f.store.fix_ref_count(keep, 6, 2).await.unwrap(),
+        "stale expectation"
+    );
+    assert!(f.store.fix_ref_count(keep, 7, 2).await.unwrap());
+}
+
+fn count_of(refs: &[(BlobId, i64, i64)], id: &BlobId) -> (i64, i64) {
+    refs.iter()
+        .find(|(b, ..)| b == id)
+        .map(|(_, s, a)| (*s, *a))
+        .unwrap()
 }

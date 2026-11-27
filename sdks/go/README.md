@@ -1,0 +1,20 @@
+# Jafari Storage SDK for Go
+
+Standard library HTTP; dependency `lukechampine.com/blake3`.
+
+```go
+import jafari "github.com/startupjafari/jafari-storage/sdks/go"
+
+c, err := jafari.New("https://storage.example.com", accessKey, secretKey)
+r, err := c.UploadDelta(ctx, "docs", "report.pdf", data, jafari.WriteOptions{ContentType: "application/pdf"})
+fmt.Printf("sent %d/%d chunks\n", r.UploadedChunks, r.Chunks)
+d, err := c.DownloadDelta(ctx, "docs", "report.pdf", oldData)
+
+url := c.DeliveryURL("media", "cover.jpg", jafari.DeliveryOptions{Width: 640, DPR: 2})
+
+up, err := c.Resumable(ctx, "media", "clip.mov", jafari.WriteOptions{ContentType: "video/quicktime"})
+_, err = up.Upload(ctx, video) // later: c.Resume(id, partSize).Upload(ctx, video)
+```
+
+Tests: `go test ./...` (end-to-end with `JAFARI_ENDPOINT`, see
+[../README.md](../README.md)).

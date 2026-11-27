@@ -61,6 +61,9 @@ impl TestNode {
     }
 
     pub async fn start_with(dir: tempfile::TempDir, tweak: impl FnOnce(&mut Config)) -> Self {
+        // reqwest is built with TLS but no default crypto provider (the KMS
+        // client passes its own); test clients use ring.
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let mut config = config_for(dir.path().to_path_buf());
         tweak(&mut config);
         let handle = storage_server::start(config).await.expect("server starts");

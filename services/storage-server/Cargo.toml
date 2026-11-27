@@ -33,6 +33,7 @@ tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 storage-media.workspace = true
+storage-kms.workspace = true
 async-trait.workspace = true
 futures.workspace = true
 uuid.workspace = true

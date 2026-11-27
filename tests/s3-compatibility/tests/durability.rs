@@ -89,6 +89,9 @@ async fn restart_preserves_data_and_rolls_back_interrupted_writes() {
             tenant_id: runtime.tenant.clone(),
             size: 4,
             blake3: "00".into(),
+            format: Default::default(),
+            key: None,
+            stored_size: 4,
         })
         .await
         .unwrap();
@@ -557,7 +560,11 @@ async fn control_plane_and_capabilities() {
     let caps: serde_json::Value = serde_json::from_str(&caps.text().await.unwrap()).unwrap();
     assert_eq!(caps["protocol"], "jtp");
     assert_eq!(caps["features"]["s3"], true);
-    assert_eq!(caps["features"]["deltaTransfer"], false);
+    assert_eq!(caps["features"]["deltaTransfer"], true);
+    assert_eq!(
+        caps["features"]["semanticSearch"], false,
+        "not implemented yet"
+    );
     let unknown = http
         .get(format!("{}/jtp/v1/nope", node.endpoint))
         .send()

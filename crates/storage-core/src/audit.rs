@@ -163,6 +163,8 @@ pub mod actions {
     pub const QUOTA_DELETE: &str = "quota.delete";
     /// A new intent policy version (resource: the intent name).
     pub const INTENT_POLICY_PUT: &str = "intent.policy.put";
+    /// A new KEK version (resource: its key id).
+    pub const KEK_ROTATE: &str = "encryption.kek.rotate";
     /// S3 request authentication (header, presigned URL or POST policy).
     pub const S3_AUTH: &str = "s3.auth";
     /// An S3 request that authenticated but was not allowed.

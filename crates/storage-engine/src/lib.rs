@@ -27,5 +27,6 @@ mod reader;
 mod store;
 mod writer;
 
+pub mod framed;
 pub use layout::Layout;
 pub use store::{Durability, FsBlobStore, FsBlobStoreConfig};

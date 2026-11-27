@@ -48,6 +48,9 @@ pub struct NewBlob {
     pub tenant_id: TenantId,
     pub size: u64,
     pub blake3: String,
+    pub format: crate::types::BlobFormat,
+    pub key: Option<crate::types::WrappedKey>,
+    pub stored_size: u64,
 }
 
 /// How a new version obtains its bytes.
@@ -159,6 +162,8 @@ pub struct AttachPart {
 
 #[derive(Debug, Clone, Default)]
 pub struct StoreStats {
+    /// Bytes on disk after compression and encryption.
+    pub stored_bytes: u64,
     pub buckets: u64,
     pub object_versions: u64,
     pub blobs: u64,
@@ -454,6 +459,49 @@ pub trait MetadataStore: Send + Sync + 'static {
 
     // ---- blobs ------------------------------------------------------------
     async fn insert_pending_blob(&self, blob: &NewBlob) -> Result<()>;
+    /// Encrypted blobs whose data key is wrapped by another KEK than
+    /// `current`, by id after `after` (key rotation).
+    async fn blobs_with_other_key(
+        &self,
+        current: &str,
+        after: Option<&BlobId>,
+        limit: u32,
+    ) -> Result<Vec<BlobRecord>>;
+    /// Replace a blob's wrapped key if it is still wrapped by `old_key_id`.
+    async fn set_blob_key(
+        &self,
+        id: &BlobId,
+        old_key_id: &str,
+        key: &crate::types::WrappedKey,
+    ) -> Result<bool>;
+    /// Blobs and stored bytes per KEK (`None`: not encrypted), with the
+    /// logical and stored totals.
+    async fn key_usage(&self) -> Result<Vec<(Option<String>, u64, u64)>>;
+    /// Active blobs (by id after `after`) with their stored reference count
+    /// and the references that actually exist (versions, parts, variants).
+    async fn blob_references_count(
+        &self,
+        after: Option<&BlobId>,
+        limit: u32,
+    ) -> Result<Vec<(BlobId, i64, i64)>>;
+    /// Set a blob's reference count if it still equals `expected`.
+    async fn fix_ref_count(&self, id: &BlobId, expected: i64, actual: i64) -> Result<bool>;
+    /// Groups of active, healthy blobs of one tenant with identical content.
+    async fn duplicate_blobs(&self, limit: u32) -> Result<Vec<Vec<BlobRecord>>>;
+    /// Move every reference from `duplicate` to `keep` (same tenant and
+    /// content) in one transaction; `duplicate` is left unreferenced for
+    /// GC. Returns the references moved.
+    async fn merge_blob(&self, keep: &BlobId, duplicate: &BlobId) -> Result<u64>;
+    /// An active, healthy blob of the tenant with this content (dedup).
+    async fn find_blob(
+        &self,
+        tenant_id: &TenantId,
+        blake3: &str,
+        size: u64,
+    ) -> Result<Option<BlobRecord>>;
+    /// Make a pending blob active without references (a delta chunk
+    /// waiting to be committed; GC reclaims it after the grace period).
+    async fn activate_blob(&self, id: &BlobId) -> Result<bool>;
     /// Remove a blob row that is still pending (failed write). Idempotent.
     async fn delete_pending_blob(&self, id: &BlobId) -> Result<()>;
     async fn list_pending_blobs(
