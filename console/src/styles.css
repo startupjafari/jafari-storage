@@ -289,6 +289,93 @@ summary {
   }
 }
 
+/* Bottom edge for what pops up from the bottom of the screen (SegmentedTabs' collapsed
+   list). StudentHub lifts it over its mobile navigation; the console has none, so it is
+   StudentHub's desktop value. --kb-inset is the on-screen keyboard (none here). */
+:root {
+  --kb-inset: 0px;
+  --bottom-nav-offset: 0.75rem;
+}
+
+/* Floating islands (StudentHub globals.css `.material-island`): frosted, dense enough to
+   stay a surface over content. */
+.material-island {
+  background: color-mix(in oklch, var(--background) 88%, transparent);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .material-island {
+    background: var(--background);
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .material-island {
+    background: var(--background);
+  }
+}
+
+/* ─── A field's error in the label's row (StudentHub globals.css, DESIGN_SYSTEM §10.3) ───
+   A field is a column "label → control → hints → error". When it holds an error
+   (`FieldError`, `[data-field-error]`) the column becomes a grid: label and error share
+   the first row (label left, error right), the rest goes below at full width. Only for a
+   field whose first child is the label, so a form-level error does not reflow the form.
+   The label may shrink and wrap; the error keeps at least 6rem and scrolls itself.
+   Outside @layer: the Tailwind utilities (`flex`, `flex-col`) are layered and would win. */
+:where(div, fieldset, section):has(> label:first-child):has(> [data-field-error]):not(
+    :has(> label:first-child + [data-field-error])
+  ) {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(6rem, 1fr);
+  align-items: center;
+  column-gap: 0.75rem;
+}
+:where(div, fieldset, section):has(> label:first-child):has(> [data-field-error]):not(
+    :has(> label:first-child + [data-field-error])
+  )
+  > * {
+  grid-column: 1 / -1;
+}
+:where(div, fieldset, section):has(> label:first-child):has(> [data-field-error]):not(
+    :has(> label:first-child + [data-field-error])
+  )
+  > label:first-child {
+  grid-column: 1;
+  grid-row: 1;
+}
+:where(div, fieldset, section):has(> label:first-child):has(> [data-field-error]):not(
+    :has(> label:first-child + [data-field-error])
+  )
+  > [data-field-error] {
+  grid-column: 2;
+  grid-row: 1;
+  text-align: right;
+}
+
+/* A marquee for an error that does not fit: pause, scroll to the end, pause, back. */
+@keyframes sh-marquee {
+  0%,
+  15% {
+    transform: translateX(0);
+  }
+  85%,
+  100% {
+    transform: translateX(var(--sh-marquee-shift, 0));
+  }
+}
+[data-marquee] {
+  animation: sh-marquee var(--sh-marquee-duration, 6s) ease-in-out infinite alternate;
+  will-change: transform;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-marquee] {
+    animation: none;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
 /* Toasts (sonner): a status stripe on top, no shadow. */
 [data-sonner-toast] {
   box-shadow: none;
