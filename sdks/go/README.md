@@ -14,6 +14,8 @@ url := c.DeliveryURL("media", "cover.jpg", jafari.DeliveryOptions{Width: 640, DP
 
 up, err := c.Resumable(ctx, "media", "clip.mov", jafari.WriteOptions{ContentType: "video/quicktime"})
 _, err = up.Upload(ctx, video) // later: c.Resume(id, partSize).Upload(ctx, video)
+
+hits, err := c.Search(ctx, "quarterly budget", jafari.SearchOptions{Mode: "hybrid", Bucket: "docs"})
 ```
 
 Tests: `go test ./...` (end-to-end with `JAFARI_ENDPOINT`, see

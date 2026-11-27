@@ -15,6 +15,8 @@ val url = client.deliveryUrl("media", "cover.jpg", width = 640, dpr = 2.0)
 
 val upload = client.resumable("media", "clip.mov", WriteOptions(contentType = "video/quicktime"))
 upload.upload(video)   // later: client.resume(upload.id, upload.partSize).upload(video)
+
+val hits = client.search("quarterly budget", bucket = "docs", mode = "hybrid")
 ```
 
 Tests: `gradle test` (end-to-end with `JAFARI_ENDPOINT`, see

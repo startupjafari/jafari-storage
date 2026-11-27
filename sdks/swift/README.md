@@ -16,6 +16,8 @@ let url = client.deliveryURL("media", "cover.jpg", width: 640, dpr: 2, formats: 
 
 let upload = try await client.resumable("media", "clip.mov", options: WriteOptions(contentType: "video/quicktime"))
 _ = try await upload.upload(video)   // later: client.resume(upload.id, partSize: upload.partSize)
+
+let hits = try await client.search("quarterly budget", bucket: "docs", mode: "hybrid")
 ```
 
 Tests: `swift test` (end-to-end with `JAFARI_ENDPOINT`, see

@@ -34,6 +34,30 @@ docker exec -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN=dev-root-token ja
 JAFARI_TEST_VAULT_ADDR=http://127.0.0.1:18200 JAFARI_TEST_VAULT_TOKEN=dev-root-token cargo test --workspace
 ```
 
+### PostgreSQL and clusters
+
+The metadata invariant tests, the whole S3 suite and the multi-node cluster
+tests also run against PostgreSQL when `JAFARI_TEST_POSTGRES_URL` points at
+a server where the user may create databases (each test node gets a fresh
+database):
+
+```bash
+docker run -d --name jafari-pg -e POSTGRES_PASSWORD=jafari -p 15432:5432 postgres:17
+JAFARI_TEST_POSTGRES_URL=postgres://postgres:jafari@127.0.0.1:15432/postgres cargo test --workspace
+```
+
+`crates/storage-cluster/tests/cluster.rs` exercises replication,
+self-healing, failover and draining with three in-process nodes and needs
+no PostgreSQL.
+
+### Console
+
+```bash
+cd console && npm ci
+JAFARI_ADMIN_URL=http://127.0.0.1:9001 npm run dev   # proxies /admin to a running node
+npm test && npm run build                            # dist/ is what the server serves
+```
+
 ### SDKs
 
 `sdks/e2e-server.sh start` builds the server, starts a throwaway node on
@@ -56,6 +80,9 @@ SDK's tests.
 | Config key | `storage-server/src/config.rs` + `config/default.toml` |
 | Blob format, compression, encryption | `storage-engine/src/framed.rs` (format), `storage-kms` (key providers) |
 | JTP resource | `storage-jtp` (handler) + `storage-api` (route) + JTP-SPEC + SDKs |
+| Metadata table or query | both `storage-metadata/migrations/{sqlite,postgres}/NNNN_*.sql` and both implementations, tested on both |
+| Placement, cluster, backends | `storage-cluster` (+ `storage-backends`, `storage-cache`) |
+| Admin endpoint used by the console | `storage-api/src/admin*.rs` + `console/src` |
 
 Migrations are append-only: never edit a migration that has been released.
 

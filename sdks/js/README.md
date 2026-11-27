@@ -16,6 +16,8 @@ const src = jafari.deliveryUrl('media', 'cover.jpg', { width: 640, dpr: 2, forma
 
 const upload = await jafari.resumable('media', 'clip.mov', { contentType: 'video/quicktime' });
 await upload.upload(video);   // later: jafari.resume(upload.id, upload.partSize).upload(video)
+
+const hits = await jafari.search('quarterly budget', { mode: 'hybrid', bucket: 'docs' });
 ```
 
 **Prefetching.** `PrefetchScheduler` warms caches with likely-next media

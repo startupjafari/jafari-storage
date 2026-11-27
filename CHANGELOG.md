@@ -6,6 +6,47 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Added (Stage 5)
+
+- PostgreSQL metadata store (`metadata.backend = "postgres"`,
+  `metadata.postgres_url`): the same `MetadataStore` contract, paired
+  migrations, serializable write transactions with retries, sharded hot
+  counters, byte-ordered keys. The metadata invariant tests and the whole
+  S3 suite run on both backends (`JAFARI_TEST_POSTGRES_URL`).
+- Placement registry (migration `0010`): `nodes`, `blob_locations` (every
+  copy of every blob, on nodes and backends), `leases`, `backends`,
+  `migrations`. Existing blobs are adopted by their node at start-up.
+- Tiered blob store on every node: Smart Cache L1 (memory, frequency
+  admission) and L2 (disk copies of remote blobs, single-flight fills,
+  verified before use), local disk, other nodes, backends. Config
+  `[cache]`; admin `GET /admin/v1/cache`, `POST /admin/v1/cache/purge`.
+- Cluster (`[cluster]`, PostgreSQL required): heartbeats, an
+  HMAC-authenticated internal API (optional TLS), weighted rendezvous
+  placement across zones, replication with an optional write quorum,
+  rebalancing and draining, per-copy verification with self-healing,
+  failover when a node dies, orphan sweeps, leases. Admin
+  `GET /admin/v1/cluster`, `POST /admin/v1/cluster/nodes/{id}/state`.
+- Portable Objects: external backends (another Jafari node, S3, R2,
+  MinIO; secrets sealed with the master key; stored bytes only), resumable
+  migrations `copy` / `move` / `recall` with pause, resume, cancel and
+  rollback, residency rules per bucket (`/admin/v1/buckets/{b}/residency`,
+  violations reported), backend orphan sweep. Admin `/admin/v1/backends`,
+  `/admin/v1/migrations`; audited.
+- Search (migration `0011`): one document per key with key words, metadata,
+  tags and text content; SQLite FTS5 / PostgreSQL `tsvector`; embeddings
+  from the built-in hashing embedder or a local model server
+  (OpenAI-compatible `/v1/embeddings`); hybrid ranking by reciprocal rank
+  fusion. JTP `GET /jtp/v1/search` (only buckets the caller may list),
+  admin `/admin/v1/search[/reindex|/query]`, capability
+  `semanticSearch: true`; `search()` in every SDK.
+- Web console (`console/`): React, TypeScript, Vite, TanStack Router and
+  Query, served under `/console/` by the admin listener
+  (`admin.console_dir`).
+- Admin object browsing for the console:
+  `/admin/v1/buckets/{b}/objects`, `/admin/v1/buckets/{b}/object`.
+- `StorageError::Unavailable` → S3 `503 ServiceUnavailable` (retryable)
+  when a remote copy cannot be reached.
+
 ### Added (Stage 4)
 
 - Framed blob format `JSB1` (migration `0008`: `blobs.format`, `key_id`,
