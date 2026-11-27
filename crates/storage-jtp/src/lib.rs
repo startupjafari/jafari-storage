@@ -17,10 +17,12 @@
 //! | `/jtp/v1/chunks/…`, `/jtp/v1/delta/…` | delta transfer with content-defined chunks |
 //! | `/jtp/v1/uploads[/{id}…]` | resumable uploads |
 //! | `/jtp/v1/prefetch` | prefetch budget for the current load |
+//! | `/jtp/v1/search` | full-text, semantic and hybrid search |
 
 mod error;
 mod media;
 mod relations;
+mod search;
 mod transfer;
 
 use std::sync::Arc;
@@ -88,6 +90,7 @@ pub fn router(state: Arc<S3State>) -> Router {
             axum::routing::post(transfer::complete_upload),
         )
         .route("/jtp/v1/prefetch", get(transfer::prefetch))
+        .route("/jtp/v1/search", get(search::search))
         .route(
             "/jtp/v1/delete-plan/{bucket}/{*key}",
             get(relations::plan).post(relations::execute_plan),
