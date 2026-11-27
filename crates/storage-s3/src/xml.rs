@@ -175,6 +175,110 @@ pub struct TagXml {
     pub value: String,
 }
 
+/// `PutBucketCors` body. Repeated elements may interleave (S3 accepts any
+/// order), hence the `overlapped-lists` feature of quick-xml.
+#[derive(Debug, serde::Deserialize)]
+pub struct CorsConfigurationXml {
+    #[serde(rename = "CORSRule", default)]
+    pub rules: Vec<CorsRuleXml>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct CorsRuleXml {
+    #[serde(rename = "ID")]
+    pub id: Option<String>,
+    #[serde(rename = "AllowedOrigin", default)]
+    pub allowed_origins: Vec<String>,
+    #[serde(rename = "AllowedMethod", default)]
+    pub allowed_methods: Vec<String>,
+    #[serde(rename = "AllowedHeader", default)]
+    pub allowed_headers: Vec<String>,
+    #[serde(rename = "ExposeHeader", default)]
+    pub expose_headers: Vec<String>,
+    #[serde(rename = "MaxAgeSeconds")]
+    pub max_age_seconds: Option<u32>,
+}
+
+/// `PutBucketLifecycleConfiguration` body.
+#[derive(Debug, serde::Deserialize)]
+pub struct LifecycleConfigurationXml {
+    #[serde(rename = "Rule", default)]
+    pub rules: Vec<LifecycleRuleXml>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct LifecycleRuleXml {
+    #[serde(rename = "ID")]
+    pub id: Option<String>,
+    #[serde(rename = "Status")]
+    pub status: String,
+    /// Legacy rule-level prefix (pre-2018 documents).
+    #[serde(rename = "Prefix")]
+    pub prefix: Option<String>,
+    #[serde(rename = "Filter")]
+    pub filter: Option<LifecycleFilterXml>,
+    #[serde(rename = "Expiration")]
+    pub expiration: Option<ExpirationXml>,
+    #[serde(rename = "NoncurrentVersionExpiration")]
+    pub noncurrent: Option<NoncurrentExpirationXml>,
+    #[serde(rename = "AbortIncompleteMultipartUpload")]
+    pub abort: Option<AbortIncompleteXml>,
+    #[serde(rename = "Transition", default)]
+    pub transitions: Vec<serde::de::IgnoredAny>,
+    #[serde(rename = "NoncurrentVersionTransition", default)]
+    pub noncurrent_transitions: Vec<serde::de::IgnoredAny>,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct LifecycleFilterXml {
+    #[serde(rename = "Prefix")]
+    pub prefix: Option<String>,
+    #[serde(rename = "Tag")]
+    pub tag: Option<TagXml>,
+    #[serde(rename = "ObjectSizeGreaterThan")]
+    pub size_greater_than: Option<u64>,
+    #[serde(rename = "ObjectSizeLessThan")]
+    pub size_less_than: Option<u64>,
+    #[serde(rename = "And")]
+    pub and: Option<LifecycleAndXml>,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct LifecycleAndXml {
+    #[serde(rename = "Prefix")]
+    pub prefix: Option<String>,
+    #[serde(rename = "Tag", default)]
+    pub tags: Vec<TagXml>,
+    #[serde(rename = "ObjectSizeGreaterThan")]
+    pub size_greater_than: Option<u64>,
+    #[serde(rename = "ObjectSizeLessThan")]
+    pub size_less_than: Option<u64>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct ExpirationXml {
+    #[serde(rename = "Days")]
+    pub days: Option<u32>,
+    #[serde(rename = "Date")]
+    pub date: Option<String>,
+    #[serde(rename = "ExpiredObjectDeleteMarker")]
+    pub expired_object_delete_marker: Option<bool>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct NoncurrentExpirationXml {
+    #[serde(rename = "NoncurrentDays")]
+    pub noncurrent_days: u32,
+    #[serde(rename = "NewerNoncurrentVersions")]
+    pub newer_noncurrent_versions: Option<u32>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct AbortIncompleteXml {
+    #[serde(rename = "DaysAfterInitiation")]
+    pub days_after_initiation: u32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,6 +311,30 @@ mod tests {
             br#"<?xml version="1.0"?><!DOCTYPE x [<!ENTITY e SYSTEM "file:///etc/passwd">]><Delete><Object><Key>&e;</Key></Object></Delete>"#,
         );
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn parses_cors_with_interleaved_elements() {
+        let doc: CorsConfigurationXml = parse(
+            br#"<CORSConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+                <CORSRule><ID>web</ID><AllowedOrigin>https://a.example</AllowedOrigin>
+                  <AllowedMethod>GET</AllowedMethod><AllowedOrigin>https://b.example</AllowedOrigin>
+                  <AllowedMethod>PUT</AllowedMethod><AllowedHeader>*</AllowedHeader>
+                  <ExposeHeader>ETag</ExposeHeader><MaxAgeSeconds>3000</MaxAgeSeconds></CORSRule>
+                <CORSRule><AllowedOrigin>*</AllowedOrigin><AllowedMethod>HEAD</AllowedMethod></CORSRule>
+              </CORSConfiguration>"#,
+        )
+        .unwrap();
+        assert_eq!(doc.rules.len(), 2);
+        let rule = &doc.rules[0];
+        assert_eq!(rule.id.as_deref(), Some("web"));
+        assert_eq!(
+            rule.allowed_origins,
+            ["https://a.example", "https://b.example"]
+        );
+        assert_eq!(rule.allowed_methods, ["GET", "PUT"]);
+        assert_eq!(rule.max_age_seconds, Some(3000));
+        assert!(doc.rules[1].allowed_headers.is_empty());
     }
 
     #[test]

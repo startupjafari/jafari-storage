@@ -17,10 +17,17 @@ serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 tracing.workspace = true
+tokio.workspace = true
+metrics.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
+
+[[bench]]
+name = "metadata"
+harness = false
 
 [lints]
 workspace = true

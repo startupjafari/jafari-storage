@@ -3,11 +3,12 @@
 
 use chrono::{Duration, Utc};
 use storage_core::ports::{
-    AttachPart, CommitVersion, DeleteObjectRequest, KeyStart, MetadataStore, NewBlob,
-    SegmentSource, VersionStart, WritePrecondition,
+    AttachPart, BucketConfigKind, CommitVersion, DeleteObjectRequest, KeyStart, MetadataStore,
+    NewBlob, SegmentSource, VersionStart, WritePrecondition,
 };
 use storage_core::types::{
-    BlobId, Bucket, BucketId, MultipartUpload, ObjectAttributes, TenantId, UserId, VersioningState,
+    BlobHealthState, BlobId, BlobReference, Bucket, BucketId, MultipartUpload, ObjectAttributes,
+    TenantId, UserId, VersioningState,
 };
 
 use super::{SqliteConfig, SqliteMetadataStore};
@@ -105,6 +106,7 @@ impl Fixture {
     ) -> storage_core::ports::DeleteObjectOutcome {
         self.store
             .delete_object(DeleteObjectRequest {
+                precondition: Default::default(),
                 tenant_id: self.tenant.clone(),
                 bucket_id: self.bucket.id.clone(),
                 bucket_name: self.bucket.name.clone(),
@@ -351,6 +353,62 @@ async fn bucket_delete_requires_empty_bucket() {
 }
 
 #[tokio::test]
+async fn bucket_configs_are_upserted_and_removed_with_the_bucket() {
+    let f = fixture().await;
+    let kind = BucketConfigKind::Cors;
+    assert_eq!(
+        f.store.get_bucket_config(&f.bucket.id, kind).await.unwrap(),
+        None
+    );
+    f.store
+        .put_bucket_config(&f.bucket.id, kind, "{\"v\":1}")
+        .await
+        .unwrap();
+    f.store
+        .put_bucket_config(&f.bucket.id, kind, "{\"v\":2}")
+        .await
+        .unwrap();
+    assert_eq!(
+        f.store
+            .get_bucket_config(&f.bucket.id, kind)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("{\"v\":2}")
+    );
+    assert!(
+        f.store
+            .delete_bucket_config(&f.bucket.id, kind)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !f.store
+            .delete_bucket_config(&f.bucket.id, kind)
+            .await
+            .unwrap()
+    );
+
+    // Deleting a bucket drops its configuration (and the foreign key holds).
+    f.store
+        .put_bucket_config(&f.bucket.id, kind, "{}")
+        .await
+        .unwrap();
+    f.store.delete_bucket(&f.bucket).await.unwrap();
+    assert_eq!(
+        f.store.get_bucket_config(&f.bucket.id, kind).await.unwrap(),
+        None
+    );
+    // Writing configuration for a bucket that no longer exists fails cleanly.
+    assert!(
+        f.store
+            .put_bucket_config(&f.bucket.id, kind, "{}")
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn outbox_records_events_transactionally() {
     let f = fixture().await;
     f.put("k").await;
@@ -362,4 +420,428 @@ async fn outbox_records_events_transactionally() {
         .await
         .unwrap();
     assert!(f.store.fetch_outbox(10).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn audit_log_records_aggregates_filters_and_prunes() {
+    use std::sync::Arc;
+
+    use serde_json::json;
+    use storage_core::audit::{
+        Actor, AuditEvent, AuditLog, AuditOutcome, AuditQuery, FailureKey, actions,
+    };
+
+    let f = fixture().await;
+    let store: Arc<dyn MetadataStore> = Arc::new(f.store);
+    let log = AuditLog::new(store.clone());
+
+    log.record(
+        AuditEvent::success(
+            Actor::cli(Some("ops".into())),
+            actions::ACCESS_KEY_CREATE,
+            "JSKEY1",
+        )
+        .tenant(&f.tenant)
+        .detail(json!({ "role": "owner" })),
+    )
+    .await;
+    log.record(
+        AuditEvent::success(
+            Actor::access_key("JSKEY1", Some("10.0.0.7".into())),
+            actions::BUCKET_CORS_PUT,
+            "bucket",
+        )
+        .request_id("REQ1"),
+    )
+    .await;
+
+    // 50 failures from one source collapse into one entry; another reason
+    // gets its own.
+    let attacker = Actor {
+        kind: storage_core::audit::ActorKind::Anonymous,
+        id: Some("JSGUESS".into()),
+        source_ip: Some("203.0.113.9".into()),
+    };
+    for _ in 0..50 {
+        log.record_failure(
+            FailureKey {
+                action: actions::S3_AUTH,
+                outcome: AuditOutcome::Failure,
+                actor: attacker.clone(),
+                reason: "InvalidAccessKeyId".into(),
+            },
+            None,
+            Some("/bucket/k".into()),
+        );
+    }
+    log.record_failure(
+        FailureKey {
+            action: actions::S3_AUTH,
+            outcome: AuditOutcome::Failure,
+            actor: attacker.clone(),
+            reason: "SignatureDoesNotMatch".into(),
+        },
+        None,
+        None,
+    );
+    assert_eq!(log.flush().await.unwrap(), 2);
+    assert_eq!(log.flush().await.unwrap(), 0);
+
+    let all = log
+        .query(&AuditQuery {
+            limit: 100,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(all.len(), 4);
+    assert!(all.windows(2).all(|w| w[0].id > w[1].id), "newest first");
+
+    let failures = log
+        .query(&AuditQuery {
+            outcome: Some(AuditOutcome::Failure),
+            limit: 100,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let counted = failures
+        .iter()
+        .find(|r| r.event.detail.as_ref().unwrap()["reason"] == "InvalidAccessKeyId")
+        .unwrap();
+    assert_eq!(counted.event.detail.as_ref().unwrap()["count"], 50);
+    assert_eq!(
+        counted.event.actor.source_ip.as_deref(),
+        Some("203.0.113.9")
+    );
+    assert_eq!(counted.event.resource.as_deref(), Some("/bucket/k"));
+
+    let by_area = |action: &str| AuditQuery {
+        action: Some(action.into()),
+        limit: 100,
+        ..Default::default()
+    };
+    assert_eq!(log.query(&by_area("access-key.")).await.unwrap().len(), 1);
+    assert_eq!(log.query(&by_area("bucket.*")).await.unwrap().len(), 1);
+    assert_eq!(log.query(&by_area("bucket")).await.unwrap().len(), 0);
+    // LIKE wildcards in the filter are literal.
+    assert_eq!(log.query(&by_area("%.")).await.unwrap().len(), 0);
+    let cors = log.query(&by_area(actions::BUCKET_CORS_PUT)).await.unwrap();
+    assert_eq!(cors[0].event.request_id.as_deref(), Some("REQ1"));
+    assert_eq!(
+        log.query(&AuditQuery {
+            actor_id: Some("JSKEY1".into()),
+            limit: 100,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .len(),
+        1
+    );
+
+    // Pagination.
+    let page = log
+        .query(&AuditQuery {
+            limit: 2,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let rest = log
+        .query(&AuditQuery {
+            before_id: Some(page[1].id),
+            limit: 100,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.len() + rest.len(), 4);
+
+    assert_eq!(
+        log.prune(Utc::now() + Duration::seconds(1)).await.unwrap(),
+        4
+    );
+    assert!(
+        log.query(&AuditQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn delete_preconditions_are_atomic() {
+    use storage_core::ports::DeletePrecondition;
+
+    let f = fixture().await;
+    f.store
+        .set_bucket_versioning(&f.bucket.id, VersioningState::Enabled)
+        .await
+        .unwrap();
+    f.put("k").await;
+    let first = f
+        .store
+        .get_version(&f.bucket.id, "k", None)
+        .await
+        .unwrap()
+        .unwrap();
+    f.put("k").await;
+    let second = f
+        .store
+        .get_version(&f.bucket.id, "k", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let request = |version_id: Option<String>, precondition| DeleteObjectRequest {
+        tenant_id: f.tenant.clone(),
+        bucket_id: f.bucket.id.clone(),
+        bucket_name: f.bucket.name.clone(),
+        key: "k".into(),
+        version_id,
+        precondition,
+    };
+
+    // Planned against the first version, which is no longer the latest.
+    assert!(matches!(
+        f.store
+            .delete_object(request(None, DeletePrecondition::LatestSeq(first.seq)))
+            .await,
+        Err(storage_core::StorageError::PreconditionFailed)
+    ));
+    // The latest version may not be removed as "noncurrent".
+    assert!(matches!(
+        f.store
+            .delete_object(request(
+                Some(second.version_id.clone()),
+                DeletePrecondition::NotLatest
+            ))
+            .await,
+        Err(storage_core::StorageError::PreconditionFailed)
+    ));
+    // Nothing changed.
+    assert_eq!(
+        f.store
+            .get_version(&f.bucket.id, "k", None)
+            .await
+            .unwrap()
+            .unwrap()
+            .seq,
+        second.seq
+    );
+    // Matching preconditions go through.
+    f.store
+        .delete_object(request(
+            Some(first.version_id.clone()),
+            DeletePrecondition::NotLatest,
+        ))
+        .await
+        .unwrap();
+    let marker = f
+        .store
+        .delete_object(request(None, DeletePrecondition::LatestSeq(second.seq)))
+        .await
+        .unwrap();
+    assert!(marker.delete_marker);
+}
+
+#[tokio::test]
+async fn health_passports_drive_the_scrub_order() {
+    let f = fixture().await;
+    let old = f.pending_blob().await;
+    let new = f.pending_blob().await;
+    for (key, blob) in [("old", &old), ("new", &new)] {
+        f.store
+            .commit_version(f.commit(key, vec![SegmentSource::Pending(blob.clone())]))
+            .await
+            .unwrap();
+    }
+    let blob = |id: &BlobId| {
+        let id = id.clone();
+        let store = &f.store;
+        async move {
+            store
+                .scan_blobs(None, 10)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|b| b.id == id)
+                .unwrap()
+        }
+    };
+    // New blobs are verified on write.
+    assert_eq!(blob(&new).await.health, BlobHealthState::Healthy);
+    assert!(blob(&new).await.verified_at.is_some());
+    assert!(
+        f.store
+            .scrub_candidates(Utc::now() - Duration::hours(1), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Least recently verified first; verdicts leave the GC clock alone.
+    let updated_at = blob(&old).await.updated_at;
+    let long_ago = Utc::now() - Duration::days(30);
+    f.store
+        .set_blob_health(&old, BlobHealthState::Corrupted, long_ago)
+        .await
+        .unwrap();
+    let due = f
+        .store
+        .scrub_candidates(Utc::now() + Duration::seconds(1), 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        due.iter().map(|b| b.id.clone()).collect::<Vec<_>>(),
+        vec![old.clone(), new.clone()]
+    );
+    assert_eq!(blob(&old).await.updated_at, updated_at);
+
+    let summary = f.store.blob_health_summary().await.unwrap();
+    assert_eq!((summary.healthy, summary.corrupted), (1, 1));
+    let damaged = f.store.list_damaged_blobs(None, 10).await.unwrap();
+    assert_eq!(damaged.len(), 1);
+    assert_eq!(
+        f.store.blob_references(&old, 10).await.unwrap(),
+        vec![BlobReference::Version {
+            bucket: "bucket".into(),
+            key: "old".into(),
+            version_id: "null".into(),
+            is_latest: true,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn journal_inserts_are_group_committed_and_isolated() {
+    let f = fixture().await;
+    let store = std::sync::Arc::new(f.store);
+    let tenant = f.tenant.clone();
+    let blob = |id: BlobId| NewBlob {
+        id,
+        tenant_id: tenant.clone(),
+        size: 1,
+        blake3: "00".into(),
+    };
+    // A burst of concurrent inserts, one of them a duplicate: it fails
+    // alone, every other row is durable.
+    let duplicate = BlobId::generate();
+    store
+        .insert_pending_blob(&blob(duplicate.clone()))
+        .await
+        .unwrap();
+    let mut tasks = Vec::new();
+    for i in 0..200 {
+        let store = store.clone();
+        let id = if i == 100 {
+            duplicate.clone()
+        } else {
+            BlobId::generate()
+        };
+        let request = blob(id);
+        tasks.push(tokio::spawn(async move {
+            store.insert_pending_blob(&request).await
+        }));
+    }
+    let mut failures = 0;
+    for task in tasks {
+        failures += usize::from(task.await.unwrap().is_err());
+    }
+    assert_eq!(failures, 1);
+    assert_eq!(store.scan_blobs(None, 1000).await.unwrap().len(), 200);
+}
+
+/// Trigger-maintained counters must equal the aggregates they replace.
+async fn assert_counters_consistent(store: &SqliteMetadataStore) {
+    let drift: i64 = sqlx::query_scalar(
+        "SELECT
+            (SELECT COUNT(*) FROM buckets b
+             LEFT JOIN bucket_usage u ON u.bucket_id = b.id
+             WHERE COALESCE(u.objects, -1) != (SELECT COUNT(*) FROM object_versions v
+                                               WHERE v.bucket_id = b.id AND v.is_delete_marker = 0)
+                OR COALESCE(u.bytes, -1) != (SELECT COALESCE(SUM(size), 0) FROM object_versions v
+                                             WHERE v.bucket_id = b.id AND v.is_delete_marker = 0)
+                OR COALESCE(u.delete_markers, -1) != (SELECT COUNT(*) FROM object_versions v
+                                                      WHERE v.bucket_id = b.id AND v.is_delete_marker = 1))
+          + (SELECT COUNT(*) FROM tenant_usage u
+             WHERE u.objects != (SELECT COUNT(*) FROM object_versions v
+                                 WHERE v.tenant_id = u.tenant_id AND v.is_delete_marker = 0)
+                OR u.bytes != (SELECT COALESCE(SUM(size), 0) FROM object_versions v
+                               WHERE v.tenant_id = u.tenant_id AND v.is_delete_marker = 0))
+          + (SELECT value FROM store_counters WHERE name = 'blobs') - (SELECT COUNT(*) FROM blobs)
+          + (SELECT value FROM store_counters WHERE name = 'blob_bytes')
+            - (SELECT COALESCE(SUM(size), 0) FROM blobs)",
+    )
+    .fetch_one(&store.reader)
+    .await
+    .unwrap();
+    assert_eq!(drift, 0, "usage counters drifted from the data");
+}
+
+#[tokio::test]
+async fn usage_counters_never_drift() {
+    let f = fixture().await;
+    assert_counters_consistent(&f.store).await;
+    for key in ["a", "b", "a"] {
+        let blob = f.pending_blob().await;
+        f.store
+            .commit_version(f.commit(key, vec![SegmentSource::Pending(blob)]))
+            .await
+            .unwrap();
+    }
+    assert_counters_consistent(&f.store).await;
+    f.store
+        .set_bucket_versioning(&f.bucket.id, VersioningState::Enabled)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let blob = f.pending_blob().await;
+        f.store
+            .commit_version(f.commit("v", vec![SegmentSource::Pending(blob)]))
+            .await
+            .unwrap();
+    }
+    for key in ["v", "a"] {
+        f.store
+            .delete_object(DeleteObjectRequest {
+                tenant_id: f.tenant.clone(),
+                bucket_id: f.bucket.id.clone(),
+                bucket_name: f.bucket.name.clone(),
+                key: key.into(),
+                version_id: None,
+                precondition: Default::default(),
+            })
+            .await
+            .unwrap();
+    }
+    assert_counters_consistent(&f.store).await;
+    let usage = f
+        .store
+        .scope_usage(&storage_core::ports::QuotaScope::Bucket(
+            f.bucket.id.clone(),
+        ))
+        .await
+        .unwrap()
+        .usage;
+    assert_eq!(
+        (usage.objects, usage.bytes, usage.delete_markers),
+        (4, 40, 2)
+    );
+
+    // GC purges blobs: physical counters follow.
+    let garbage = f
+        .store
+        .claim_garbage_blobs(Utc::now() + Duration::hours(1), 100)
+        .await
+        .unwrap();
+    assert_eq!(garbage.len(), 1, "only the overwritten null version of `a`");
+    f.store
+        .purge_blobs(&garbage.iter().map(|b| b.id.clone()).collect::<Vec<_>>())
+        .await
+        .unwrap();
+    assert_counters_consistent(&f.store).await;
 }

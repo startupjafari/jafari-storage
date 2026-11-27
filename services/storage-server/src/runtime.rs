@@ -14,6 +14,7 @@ use chrono::Utc;
 use storage_auth::credentials::NewKeyRequest;
 use storage_auth::secrets::{self, MASTER_KEY_LEN};
 use storage_auth::{CredentialStore, SecretSealer};
+use storage_core::audit::{Actor, AuditEvent, AuditLog, actions};
 use storage_core::governor::{GovernorLimits, TransferGovernor};
 use storage_core::ports::{BlobStore, MetadataStore};
 use storage_core::types::{Role, TenantId, UserId};
@@ -34,6 +35,7 @@ pub struct Runtime {
     pub blobs: Arc<FsBlobStore>,
     pub credentials: Arc<CredentialStore>,
     pub governor: Arc<TransferGovernor>,
+    pub audit: Arc<AuditLog>,
     pub tenant: TenantId,
     pub user: UserId,
     /// Exclusive lock on the data directory while serving.
@@ -146,6 +148,7 @@ impl Runtime {
                 },
                 max_readers: config.metadata.max_readers,
                 busy_timeout: Duration::from_secs(10),
+                journal_batch: config.metadata.journal_batch,
             })
             .await
             .context("cannot open metadata store")?,
@@ -194,6 +197,7 @@ impl Runtime {
             max_concurrent_downloads: transfer.max_concurrent_downloads,
             admission_timeout: Duration::from_millis(transfer.admission_timeout_ms),
         }));
+        let audit = Arc::new(AuditLog::new(metadata.clone() as Arc<dyn MetadataStore>));
         Ok(Self {
             config,
             core,
@@ -201,6 +205,7 @@ impl Runtime {
             blobs,
             credentials,
             governor,
+            audit,
             tenant,
             user,
             _lock: lock,
@@ -255,7 +260,8 @@ impl Runtime {
         if self.metadata.get_access_key(access_key).await?.is_some() {
             return Ok(());
         }
-        self.credentials
+        let issued = self
+            .credentials
             .issue(NewKeyRequest {
                 tenant_id: self.tenant.clone(),
                 user_id: self.user.clone(),
@@ -265,10 +271,27 @@ impl Runtime {
                 fixed: Some((access_key.clone(), secret.expose().to_owned())),
             })
             .await?;
+        self.audit
+            .record(
+                AuditEvent::success(
+                    Actor::system(),
+                    actions::ACCESS_KEY_CREATE,
+                    &issued.key.access_key_id,
+                )
+                .tenant(&issued.key.tenant_id)
+                .detail(serde_json::json!({
+                    "role": issued.key.role.as_str(),
+                    "source": "bootstrap",
+                })),
+            )
+            .await;
         Ok(())
     }
 
     pub async fn close(&self) {
+        if let Err(err) = self.audit.flush().await {
+            tracing::warn!(error = %err, "could not write pending audit failures");
+        }
         self.metadata.close().await;
     }
 }

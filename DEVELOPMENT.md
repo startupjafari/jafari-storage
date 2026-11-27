@@ -71,6 +71,59 @@ Migrations are append-only: never edit a migration that has been released.
    then `docker push` both tags (needs `docker login ghcr.io` with a token that has
    `write:packages`).
 
+## Fuzzing
+
+Fuzz targets live in `fuzz/` (their own workspace, built with nightly and
+libFuzzer via [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz)). They
+feed untrusted bytes through the same parsers a request takes:
+
+| Target | Covers |
+|---|---|
+| `sigv4_parse` | `Authorization` header and presigned query parsing, canonical request + verification |
+| `aws_chunked` | `aws-chunked` decoding (unsigned, signed, trailers) with arbitrary read splits |
+| `xml_bodies` | every XML request document, plus CORS/lifecycle conversion and validation |
+| `request_headers` | routing (`Target::parse`, `Operation::identify`), ranges, conditional and metadata headers |
+| `bucket_policy` | bucket policy parsing and evaluation |
+| `post_policy` | browser POST policy decoding, conditions and signature fields |
+
+```bash
+rustup toolchain install nightly --profile minimal
+cargo install cargo-fuzz --locked
+cd fuzz
+cargo +nightly fuzz run xml_bodies -- -max_total_time=300
+cargo +nightly fuzz run aws_chunked -- -max_total_time=300 -jobs=4
+```
+
+Seed inputs are committed as `fuzz/corpus/<target>/seed-*`; discovered
+inputs and crash `artifacts/` stay local. Reproduce a crash with
+`cargo +nightly fuzz run <target> artifacts/<target>/crash-…` and add the
+input as a regular unit test once fixed. The parsers' internal entry points
+are exposed only with `storage-s3`'s `fuzzing` feature. CI runs every target
+briefly on each push.
+
+## Benchmarks
+
+Micro-benchmarks use [criterion](https://github.com/bheisler/criterion.rs):
+
+```bash
+cargo bench -p storage-checksum --bench checksums   # BLAKE3, MD5, SHA-256, CRC throughput
+cargo bench -p storage-auth --bench auth            # SigV4 verify, aws-chunked decode, policy evaluation
+cargo bench -p storage-engine --bench blobs         # blob write (strict/relaxed) and verified read
+cargo bench -p storage-metadata --bench metadata    # put path, group commit vs one fsync per upload
+```
+
+Load tests use [k6](https://k6.io) against a fresh release build (k6 runs
+from the `grafana/k6` image when it is not installed):
+
+```bash
+scripts/bench-k6.sh                          # upload, download, multipart, mixed
+DURATION=60s VUS=64 SIZE_KB=256 scripts/bench-k6.sh upload
+```
+
+Reference results and the machine they come from are in
+[docs/benchmarks.md](docs/benchmarks.md). Compare numbers only on the same
+machine; WSL2 and laptop disks distort fsync-bound results.
+
 ## Manual testing with Python
 
 ```python

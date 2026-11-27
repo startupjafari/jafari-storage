@@ -1,5 +1,5 @@
 //! Background maintenance: garbage collection, multipart expiry, outbox
-//! delivery, integrity verification and metrics gauges.
+//! delivery, lifecycle rules, integrity scrubbing and metrics gauges.
 //!
 //! All loops work in small batches and stop promptly on shutdown. They run
 //! in-process for standalone mode; the same functions back the separate
@@ -9,9 +9,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
+use storage_core::audit::{Actor, AuditEvent, actions};
+use storage_core::bucket::lifecycle::LifecycleReport;
 use storage_core::events::{EventSubscriber, LoggingSubscriber};
-use storage_core::ports::{BlobHealth, BlobStore, MetadataStore};
-use storage_core::types::BlobState;
+use storage_core::integrity::{ScrubOptions, ScrubReport};
+use storage_core::ports::{BlobStore, MetadataStore};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -87,6 +89,44 @@ pub async fn gc_pass(runtime: &Runtime) -> anyhow::Result<GcReport> {
     Ok(report)
 }
 
+/// Apply the lifecycle rules of every bucket. Each bucket that changed gets
+/// one audit entry with the counts.
+pub async fn lifecycle_pass(runtime: &Runtime) -> anyhow::Result<Vec<LifecycleReport>> {
+    let max = runtime
+        .config
+        .maintenance
+        .lifecycle_max_actions_per_pass
+        .max(1);
+    let now = Utc::now();
+    let mut reports = Vec::new();
+    for bucket in runtime.metadata.list_buckets(None).await? {
+        let report = match runtime.core.run_lifecycle(&bucket, now, false, max).await {
+            Ok(report) => report,
+            Err(err) => {
+                tracing::error!(bucket = %bucket.name, error = %err, "lifecycle pass failed");
+                continue;
+            }
+        };
+        let changed = report.expired
+            + report.noncurrent_deleted
+            + report.delete_markers_removed
+            + report.uploads_aborted;
+        if changed > 0 {
+            metrics::counter!("jafari_lifecycle_actions_total").increment(changed);
+            runtime
+                .audit
+                .record(
+                    AuditEvent::success(Actor::system(), actions::LIFECYCLE_RUN, &bucket.name)
+                        .tenant(&bucket.tenant_id)
+                        .detail(serde_json::to_value(&report).unwrap_or_default()),
+                )
+                .await;
+        }
+        reports.push(report);
+    }
+    Ok(reports)
+}
+
 /// Deliver pending outbox events to subscribers (at-least-once).
 pub async fn outbox_pass(
     meta: &dyn MetadataStore,
@@ -115,48 +155,34 @@ pub async fn outbox_pass(
     Ok(done.len())
 }
 
-#[derive(Debug, Default, Clone, Copy)]
-pub struct VerifyReport {
-    pub checked: u64,
-    pub healthy: u64,
-    pub missing: u64,
-    pub corrupted: u64,
-    pub bytes_read: u64,
+/// Scrubber options from the configuration (background pass).
+pub fn scrub_options(runtime: &Runtime) -> ScrubOptions {
+    let maintenance = &runtime.config.maintenance;
+    ScrubOptions {
+        max_age: Duration::from_secs(maintenance.scrub_interval_hours.saturating_mul(3600)),
+        bytes_per_sec: maintenance.scrub_bytes_per_sec,
+        yield_load: maintenance.scrub_yield_load,
+        quarantine: maintenance.scrub_quarantine,
+        record: true,
+        max_blobs: None,
+    }
 }
 
-/// Integrity scrub: re-read every active blob and compare its BLAKE3.
-pub async fn verify_all(
-    meta: &dyn MetadataStore,
-    blobs: &dyn BlobStore,
-    mut on_problem: impl FnMut(&str, &BlobHealth),
-) -> anyhow::Result<VerifyReport> {
-    let mut report = VerifyReport::default();
-    let mut after = None;
-    loop {
-        let page = meta.scan_blobs(after.as_ref(), 500).await?;
-        let Some(last) = page.last() else {
-            break;
-        };
-        after = Some(last.id.clone());
-        for blob in page.iter().filter(|b| b.state == BlobState::Active) {
-            report.checked += 1;
-            let health = blobs.verify(&blob.id, blob.size, &blob.blake3).await?;
-            match &health {
-                BlobHealth::Healthy => {
-                    report.healthy += 1;
-                    report.bytes_read += blob.size;
-                }
-                BlobHealth::Missing => report.missing += 1,
-                BlobHealth::SizeMismatch { .. } | BlobHealth::Corrupted { .. } => {
-                    report.corrupted += 1;
-                }
-            }
-            if health != BlobHealth::Healthy {
-                metrics::counter!("jafari_blob_integrity_failures_total").increment(1);
-                on_problem(blob.id.as_str(), &health);
-            }
-        }
-    }
+/// One background scrub pass over the blobs that are due.
+pub async fn scrub_pass(
+    runtime: &Runtime,
+    shutdown: &CancellationToken,
+) -> anyhow::Result<ScrubReport> {
+    let report = runtime
+        .core
+        .scrub(
+            &scrub_options(runtime),
+            Some(&runtime.governor),
+            Some(&runtime.audit),
+            shutdown,
+            |_, _| {},
+        )
+        .await?;
     Ok(report)
 }
 
@@ -210,8 +236,56 @@ pub fn spawn(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cancellatio
         },
     ));
 
-    // Store statistics use aggregate queries (O(n) in SQLite), so they are
-    // sampled sparingly; incremental counters are on the roadmap.
+    // Failures are counted in memory and written in batches; old entries
+    // are pruned once an hour.
+    let rt = runtime.clone();
+    let retention_days = maintenance.audit_retention_days;
+    let mut last_prune: Option<std::time::Instant> = None;
+    tracker.spawn(every(
+        Duration::from_secs(10),
+        shutdown.clone(),
+        "audit",
+        async move || {
+            rt.audit.flush().await?;
+            if retention_days > 0
+                && last_prune.is_none_or(|t| t.elapsed() > Duration::from_secs(3600))
+            {
+                last_prune = Some(std::time::Instant::now());
+                let cutoff = Utc::now() - chrono::Duration::days(retention_days as i64);
+                let removed = rt.audit.prune(cutoff).await?;
+                if removed > 0 {
+                    tracing::info!(removed, "pruned old audit entries");
+                }
+            }
+            Ok(())
+        },
+    ));
+
+    if maintenance.lifecycle_interval_secs > 0 {
+        let rt = runtime.clone();
+        tracker.spawn(every(
+            Duration::from_secs(maintenance.lifecycle_interval_secs),
+            shutdown.clone(),
+            "lifecycle",
+            async move || lifecycle_pass(&rt).await.map(|_| ()),
+        ));
+    }
+
+    // The scrubber wakes every few minutes and verifies whatever is due;
+    // pacing and load-yielding happen inside the pass.
+    if maintenance.scrub_interval_hours > 0 {
+        let rt = runtime.clone();
+        let stop = shutdown.clone();
+        tracker.spawn(every(
+            Duration::from_secs(300),
+            shutdown.clone(),
+            "scrub",
+            async move || scrub_pass(&rt, &stop).await.map(|_| ()),
+        ));
+    }
+
+    // Store statistics come from incremental counters; the remaining
+    // aggregates (pending, garbage, uploads, outbox) are index-bounded.
     let rt = runtime;
     tracker.spawn(every(
         Duration::from_secs(60),
@@ -229,6 +303,23 @@ pub fn spawn(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cancellatio
             metrics::gauge!("jafari_garbage_blobs").set(stats.garbage_blobs as f64);
             metrics::gauge!("jafari_multipart_uploads").set(stats.multipart_uploads as f64);
             metrics::gauge!("jafari_outbox_backlog").set(stats.outbox_backlog as f64);
+            for entry in rt.metadata.list_usage().await? {
+                if let Some(name) = entry.name {
+                    metrics::gauge!("jafari_bucket_objects", "bucket" => name.clone())
+                        .set(entry.usage.objects as f64);
+                    metrics::gauge!("jafari_bucket_bytes", "bucket" => name)
+                        .set(entry.usage.bytes as f64);
+                }
+            }
+            let health = rt.metadata.blob_health_summary().await?;
+            for (state, count) in [
+                ("unverified", health.unverified),
+                ("healthy", health.healthy),
+                ("corrupted", health.corrupted),
+                ("missing", health.missing),
+            ] {
+                metrics::gauge!("jafari_blobs_by_health", "health" => state).set(count as f64);
+            }
             if let Ok(capacity) = rt.blobs.capacity().await {
                 metrics::gauge!("jafari_storage_available_bytes")
                     .set(capacity.available_bytes as f64);

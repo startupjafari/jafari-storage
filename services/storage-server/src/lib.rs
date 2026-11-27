@@ -13,8 +13,9 @@ use std::time::Duration;
 
 use anyhow::Context;
 use storage_api::{AdminState, NodeInfo, ServeOptions};
+use storage_auth::throttle::{AuthFailureThrottle, FailureThrottleConfig, KeyRateLimiter};
 use storage_core::ports::MetadataStore;
-use storage_s3::{S3Config, S3State};
+use storage_s3::{RequestLimits, S3Config, S3State};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -77,13 +78,28 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
         region: config.server.region.clone(),
         started_at: chrono::Utc::now(),
     });
+    let limits = Arc::new(RequestLimits {
+        per_key: KeyRateLimiter::new(
+            config.limits.per_key_requests_per_second,
+            config.limits.per_key_burst,
+        ),
+        auth_failures: AuthFailureThrottle::new(FailureThrottleConfig {
+            threshold: config.limits.auth_failure_threshold,
+            window: Duration::from_secs(config.limits.auth_failure_window_secs),
+            block: Duration::from_secs(config.limits.auth_failure_block_secs),
+        }),
+    });
     let s3 = Arc::new(S3State {
         core: runtime.core.clone(),
         credentials: runtime.credentials.clone(),
         governor: runtime.governor.clone(),
+        audit: runtime.audit.clone(),
+        limits: limits.clone(),
+        policies: storage_s3::PolicyCache::default(),
         config: S3Config {
             region: config.server.region.clone(),
             max_clock_skew: chrono::Duration::seconds(config.security.max_clock_skew_secs),
+            trust_forwarded_for: config.server.trust_forwarded_for,
             ..S3Config::default()
         },
     });
@@ -97,6 +113,21 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
         shutdown_grace: Duration::from_secs(config.server.shutdown_grace_secs),
     };
 
+    // Certificates are loaded before binding, so a broken TLS setup fails
+    // the start instead of every handshake.
+    let tls_for = |settings: Option<storage_api::TlsSettings>, name: &str| {
+        settings
+            .map(|settings| {
+                let terminator = storage_api::TlsTerminator::new(settings)
+                    .with_context(|| format!("cannot set up TLS for the {name} listener"))?;
+                tracker.spawn(terminator.clone().watch(shutdown.clone()));
+                anyhow::Ok(terminator.acceptor().clone())
+            })
+            .transpose()
+    };
+    let data_tls = tls_for(config.server.tls.settings()?, "data")?;
+    let admin_tls = tls_for(config.admin.tls.settings()?, "admin")?;
+
     let data_listener = TcpListener::bind(&config.server.listen)
         .await
         .with_context(|| format!("cannot bind data listener on {}", config.server.listen))?;
@@ -105,6 +136,7 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
         data_listener,
         storage_api::data_router(s3, node.clone()),
         serve_options("data"),
+        data_tls.clone(),
         shutdown.clone(),
     ));
 
@@ -117,6 +149,8 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
             core: runtime.core.clone(),
             credentials: runtime.credentials.clone(),
             governor: runtime.governor.clone(),
+            audit: runtime.audit.clone(),
+            limits,
             node,
             token_hash: config
                 .admin
@@ -133,6 +167,7 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
                 max_connections: 256,
                 ..serve_options("admin")
             },
+            admin_tls,
             shutdown.clone(),
         ));
         Some(addr)
@@ -145,6 +180,7 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
         version = VERSION,
         %data_addr,
         admin_addr = ?admin_addr,
+        tls = data_tls.is_some(),
         data_dir = %config.storage.data_dir.display(),
         durability = %config.storage.durability,
         "Jafari Storage is ready"

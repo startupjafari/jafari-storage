@@ -21,6 +21,13 @@ pub enum S3Action {
     GetBucketLocation,
     GetBucketVersioning,
     PutBucketVersioning,
+    GetBucketCors,
+    PutBucketCors,
+    GetBucketPolicy,
+    PutBucketPolicy,
+    DeleteBucketPolicy,
+    GetLifecycleConfiguration,
+    PutLifecycleConfiguration,
     GetObject,
     GetObjectVersion,
     PutObject,
@@ -45,6 +52,13 @@ impl S3Action {
             Self::GetBucketLocation => "s3:GetBucketLocation",
             Self::GetBucketVersioning => "s3:GetBucketVersioning",
             Self::PutBucketVersioning => "s3:PutBucketVersioning",
+            Self::GetBucketCors => "s3:GetBucketCORS",
+            Self::PutBucketCors => "s3:PutBucketCORS",
+            Self::GetBucketPolicy => "s3:GetBucketPolicy",
+            Self::PutBucketPolicy => "s3:PutBucketPolicy",
+            Self::DeleteBucketPolicy => "s3:DeleteBucketPolicy",
+            Self::GetLifecycleConfiguration => "s3:GetLifecycleConfiguration",
+            Self::PutLifecycleConfiguration => "s3:PutLifecycleConfiguration",
             Self::GetObject => "s3:GetObject",
             Self::GetObjectVersion => "s3:GetObjectVersion",
             Self::PutObject => "s3:PutObject",
@@ -68,6 +82,9 @@ impl S3Action {
                 | Self::ListBucketMultipartUploads
                 | Self::GetBucketLocation
                 | Self::GetBucketVersioning
+                | Self::GetBucketCors
+                | Self::GetBucketPolicy
+                | Self::GetLifecycleConfiguration
                 | Self::GetObject
                 | Self::GetObjectVersion
                 | Self::GetObjectTagging
@@ -79,7 +96,40 @@ impl S3Action {
     pub fn is_bucket_admin(self) -> bool {
         matches!(
             self,
-            Self::CreateBucket | Self::DeleteBucket | Self::PutBucketVersioning
+            Self::CreateBucket
+                | Self::DeleteBucket
+                | Self::PutBucketVersioning
+                | Self::PutBucketCors
+                | Self::PutBucketPolicy
+                | Self::DeleteBucketPolicy
+                | Self::PutLifecycleConfiguration
+        )
+    }
+
+    /// Managing the bucket policy itself. Owners keep these permissions even
+    /// when a policy denies them, so a policy can never lock them out.
+    pub fn is_policy_management(self) -> bool {
+        matches!(
+            self,
+            Self::GetBucketPolicy | Self::PutBucketPolicy | Self::DeleteBucketPolicy
+        )
+    }
+
+    /// Actions on objects (resource `arn:aws:s3:::bucket/key`); the others
+    /// act on the bucket (`arn:aws:s3:::bucket`).
+    pub fn is_object_level(self) -> bool {
+        matches!(
+            self,
+            Self::GetObject
+                | Self::GetObjectVersion
+                | Self::PutObject
+                | Self::DeleteObject
+                | Self::DeleteObjectVersion
+                | Self::GetObjectTagging
+                | Self::PutObjectTagging
+                | Self::DeleteObjectTagging
+                | Self::AbortMultipartUpload
+                | Self::ListMultipartUploadParts
         )
     }
 }

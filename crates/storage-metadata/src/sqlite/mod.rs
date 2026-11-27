@@ -1,5 +1,6 @@
 //! SQLite implementation of the metadata store.
 
+mod journal;
 mod rows;
 
 use std::path::{Path, PathBuf};
@@ -11,17 +12,19 @@ use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
 };
 use sqlx::{AssertSqlSafe, Row, Sqlite, Transaction};
+use storage_core::audit::{Actor, ActorKind, AuditEvent, AuditOutcome, AuditQuery, AuditRecord};
 use storage_core::errors::{Result, StorageError};
 use storage_core::events::{OutboxEvent, StorageEvent};
 use storage_core::ports::{
-    AttachPart, CommitVersion, CommittedVersion, DeleteObjectOutcome, DeleteObjectRequest,
-    KeyStart, MetadataStore, NewBlob, SegmentSource, StoreStats, VersionStart,
+    AttachPart, BlobHealthSummary, BucketConfigKind, CommitVersion, CommittedVersion,
+    DeleteObjectOutcome, DeleteObjectRequest, DeletePrecondition, KeyStart, MetadataStore, NewBlob,
+    Quota, QuotaScope, QuotaState, ScopeUsage, SegmentSource, StoreStats, Usage, VersionStart,
 };
 use storage_core::types::ids::{NULL_VERSION_ID, new_version_id};
 use storage_core::types::{
-    AccessKey, BlobId, BlobRecord, Bucket, BucketId, KeyStatus, MultipartPart, MultipartUpload,
-    ObjectId, ObjectSummary, ObjectVersion, Segment, Tag, TenantId, UserId, VersionSummary,
-    VersioningState,
+    AccessKey, BlobHealthState, BlobId, BlobRecord, BlobReference, Bucket, BucketId, KeyStatus,
+    MultipartPart, MultipartUpload, ObjectId, ObjectSummary, ObjectVersion, Segment, Tag, TenantId,
+    UserId, VersionSummary, VersioningState,
 };
 
 use rows::*;
@@ -44,6 +47,8 @@ pub struct SqliteConfig {
     pub sync: SqliteSync,
     pub max_readers: u32,
     pub busy_timeout: Duration,
+    /// Most `pending` journal inserts committed together (group commit).
+    pub journal_batch: usize,
 }
 
 impl SqliteConfig {
@@ -53,6 +58,7 @@ impl SqliteConfig {
             sync: SqliteSync::Full,
             max_readers: 8,
             busy_timeout: Duration::from_secs(10),
+            journal_batch: 64,
         }
     }
 }
@@ -65,6 +71,7 @@ impl SqliteConfig {
 pub struct SqliteMetadataStore {
     writer: SqlitePool,
     reader: SqlitePool,
+    journal: journal::JournalBatcher,
 }
 
 fn db(err: sqlx::Error) -> StorageError {
@@ -109,7 +116,12 @@ impl SqliteMetadataStore {
             .connect_with(options)
             .await
             .map_err(db)?;
-        Ok(Self { writer, reader })
+        let journal = journal::JournalBatcher::spawn(writer.clone(), config.journal_batch);
+        Ok(Self {
+            writer,
+            reader,
+            journal,
+        })
     }
 
     pub async fn close(&self) {
@@ -170,6 +182,163 @@ async fn bucket_versioning(
         bucket: bucket_name.to_owned(),
     })?;
     VersioningState::parse(&raw).ok_or_else(|| StorageError::internal("invalid versioning state"))
+}
+
+/// Quota and current usage of the scopes a write in `bucket_id` counts
+/// against. Empty when neither has a quota.
+async fn quota_states<'c, E>(
+    executor: E,
+    tenant_id: &TenantId,
+    bucket_id: &BucketId,
+) -> Result<Vec<QuotaState>>
+where
+    E: sqlx::Executor<'c, Database = Sqlite>,
+{
+    let rows = sqlx::query(
+        "SELECT q.scope, q.max_bytes, q.max_objects,
+                COALESCE(bu.objects, tu.objects, 0), COALESCE(bu.bytes, tu.bytes, 0)
+         FROM quotas q
+         LEFT JOIN bucket_usage bu ON q.scope = 'bucket' AND bu.bucket_id = q.scope_id
+         LEFT JOIN tenant_usage tu ON q.scope = 'tenant' AND tu.tenant_id = q.scope_id
+         WHERE (q.scope = 'bucket' AND q.scope_id = ?) OR (q.scope = 'tenant' AND q.scope_id = ?)
+         ORDER BY q.scope",
+    )
+    .bind(bucket_id.as_str())
+    .bind(tenant_id.as_str())
+    .fetch_all(executor)
+    .await
+    .map_err(db)?;
+    rows.iter()
+        .map(|row| {
+            let scope = match row.try_get::<String, _>(0).map_err(db)?.as_str() {
+                "bucket" => "bucket",
+                _ => "tenant",
+            };
+            let quota = Quota {
+                max_bytes: row
+                    .try_get::<Option<i64>, _>(1)
+                    .map_err(db)?
+                    .map(|v| v as u64),
+                max_objects: row
+                    .try_get::<Option<i64>, _>(2)
+                    .map_err(db)?
+                    .map(|v| v as u64),
+            };
+            let usage = Usage {
+                objects: row.try_get::<i64, _>(3).map_err(db)?.max(0) as u64,
+                bytes: row.try_get::<i64, _>(4).map_err(db)?.max(0) as u64,
+                delete_markers: 0,
+            };
+            Ok(QuotaState {
+                scope,
+                quota,
+                usage,
+            })
+        })
+        .collect()
+}
+
+/// A dimension may end above its limit only if the write did not grow it
+/// (e.g. a smaller overwrite while a lowered quota is still exceeded).
+fn enforce_quotas(before: &[QuotaState], after: &[QuotaState]) -> Result<()> {
+    for QuotaState {
+        scope,
+        quota,
+        usage: now,
+    } in after
+    {
+        let scope = *scope;
+        let was = before
+            .iter()
+            .find(|b| b.scope == scope)
+            .map(|b| b.usage)
+            .unwrap_or_default();
+        if let Some(max) = quota.max_bytes
+            && now.bytes > max
+            && now.bytes > was.bytes
+        {
+            return Err(StorageError::QuotaExceeded {
+                scope,
+                detail: format!("{} of {max} bytes", now.bytes),
+            });
+        }
+        if let Some(max) = quota.max_objects
+            && now.objects > max
+            && now.objects > was.objects
+        {
+            return Err(StorageError::QuotaExceeded {
+                scope,
+                detail: format!("{} of {max} objects", now.objects),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn usage_from(row: &sqlx::sqlite::SqliteRow, first: usize) -> Result<Usage> {
+    let get = |i: usize| -> Result<u64> { Ok(row.try_get::<i64, _>(i).map_err(db)?.max(0) as u64) };
+    Ok(Usage {
+        objects: get(first)?,
+        bytes: get(first + 1)?,
+        delete_markers: get(first + 2)?,
+    })
+}
+
+fn quota_from(row: &sqlx::sqlite::SqliteRow, first: usize) -> Result<Option<Quota>> {
+    let present: Option<i64> = row.try_get(first).map_err(db)?;
+    if present.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(Quota {
+        max_bytes: row
+            .try_get::<Option<i64>, _>(first + 1)
+            .map_err(db)?
+            .map(|v| v as u64),
+        max_objects: row
+            .try_get::<Option<i64>, _>(first + 2)
+            .map_err(db)?
+            .map(|v| v as u64),
+    }))
+}
+
+const TENANT_USAGE_SQL: &str = "SELECT t.id, u.objects, u.bytes, u.delete_markers,
+            q.updated_at, q.max_bytes, q.max_objects
+     FROM tenants t
+     LEFT JOIN tenant_usage u ON u.tenant_id = t.id
+     LEFT JOIN quotas q ON q.scope = 'tenant' AND q.scope_id = t.id";
+const BUCKET_USAGE_SQL: &str =
+    "SELECT b.id, b.name, b.tenant_id, u.objects, u.bytes, u.delete_markers,
+            q.updated_at, q.max_bytes, q.max_objects
+     FROM buckets b
+     LEFT JOIN bucket_usage u ON u.bucket_id = b.id
+     LEFT JOIN quotas q ON q.scope = 'bucket' AND q.scope_id = b.id";
+
+fn tenant_usage_from(row: &sqlx::sqlite::SqliteRow) -> Result<ScopeUsage> {
+    Ok(ScopeUsage {
+        scope: QuotaScope::Tenant(TenantId::from_raw(row.try_get::<String, _>(0).map_err(db)?)),
+        name: None,
+        tenant_id: None,
+        usage: nullable_usage(row, 1)?,
+        quota: quota_from(row, 4)?,
+    })
+}
+
+fn bucket_usage_from(row: &sqlx::sqlite::SqliteRow) -> Result<ScopeUsage> {
+    Ok(ScopeUsage {
+        scope: QuotaScope::Bucket(BucketId::from_raw(row.try_get::<String, _>(0).map_err(db)?)),
+        name: Some(row.try_get(1).map_err(db)?),
+        tenant_id: Some(TenantId::from_raw(row.try_get::<String, _>(2).map_err(db)?)),
+        usage: nullable_usage(row, 3)?,
+        quota: quota_from(row, 6)?,
+    })
+}
+
+/// Usage columns from a LEFT JOIN (NULL = nothing stored yet).
+fn nullable_usage(row: &sqlx::sqlite::SqliteRow, first: usize) -> Result<Usage> {
+    if row.try_get::<Option<i64>, _>(first).map_err(db)?.is_none() {
+        return Ok(Usage::default());
+    }
+    usage_from(row, first)
 }
 
 /// Delete one version row, releasing its blob references.
@@ -377,9 +546,9 @@ impl MetadataStore for SqliteMetadataStore {
         let row = sqlx::query(
             "SELECT
                 (SELECT COUNT(*) FROM buckets),
-                (SELECT COUNT(*) FROM object_versions),
-                (SELECT COUNT(*) FROM blobs),
-                (SELECT COALESCE(SUM(size), 0) FROM blobs),
+                (SELECT COALESCE(SUM(objects + delete_markers), 0) FROM bucket_usage),
+                (SELECT value FROM store_counters WHERE name = 'blobs'),
+                (SELECT value FROM store_counters WHERE name = 'blob_bytes'),
                 (SELECT COUNT(*) FROM blobs WHERE state = 'pending'),
                 (SELECT COUNT(*) FROM blobs WHERE state != 'pending' AND ref_count = 0),
                 (SELECT COUNT(*) FROM multipart_uploads),
@@ -611,6 +780,11 @@ impl MetadataStore for SqliteMetadataStore {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
+        sqlx::query("DELETE FROM bucket_configs WHERE bucket_id = ?")
+            .bind(bucket.id.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
         sqlx::query("DELETE FROM buckets WHERE id = ?")
             .bind(bucket.id.as_str())
             .execute(&mut *tx)
@@ -641,24 +815,70 @@ impl MetadataStore for SqliteMetadataStore {
         Ok(())
     }
 
+    // ---- bucket configuration ---------------------------------------------
+
+    async fn get_bucket_config(
+        &self,
+        bucket_id: &BucketId,
+        kind: BucketConfigKind,
+    ) -> Result<Option<String>> {
+        sqlx::query_scalar("SELECT document FROM bucket_configs WHERE bucket_id = ? AND kind = ?")
+            .bind(bucket_id.as_str())
+            .bind(kind.as_str())
+            .fetch_optional(&self.reader)
+            .await
+            .map_err(db)
+    }
+
+    async fn put_bucket_config(
+        &self,
+        bucket_id: &BucketId,
+        kind: BucketConfigKind,
+        document: &str,
+    ) -> Result<()> {
+        // Inserting through SELECT turns a concurrently deleted bucket into a
+        // no-op instead of a foreign-key failure.
+        let n = sqlx::query(
+            "INSERT INTO bucket_configs (bucket_id, kind, document, updated_at)
+             SELECT id, ?, ?, ? FROM buckets WHERE id = ?
+             ON CONFLICT (bucket_id, kind)
+             DO UPDATE SET document = excluded.document, updated_at = excluded.updated_at",
+        )
+        .bind(kind.as_str())
+        .bind(document)
+        .bind(now_ms())
+        .bind(bucket_id.as_str())
+        .execute(&self.writer)
+        .await
+        .map_err(db)?
+        .rows_affected();
+        if n == 0 {
+            return Err(StorageError::internal(format!(
+                "bucket {bucket_id} disappeared while storing its configuration"
+            )));
+        }
+        Ok(())
+    }
+
+    async fn delete_bucket_config(
+        &self,
+        bucket_id: &BucketId,
+        kind: BucketConfigKind,
+    ) -> Result<bool> {
+        let n = sqlx::query("DELETE FROM bucket_configs WHERE bucket_id = ? AND kind = ?")
+            .bind(bucket_id.as_str())
+            .bind(kind.as_str())
+            .execute(&self.writer)
+            .await
+            .map_err(db)?
+            .rows_affected();
+        Ok(n > 0)
+    }
+
     // ---- blobs ------------------------------------------------------------
 
     async fn insert_pending_blob(&self, blob: &NewBlob) -> Result<()> {
-        let now = now_ms();
-        sqlx::query(
-            "INSERT INTO blobs (id, tenant_id, size, blake3, state, ref_count, created_at, updated_at)
-             VALUES (?, ?, ?, ?, 'pending', 0, ?, ?)",
-        )
-        .bind(blob.id.as_str())
-        .bind(blob.tenant_id.as_str())
-        .bind(blob.size as i64)
-        .bind(&blob.blake3)
-        .bind(now)
-        .bind(now)
-        .execute(&self.writer)
-        .await
-        .map_err(db)?;
-        Ok(())
+        self.journal.insert(blob).await
     }
 
     async fn delete_pending_blob(&self, id: &BlobId) -> Result<()> {
@@ -755,12 +975,239 @@ impl MetadataStore for SqliteMetadataStore {
         .collect()
     }
 
+    // ---- integrity --------------------------------------------------------
+
+    async fn scrub_candidates(
+        &self,
+        verified_before: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<BlobRecord>> {
+        sqlx::query(AssertSqlSafe(format!(
+            "SELECT {BLOB_COLUMNS} FROM blobs
+             WHERE state = 'active' AND (verified_at IS NULL OR verified_at < ?)
+             ORDER BY verified_at LIMIT ?"
+        )))
+        .bind(verified_before.timestamp_millis())
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(blob_from_row)
+        .collect()
+    }
+
+    async fn set_blob_health(
+        &self,
+        id: &BlobId,
+        health: BlobHealthState,
+        verified_at: DateTime<Utc>,
+    ) -> Result<()> {
+        sqlx::query("UPDATE blobs SET health = ?, verified_at = ? WHERE id = ?")
+            .bind(health.as_str())
+            .bind(verified_at.timestamp_millis())
+            .bind(id.as_str())
+            .execute(&self.writer)
+            .await
+            .map_err(db)?;
+        Ok(())
+    }
+
+    async fn list_damaged_blobs(
+        &self,
+        after: Option<&BlobId>,
+        limit: u32,
+    ) -> Result<Vec<BlobRecord>> {
+        sqlx::query(AssertSqlSafe(format!(
+            "SELECT {BLOB_COLUMNS} FROM blobs
+             WHERE health IN ('corrupted', 'missing') AND state = 'active' AND id > ?
+             ORDER BY id LIMIT ?"
+        )))
+        .bind(after.map_or("", |b| b.as_str()))
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(blob_from_row)
+        .collect()
+    }
+
+    async fn blob_references(&self, id: &BlobId, limit: u32) -> Result<Vec<BlobReference>> {
+        let versions = sqlx::query(
+            "SELECT b.name, v.object_key, v.version_id, v.is_latest
+             FROM version_segments s
+             JOIN object_versions v ON v.seq = s.version_seq
+             JOIN buckets b ON b.id = v.bucket_id
+             WHERE s.blob_id = ? ORDER BY v.seq LIMIT ?",
+        )
+        .bind(id.as_str())
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?;
+        let parts = sqlx::query(
+            "SELECT b.name, u.object_key, u.upload_id, p.part_number
+             FROM multipart_parts p
+             JOIN multipart_uploads u ON u.upload_id = p.upload_id
+             JOIN buckets b ON b.id = u.bucket_id
+             WHERE p.blob_id = ? ORDER BY u.upload_id, p.part_number LIMIT ?",
+        )
+        .bind(id.as_str())
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?;
+        let mut references = Vec::with_capacity(versions.len() + parts.len());
+        for row in &versions {
+            references.push(BlobReference::Version {
+                bucket: row.try_get(0).map_err(db)?,
+                key: row.try_get(1).map_err(db)?,
+                version_id: row.try_get(2).map_err(db)?,
+                is_latest: row.try_get::<i64, _>(3).map_err(db)? == 1,
+            });
+        }
+        for row in &parts {
+            references.push(BlobReference::Part {
+                bucket: row.try_get(0).map_err(db)?,
+                key: row.try_get(1).map_err(db)?,
+                upload_id: row.try_get(2).map_err(db)?,
+                part_number: row.try_get::<i64, _>(3).map_err(db)? as u32,
+            });
+        }
+        references.truncate(limit as usize);
+        Ok(references)
+    }
+
+    async fn blob_health_summary(&self) -> Result<BlobHealthSummary> {
+        let rows = sqlx::query(
+            "SELECT health, COUNT(*), MIN(verified_at) FROM blobs
+             WHERE state = 'active' GROUP BY health",
+        )
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?;
+        let mut summary = BlobHealthSummary::default();
+        for row in &rows {
+            let health: String = row.try_get(0).map_err(db)?;
+            let count = row.try_get::<i64, _>(1).map_err(db)? as u64;
+            let oldest: Option<i64> = row.try_get(2).map_err(db)?;
+            match BlobHealthState::parse(&health) {
+                Some(BlobHealthState::Unverified) => summary.unverified = count,
+                Some(BlobHealthState::Healthy) => summary.healthy = count,
+                Some(BlobHealthState::Corrupted) => summary.corrupted = count,
+                Some(BlobHealthState::Missing) => summary.missing = count,
+                None => return Err(StorageError::internal("invalid blob health in metadata")),
+            }
+            if let Some(oldest) = oldest.map(ts) {
+                summary.oldest_verification = Some(
+                    summary
+                        .oldest_verification
+                        .map_or(oldest, |current| current.min(oldest)),
+                );
+            }
+        }
+        Ok(summary)
+    }
+
+    // ---- usage & quotas ---------------------------------------------------
+
+    async fn scope_usage(&self, scope: &QuotaScope) -> Result<ScopeUsage> {
+        let (sql, convert): (String, fn(&sqlx::sqlite::SqliteRow) -> Result<ScopeUsage>) =
+            match scope {
+                QuotaScope::Tenant(_) => (
+                    format!("{TENANT_USAGE_SQL} WHERE t.id = ?"),
+                    tenant_usage_from,
+                ),
+                QuotaScope::Bucket(_) => (
+                    format!("{BUCKET_USAGE_SQL} WHERE b.id = ?"),
+                    bucket_usage_from,
+                ),
+            };
+        let row = sqlx::query(AssertSqlSafe(sql))
+            .bind(scope.id())
+            .fetch_optional(&self.reader)
+            .await
+            .map_err(db)?;
+        match row {
+            Some(row) => convert(&row),
+            None => Ok(ScopeUsage {
+                scope: scope.clone(),
+                name: None,
+                tenant_id: None,
+                usage: Usage::default(),
+                quota: None,
+            }),
+        }
+    }
+
+    async fn list_usage(&self) -> Result<Vec<ScopeUsage>> {
+        let mut all = Vec::new();
+        for row in sqlx::query(AssertSqlSafe(format!("{TENANT_USAGE_SQL} ORDER BY t.id")))
+            .fetch_all(&self.reader)
+            .await
+            .map_err(db)?
+        {
+            all.push(tenant_usage_from(&row)?);
+        }
+        for row in sqlx::query(AssertSqlSafe(format!("{BUCKET_USAGE_SQL} ORDER BY b.name")))
+            .fetch_all(&self.reader)
+            .await
+            .map_err(db)?
+        {
+            all.push(bucket_usage_from(&row)?);
+        }
+        Ok(all)
+    }
+
+    async fn quotas_for_write(
+        &self,
+        tenant_id: &TenantId,
+        bucket_id: &BucketId,
+    ) -> Result<Vec<QuotaState>> {
+        quota_states(&self.reader, tenant_id, bucket_id).await
+    }
+
+    async fn set_quota(&self, scope: &QuotaScope, quota: Option<Quota>) -> Result<()> {
+        match quota.filter(|q| !q.is_unlimited()) {
+            Some(quota) => {
+                let as_i64 = |v: Option<u64>| v.map(|v| v.min(i64::MAX as u64) as i64);
+                sqlx::query(
+                    "INSERT INTO quotas (scope, scope_id, max_bytes, max_objects, updated_at)
+                     VALUES (?, ?, ?, ?, ?)
+                     ON CONFLICT (scope, scope_id) DO UPDATE SET
+                         max_bytes = excluded.max_bytes,
+                         max_objects = excluded.max_objects,
+                         updated_at = excluded.updated_at",
+                )
+                .bind(scope.kind())
+                .bind(scope.id())
+                .bind(as_i64(quota.max_bytes))
+                .bind(as_i64(quota.max_objects))
+                .bind(now_ms())
+                .execute(&self.writer)
+                .await
+                .map_err(db)?;
+            }
+            None => {
+                sqlx::query("DELETE FROM quotas WHERE scope = ? AND scope_id = ?")
+                    .bind(scope.kind())
+                    .bind(scope.id())
+                    .execute(&self.writer)
+                    .await
+                    .map_err(db)?;
+            }
+        }
+        Ok(())
+    }
+
     // ---- objects ----------------------------------------------------------
 
     async fn commit_version(&self, commit: CommitVersion) -> Result<CommittedVersion> {
         let now = now_ms();
         let mut tx = self.begin().await?;
         let versioning = bucket_versioning(&mut tx, &commit.bucket_id, &commit.bucket_name).await?;
+        let quotas_before = quota_states(&mut *tx, &commit.tenant_id, &commit.bucket_id).await?;
 
         if let Some(upload_id) = &commit.completes_upload {
             let found: Option<i64> = sqlx::query_scalar(
@@ -792,6 +1239,11 @@ impl MetadataStore for SqliteMetadataStore {
         .map_err(db)?;
         let live_etag = latest.and_then(|(etag, marker)| (!marker).then_some(etag));
         if commit.precondition.if_none_match_any && live_etag.is_some() {
+            return Err(StorageError::PreconditionFailed);
+        }
+        if let (Some(candidates), Some(etag)) = (&commit.precondition.if_none_match, &live_etag)
+            && storage_core::object::etag_matches(candidates, etag)
+        {
             return Err(StorageError::PreconditionFailed);
         }
         if let Some(candidates) = &commit.precondition.if_match {
@@ -897,6 +1349,13 @@ impl MetadataStore for SqliteMetadataStore {
             release_upload(&mut tx, upload_id, now).await?;
         }
 
+        // Counters were updated by triggers; a write that leaves a scope
+        // over its quota (and grew it) rolls back.
+        if !quotas_before.is_empty() {
+            let after = quota_states(&mut *tx, &commit.tenant_id, &commit.bucket_id).await?;
+            enforce_quotas(&quotas_before, &after)?;
+        }
+
         push_event(
             &mut tx,
             &StorageEvent::ObjectCreated {
@@ -958,7 +1417,7 @@ impl MetadataStore for SqliteMetadataStore {
         };
         let mut version = version_from_row(&row)?;
         let segments = sqlx::query(
-            "SELECT s.blob_id, b.size, b.blake3 FROM version_segments s
+            "SELECT s.blob_id, b.size, b.blake3, b.health FROM version_segments s
              JOIN blobs b ON b.id = s.blob_id
              WHERE s.version_seq = ? ORDER BY s.ordinal",
         )
@@ -976,6 +1435,8 @@ impl MetadataStore for SqliteMetadataStore {
                         .ok_or_else(|| StorageError::internal("invalid blob id in metadata"))?,
                     size: r.try_get::<i64, _>(1).map_err(db)? as u64,
                     blake3: r.try_get(2).map_err(db)?,
+                    health: BlobHealthState::parse(&r.try_get::<String, _>(3).map_err(db)?)
+                        .ok_or_else(|| StorageError::internal("invalid blob health in metadata"))?,
                 })
             })
             .collect::<Result<_>>()?;
@@ -993,7 +1454,22 @@ impl MetadataStore for SqliteMetadataStore {
             bucket_name,
             key,
             version_id,
+            precondition,
         } = request;
+        if let DeletePrecondition::LatestSeq(expected) = precondition {
+            let latest: Option<i64> = sqlx::query_scalar(
+                "SELECT seq FROM object_versions
+                 WHERE bucket_id = ? AND object_key = ? AND is_latest = 1",
+            )
+            .bind(bucket_id.as_str())
+            .bind(&key)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+            if latest != Some(expected) {
+                return Err(StorageError::PreconditionFailed);
+            }
+        }
 
         let outcome = if let Some(version_id) = version_id {
             // Permanent deletion of one specific version.
@@ -1012,6 +1488,9 @@ impl MetadataStore for SqliteMetadataStore {
                     version_id: Some(version_id),
                     delete_marker: false,
                 },
+                Some((_, true, _)) if precondition == DeletePrecondition::NotLatest => {
+                    return Err(StorageError::PreconditionFailed);
+                }
                 Some((seq, was_latest, was_marker)) => {
                     remove_version(&mut tx, seq, now).await?;
                     if was_latest {
@@ -1415,6 +1894,106 @@ impl MetadataStore for SqliteMetadataStore {
         .map_err(db)
     }
 
+    // ---- audit ------------------------------------------------------------
+
+    async fn insert_audit_events(&self, events: &[AuditEvent]) -> Result<()> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.begin().await?;
+        for event in events {
+            sqlx::query(
+                "INSERT INTO audit_events (occurred_at, actor_kind, actor_id, source_ip, tenant_id,
+                                           action, resource, outcome, detail, request_id)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(event.occurred_at.timestamp_millis())
+            .bind(event.actor.kind.as_str())
+            .bind(event.actor.id.as_deref())
+            .bind(event.actor.source_ip.as_deref())
+            .bind(event.tenant_id.as_ref().map(|t| t.as_str()))
+            .bind(&event.action)
+            .bind(event.resource.as_deref())
+            .bind(event.outcome.as_str())
+            .bind(event.detail.as_ref().map(|d| d.to_string()))
+            .bind(event.request_id.as_deref())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
+        tx.commit().await.map_err(db)
+    }
+
+    async fn list_audit_events(&self, query: &AuditQuery) -> Result<Vec<AuditRecord>> {
+        let mut sql = String::from(
+            "SELECT id, occurred_at, actor_kind, actor_id, source_ip, tenant_id, action, resource,
+                    outcome, detail, request_id
+             FROM audit_events WHERE 1 = 1",
+        );
+        if query.before_id.is_some() {
+            sql.push_str(" AND id < ?");
+        }
+        if query.since.is_some() {
+            sql.push_str(" AND occurred_at >= ?");
+        }
+        // `access-key.` / `access-key.*` select a whole area; anything else
+        // must match exactly. The prefix is matched with substr, not LIKE, so
+        // `%` and `_` in user input have no special meaning.
+        let action_prefix = query.action.as_deref().and_then(|a| {
+            a.strip_suffix('*')
+                .or_else(|| a.ends_with('.').then_some(a))
+        });
+        match (&query.action, action_prefix) {
+            (Some(_), Some(_)) => sql.push_str(" AND substr(action, 1, length(?)) = ?"),
+            (Some(_), None) => sql.push_str(" AND action = ?"),
+            _ => {}
+        }
+        if query.actor_id.is_some() {
+            sql.push_str(" AND actor_id = ?");
+        }
+        if query.outcome.is_some() {
+            sql.push_str(" AND outcome = ?");
+        }
+        sql.push_str(" ORDER BY id DESC LIMIT ?");
+
+        let mut q = sqlx::query(AssertSqlSafe(sql));
+        if let Some(before) = query.before_id {
+            q = q.bind(before);
+        }
+        if let Some(since) = query.since {
+            q = q.bind(since.timestamp_millis());
+        }
+        match (&query.action, action_prefix) {
+            (Some(_), Some(prefix)) => q = q.bind(prefix.to_owned()).bind(prefix.to_owned()),
+            (Some(action), None) => q = q.bind(action.clone()),
+            _ => {}
+        }
+        if let Some(actor) = &query.actor_id {
+            q = q.bind(actor.clone());
+        }
+        if let Some(outcome) = query.outcome {
+            q = q.bind(outcome.as_str());
+        }
+        q = q.bind(i64::from(query.limit.clamp(1, 1000)));
+        q.fetch_all(&self.reader)
+            .await
+            .map_err(db)?
+            .iter()
+            .map(audit_from_row)
+            .collect()
+    }
+
+    async fn prune_audit_events(&self, before: DateTime<Utc>) -> Result<u64> {
+        Ok(
+            sqlx::query("DELETE FROM audit_events WHERE occurred_at < ?")
+                .bind(before.timestamp_millis())
+                .execute(&self.writer)
+                .await
+                .map_err(db)?
+                .rows_affected(),
+        )
+    }
+
     // ---- outbox -----------------------------------------------------------
 
     async fn fetch_outbox(&self, limit: u32) -> Result<Vec<OutboxEvent>> {
@@ -1471,6 +2050,37 @@ impl MetadataStore for SqliteMetadataStore {
         .map_err(db)?
         .rows_affected())
     }
+}
+
+fn audit_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<AuditRecord> {
+    let get = |name: &str| -> Result<Option<String>> { row.try_get(name).map_err(db) };
+    let kind: String = row.try_get("actor_kind").map_err(db)?;
+    let outcome: String = row.try_get("outcome").map_err(db)?;
+    let occurred_at: i64 = row.try_get("occurred_at").map_err(db)?;
+    let detail = get("detail")?
+        .map(|d| serde_json::from_str(&d))
+        .transpose()
+        .map_err(|e| StorageError::Metadata(format!("corrupt audit detail: {e}")))?;
+    Ok(AuditRecord {
+        id: row.try_get("id").map_err(db)?,
+        event: AuditEvent {
+            occurred_at: DateTime::from_timestamp_millis(occurred_at)
+                .ok_or_else(|| StorageError::Metadata("corrupt audit timestamp".into()))?,
+            actor: Actor {
+                kind: ActorKind::parse(&kind)
+                    .ok_or_else(|| StorageError::Metadata(format!("unknown actor kind {kind}")))?,
+                id: get("actor_id")?,
+                source_ip: get("source_ip")?,
+            },
+            tenant_id: get("tenant_id")?.map(TenantId::from_raw),
+            action: row.try_get("action").map_err(db)?,
+            resource: get("resource")?,
+            outcome: AuditOutcome::parse(&outcome)
+                .ok_or_else(|| StorageError::Metadata(format!("unknown outcome {outcome}")))?,
+            detail,
+            request_id: get("request_id")?,
+        },
+    })
 }
 
 /// Events that failed this many times stay in the table as dead letters

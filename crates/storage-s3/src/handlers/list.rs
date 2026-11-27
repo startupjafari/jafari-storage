@@ -92,7 +92,11 @@ pub async fn list_objects_v2(call: Call<'_>) -> Result<Response, S3Error> {
     let delimiter = delimiter(q);
     let start_after = q.get("start-after").filter(|s| !s.is_empty());
     let token = q.get("continuation-token");
-    let cursor = token.map(decode_token).transpose()?;
+    // An empty token means "from the start" (it is echoed back as is).
+    let cursor = token
+        .filter(|t| !t.is_empty())
+        .map(decode_token)
+        .transpose()?;
     let fetch_owner = q.get("fetch-owner") == Some("true");
 
     let (bucket, page) = call
@@ -172,7 +176,9 @@ pub async fn list_objects_v1(call: Call<'_>) -> Result<Response, S3Error> {
     let mut out = XmlWriter::new();
     out.root("ListBucketResult");
     out.element("Name", &bucket.name);
-    out.element("Prefix", &encode_if(&prefix, url));
+    // ListObjects (v1) returns the request prefix verbatim; clients do not
+    // URL-decode it (unlike ListObjectsV2).
+    out.element("Prefix", &prefix);
     out.element("Marker", &encode_if(marker, url));
     if let Some(d) = &delimiter {
         out.element("Delimiter", &encode_if(d, url));

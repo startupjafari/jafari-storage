@@ -5,8 +5,12 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use storage_auth::credentials::NewKeyRequest;
+use storage_auth::credentials::{IssuedKey, NewKeyRequest};
+use storage_core::audit::{Actor, AuditEvent, AuditOutcome, AuditQuery, actions};
+use storage_core::integrity::ScrubOptions;
 use storage_core::ports::{BlobHealth, MetadataStore};
+use storage_core::ports::{Quota, QuotaScope};
+use storage_core::types::{BlobReference, TenantId};
 use storage_core::types::{KeyStatus, Role};
 use storage_server::{Config, Runtime, maintenance};
 use tracing_subscriber::EnvFilter;
@@ -37,8 +41,20 @@ enum Command {
         #[command(subcommand)]
         command: KeysCommand,
     },
-    /// Re-read every stored blob and verify its BLAKE3 checksum.
-    Verify,
+    /// Re-read stored blobs and verify their BLAKE3 checksums, recording
+    /// each blob's health and quarantining corrupted files (safe while the
+    /// server runs).
+    Verify {
+        /// Only report; record nothing and move nothing.
+        #[arg(long)]
+        read_only: bool,
+        /// Skip blobs verified within this many hours (0 = verify all).
+        #[arg(long, default_value_t = 0)]
+        max_age_hours: u64,
+        /// List damaged blobs and the objects they affect, without reading.
+        #[arg(long, conflicts_with_all = ["read_only", "max_age_hours"])]
+        damaged: bool,
+    },
     /// Run one garbage-collection pass (server must be stopped).
     Gc,
     /// Write a consistent copy of the metadata database (safe while running).
@@ -48,6 +64,79 @@ enum Command {
     },
     /// Print the effective configuration (secrets redacted).
     Config,
+    /// Preview what the lifecycle rules of a bucket would change (dry run).
+    Lifecycle {
+        bucket: String,
+        /// Evaluate as of this RFC 3339 time instead of now.
+        #[arg(long)]
+        at: Option<String>,
+        #[arg(long, default_value_t = 1000)]
+        max: usize,
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show logical usage (objects, bytes) and quotas per tenant and bucket.
+    Usage {
+        /// Print JSON lines instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Set or remove a quota (safe while the server runs).
+    Quota {
+        #[command(subcommand)]
+        command: QuotaCommand,
+    },
+    /// Show the security audit log, newest first.
+    Audit {
+        /// Exact action, or an area such as `access-key.` or `bucket.*`.
+        #[arg(long)]
+        action: Option<String>,
+        /// Access key id (or CLI user) that acted.
+        #[arg(long)]
+        actor: Option<String>,
+        /// success | failure | denied
+        #[arg(long)]
+        outcome: Option<String>,
+        /// Only entries from the last N hours.
+        #[arg(long)]
+        hours: Option<i64>,
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+        /// Print JSON lines instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(clap::Args)]
+#[group(required = true, multiple = false)]
+struct QuotaTarget {
+    /// Bucket name.
+    #[arg(long)]
+    bucket: Option<String>,
+    /// Tenant id (standalone mode has one: ten_default).
+    #[arg(long)]
+    tenant: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum QuotaCommand {
+    /// Limit logical bytes and/or object versions.
+    Set {
+        #[command(flatten)]
+        target: QuotaTarget,
+        /// e.g. 500000, 10GiB, 1.5TB
+        #[arg(long, value_parser = parse_size)]
+        max_bytes: Option<u64>,
+        #[arg(long)]
+        max_objects: Option<u64>,
+    },
+    /// Remove the quota.
+    Clear {
+        #[command(flatten)]
+        target: QuotaTarget,
+    },
 }
 
 #[derive(Subcommand)]
@@ -74,6 +163,34 @@ enum KeysCommand {
     Delete {
         access_key_id: String,
     },
+}
+
+/// The operator running the CLI, as recorded in the audit log.
+fn cli_actor() -> Actor {
+    Actor::cli(
+        std::env::var("SUDO_USER")
+            .or_else(|_| std::env::var("USER"))
+            .ok()
+            .filter(|u| !u.is_empty()),
+    )
+}
+
+async fn audit_key_created(rt: &Runtime, issued: &IssuedKey) {
+    rt.audit
+        .record(
+            AuditEvent::success(
+                cli_actor(),
+                actions::ACCESS_KEY_CREATE,
+                &issued.key.access_key_id,
+            )
+            .tenant(&issued.key.tenant_id)
+            .detail(serde_json::json!({
+                "role": issued.key.role.as_str(),
+                "bucketScope": issued.key.bucket_scope,
+                "description": issued.key.description,
+            })),
+        )
+        .await;
 }
 
 fn init_logging(config: &Config, serving: bool) {
@@ -153,6 +270,7 @@ async fn execute(command: Command, config: Config) -> anyhow::Result<ExitCode> {
                     fixed: None,
                 })
                 .await?;
+            audit_key_created(&rt, &issued).await;
             println!(
                 "Jafari Storage initialised in {}",
                 rt.config.storage.data_dir.display()
@@ -170,10 +288,154 @@ async fn execute(command: Command, config: Config) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Keys { command } => keys(command, config).await,
-        Command::Verify => {
+        Command::Lifecycle {
+            bucket,
+            at,
+            max,
+            json,
+        } => {
+            let now = match at {
+                None => chrono::Utc::now(),
+                Some(raw) => chrono::DateTime::parse_from_rfc3339(&raw)
+                    .context("--at must be an RFC 3339 timestamp")?
+                    .with_timezone(&chrono::Utc),
+            };
             let rt = Runtime::open(config, false).await?;
-            let report =
-                maintenance::verify_all(rt.metadata.as_ref(), rt.blobs.as_ref(), |id, health| {
+            let found = rt
+                .metadata
+                .get_bucket(&bucket)
+                .await?
+                .with_context(|| format!("no such bucket: {bucket}"))?;
+            let report = rt.core.run_lifecycle(&found, now, true, max.max(1)).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                for action in &report.actions {
+                    println!("{}", serde_json::to_string(action)?);
+                }
+                println!(
+                    "dry run for {bucket} at {}: {} expire, {} noncurrent, {} delete markers, {} uploads{}",
+                    now.to_rfc3339(),
+                    report.expired,
+                    report.noncurrent_deleted,
+                    report.delete_markers_removed,
+                    report.uploads_aborted,
+                    if report.truncated { " (truncated)" } else { "" }
+                );
+            }
+            rt.close().await;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Audit {
+            action,
+            actor,
+            outcome,
+            hours,
+            limit,
+            json,
+        } => {
+            let outcome = outcome
+                .map(|o| {
+                    AuditOutcome::parse(&o).context("--outcome must be success, failure or denied")
+                })
+                .transpose()?;
+            let rt = Runtime::open(config, false).await?;
+            let records = rt
+                .audit
+                .query(&AuditQuery {
+                    before_id: None,
+                    since: hours.map(|h| chrono::Utc::now() - chrono::Duration::hours(h)),
+                    action,
+                    actor_id: actor,
+                    outcome,
+                    limit: limit.clamp(1, 1000),
+                })
+                .await?;
+            for record in &records {
+                let e = &record.event;
+                if json {
+                    println!("{}", storage_api::audit_record_json(record));
+                    continue;
+                }
+                println!(
+                    "{:>6}  {}  {:<8} {:<22} {:<24} {:<12} {:<16} {}",
+                    record.id,
+                    e.occurred_at.format("%Y-%m-%d %H:%M:%S"),
+                    e.outcome.as_str(),
+                    e.action,
+                    e.resource.as_deref().unwrap_or("-"),
+                    e.actor.kind.as_str(),
+                    e.actor
+                        .id
+                        .as_deref()
+                        .or(e.actor.source_ip.as_deref())
+                        .unwrap_or("-"),
+                    e.detail.as_ref().map(|d| d.to_string()).unwrap_or_default(),
+                );
+            }
+            if records.is_empty() {
+                println!("no audit entries");
+            }
+            rt.close().await;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Verify {
+            read_only,
+            max_age_hours,
+            damaged,
+        } => {
+            let rt = Runtime::open(config, false).await?;
+            if damaged {
+                let mut after = None;
+                let mut total = 0;
+                loop {
+                    let page = rt.core.damaged_blobs(after.as_ref(), 100).await?;
+                    let Some(last) = page.last() else { break };
+                    after = Some(last.blob.id.clone());
+                    for entry in &page {
+                        total += 1;
+                        println!(
+                            "blob {} {} ({} bytes, checked {})",
+                            entry.blob.id,
+                            entry.blob.health.as_str().to_uppercase(),
+                            entry.blob.size,
+                            entry
+                                .blob
+                                .verified_at
+                                .map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
+                                .unwrap_or_else(|| "-".into()),
+                        );
+                        for reference in &entry.references {
+                            println!("    {}", describe_reference(reference));
+                        }
+                    }
+                }
+                println!("{total} damaged blob(s)");
+                rt.close().await;
+                return Ok(if total == 0 {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(3)
+                });
+            }
+            let options = ScrubOptions {
+                max_age: std::time::Duration::from_secs(max_age_hours.saturating_mul(3600)),
+                bytes_per_sec: 0,
+                yield_load: f64::INFINITY,
+                quarantine: !read_only && rt.config.maintenance.scrub_quarantine,
+                record: !read_only,
+                max_blobs: None,
+            };
+            let stop = tokio_util::sync::CancellationToken::new();
+            let cancel = stop.clone();
+            tokio::spawn(async move {
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    cancel.cancel();
+                }
+            });
+            let report = rt
+                .core
+                .scrub(&options, None, Some(&rt.audit), &stop, |blob, health| {
                     let what = match health {
                         BlobHealth::Missing => "MISSING".to_owned(),
                         BlobHealth::SizeMismatch { actual } => {
@@ -182,19 +444,139 @@ async fn execute(command: Command, config: Config) -> anyhow::Result<ExitCode> {
                         BlobHealth::Corrupted { .. } => "CORRUPTED (checksum mismatch)".to_owned(),
                         BlobHealth::Healthy => "ok".to_owned(),
                     };
-                    println!("blob {id}: {what}");
+                    println!("blob {}: {what}", blob.id);
                 })
                 .await?;
             println!(
-                "verified {} blobs ({} bytes): {} healthy, {} missing, {} corrupted",
-                report.checked, report.bytes_read, report.healthy, report.missing, report.corrupted
+                "verified {} blobs ({} bytes): {} healthy, {} missing, {} corrupted ({} quarantined), {} recovered, {} unreadable{}",
+                report.checked,
+                report.bytes_read,
+                report.healthy,
+                report.missing,
+                report.corrupted,
+                report.quarantined,
+                report.recovered,
+                report.errors,
+                if report.interrupted {
+                    " — interrupted"
+                } else {
+                    ""
+                },
             );
             rt.close().await;
-            Ok(if report.missing + report.corrupted == 0 {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(3)
-            })
+            Ok(
+                if report.missing + report.corrupted + report.errors == 0 && !report.interrupted {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(3)
+                },
+            )
+        }
+        Command::Usage { json } => {
+            let rt = Runtime::open(config, false).await?;
+            let all = rt.metadata.list_usage().await?;
+            if !json {
+                println!(
+                    "{:<7} {:<28} {:>12} {:>16} {:>8}  quota",
+                    "SCOPE", "NAME", "OBJECTS", "BYTES", "MARKERS"
+                );
+            }
+            for entry in &all {
+                if json {
+                    println!("{}", storage_api::usage_json(entry));
+                    continue;
+                }
+                let quota = entry.quota.map_or_else(
+                    || "-".to_owned(),
+                    |q| {
+                        format!(
+                            "{} bytes, {} objects",
+                            q.max_bytes.map_or("∞".into(), |v| v.to_string()),
+                            q.max_objects.map_or("∞".into(), |v| v.to_string())
+                        )
+                    },
+                );
+                println!(
+                    "{:<7} {:<28} {:>12} {:>16} {:>8}  {quota}",
+                    entry.scope.kind(),
+                    entry.name.as_deref().unwrap_or(entry.scope.id()),
+                    entry.usage.objects,
+                    entry.usage.bytes,
+                    entry.usage.delete_markers,
+                );
+            }
+            rt.close().await;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Quota { command } => {
+            let rt = Runtime::open(config, false).await?;
+            let (target, quota) = match command {
+                QuotaCommand::Set {
+                    target,
+                    max_bytes,
+                    max_objects,
+                } => {
+                    if max_bytes.is_none() && max_objects.is_none() {
+                        anyhow::bail!(
+                            "give --max-bytes and/or --max-objects (or use `quota clear`)"
+                        );
+                    }
+                    (
+                        target,
+                        Some(Quota {
+                            max_bytes,
+                            max_objects,
+                        }),
+                    )
+                }
+                QuotaCommand::Clear { target } => (target, None),
+            };
+            let (scope, tenant, resource) = match (target.bucket, target.tenant) {
+                (Some(bucket), _) => {
+                    let found = rt
+                        .metadata
+                        .get_bucket(&bucket)
+                        .await?
+                        .with_context(|| format!("bucket {bucket} does not exist"))?;
+                    (
+                        QuotaScope::Bucket(found.id),
+                        found.tenant_id,
+                        format!("bucket:{bucket}"),
+                    )
+                }
+                (None, Some(tenant)) => {
+                    let tenant = TenantId::from_raw(tenant);
+                    let known = rt
+                        .metadata
+                        .list_usage()
+                        .await?
+                        .iter()
+                        .any(|u| u.scope == QuotaScope::Tenant(tenant.clone()));
+                    anyhow::ensure!(known, "tenant {tenant} does not exist");
+                    let resource = format!("tenant:{tenant}");
+                    (QuotaScope::Tenant(tenant.clone()), tenant, resource)
+                }
+                (None, None) => unreachable!("clap requires a target"),
+            };
+            rt.metadata.set_quota(&scope, quota).await?;
+            let mut event = AuditEvent::success(
+                cli_actor(),
+                if quota.is_some() {
+                    actions::QUOTA_PUT
+                } else {
+                    actions::QUOTA_DELETE
+                },
+                &resource,
+            )
+            .tenant(&tenant);
+            if let Some(quota) = quota {
+                event = event.detail(serde_json::to_value(quota)?);
+            }
+            rt.audit.record(event).await;
+            let entry = rt.metadata.scope_usage(&scope).await?;
+            println!("{}", storage_api::usage_json(&entry));
+            rt.close().await;
+            Ok(ExitCode::SUCCESS)
         }
         Command::Gc => {
             let rt = Runtime::open(config, true).await?;
@@ -244,6 +626,7 @@ async fn keys(command: KeysCommand, config: Config) -> anyhow::Result<ExitCode> 
                     fixed: None,
                 })
                 .await?;
+            audit_key_created(&rt, &issued).await;
             println!("Access key id:     {}", issued.key.access_key_id);
             println!("Secret access key: {}", issued.secret);
             println!("Role:              {}", issued.key.role.as_str());
@@ -278,6 +661,13 @@ async fn keys(command: KeysCommand, config: Config) -> anyhow::Result<ExitCode> 
         }
         KeysCommand::Delete { access_key_id } => {
             if rt.credentials.revoke(&access_key_id).await? {
+                rt.audit
+                    .record(AuditEvent::success(
+                        cli_actor(),
+                        actions::ACCESS_KEY_DELETE,
+                        &access_key_id,
+                    ))
+                    .await;
                 println!("deleted {access_key_id}");
                 ExitCode::SUCCESS
             } else {
@@ -292,10 +682,80 @@ async fn keys(command: KeysCommand, config: Config) -> anyhow::Result<ExitCode> 
 
 async fn status(rt: &Runtime, id: &str, status: KeyStatus) -> anyhow::Result<ExitCode> {
     if rt.credentials.set_status(id, status).await? {
+        let action = match status {
+            KeyStatus::Active => actions::ACCESS_KEY_ENABLE,
+            KeyStatus::Disabled => actions::ACCESS_KEY_DISABLE,
+        };
+        rt.audit
+            .record(AuditEvent::success(cli_actor(), action, id))
+            .await;
         println!("{id} is now {}", status.as_str());
         Ok(ExitCode::SUCCESS)
     } else {
         eprintln!("no such access key: {id}");
         Ok(ExitCode::from(4))
+    }
+}
+
+fn describe_reference(reference: &BlobReference) -> String {
+    match reference {
+        BlobReference::Version {
+            bucket,
+            key,
+            version_id,
+            is_latest,
+        } => format!(
+            "{bucket}/{key} version {version_id}{}",
+            if *is_latest { " (latest)" } else { "" }
+        ),
+        BlobReference::Part {
+            bucket,
+            key,
+            upload_id,
+            part_number,
+        } => format!("{bucket}/{key} upload {upload_id} part {part_number}"),
+    }
+}
+
+/// Byte sizes for the CLI: plain numbers or K/M/G/T with B (decimal) or iB
+/// (binary) suffixes, e.g. `10GiB`, `1.5TB`.
+fn parse_size(raw: &str) -> Result<u64, String> {
+    let raw = raw.trim();
+    let split = raw
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(raw.len());
+    let (number, unit) = raw.split_at(split);
+    let number: f64 = number.parse().map_err(|_| format!("invalid size: {raw}"))?;
+    let factor: f64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1.0,
+        "k" | "kb" => 1e3,
+        "m" | "mb" => 1e6,
+        "g" | "gb" => 1e9,
+        "t" | "tb" => 1e12,
+        "ki" | "kib" => 1024.0,
+        "mi" | "mib" => 1024f64.powi(2),
+        "gi" | "gib" => 1024f64.powi(3),
+        "ti" | "tib" => 1024f64.powi(4),
+        other => return Err(format!("unknown size unit: {other}")),
+    };
+    let bytes = number * factor;
+    if !bytes.is_finite() || bytes < 0.0 || bytes > u64::MAX as f64 {
+        return Err(format!("size out of range: {raw}"));
+    }
+    Ok(bytes.round() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_size;
+
+    #[test]
+    fn sizes() {
+        assert_eq!(parse_size("123"), Ok(123));
+        assert_eq!(parse_size("10GiB"), Ok(10 * 1024 * 1024 * 1024));
+        assert_eq!(parse_size("1.5TB"), Ok(1_500_000_000_000));
+        assert_eq!(parse_size("2 mb"), Ok(2_000_000));
+        assert!(parse_size("ten").is_err());
+        assert!(parse_size("5XB").is_err());
     }
 }

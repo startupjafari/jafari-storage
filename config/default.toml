@@ -16,12 +16,33 @@ max_connections = 4096
 header_read_timeout_secs = 30
 # In-flight requests may finish for this long after SIGTERM.
 shutdown_grace_secs = 30
+# Behind a reverse proxy (Caddy, Nginx) that sets X-Forwarded-For, take the
+# client address from its last entry (used by the audit log and the
+# failed-authentication throttle). Never enable it without such a proxy:
+# clients could then choose their own address.
+trust_forwarded_for = false
+
+[server.tls]
+# Native TLS (rustls). HTTP/2 is negotiated through ALPN.
+enabled = false
+# PEM chain, leaf first (e.g. Let's Encrypt fullchain.pem), and its key.
+cert_file = "/etc/jafari-storage/tls/fullchain.pem"
+key_file = "/etc/jafari-storage/tls/privkey.pem"
+# "1.2" (TLS 1.2 and 1.3) or "1.3" (TLS 1.3 only).
+min_version = "1.2"
+# Re-read the files when they change (checked this often; 0 = never). A
+# broken renewal is logged and the previous certificate stays in use.
+reload_interval_secs = 300
 
 [admin]
 # Control plane: /health/*, /metrics, /admin/v1/*. Keep it private.
 enabled = true
 listen = "127.0.0.1:9001"
 # token = ""            # set JAFARI_ADMIN__TOKEN (>= 16 chars); unset disables /admin/v1
+
+[admin.tls]
+# Same keys as [server.tls]; useful when the admin port is not on loopback.
+enabled = false
 
 [storage]
 data_dir = "./data"
@@ -42,6 +63,9 @@ write_queue_depth = 8
 backend = "sqlite"
 # sqlite_path = "./data/metadata/jafari.db"   # default: <data_dir>/metadata/jafari.db
 max_readers = 8
+# Group commit: concurrent uploads journal their blobs in shared transactions
+# (one fsync for up to this many); 1 = one transaction each.
+journal_batch = 64
 
 [security]
 # master_key = ""       # base64 32 bytes; prefer JAFARI_SECURITY__MASTER_KEY
@@ -55,6 +79,20 @@ max_concurrent_downloads = 256
 # Wait at most this long for a transfer slot, then answer 503 SlowDown.
 admission_timeout_ms = 500
 
+[limits]
+# Sustained S3 requests per second per access key (token bucket); 0 = off.
+# Presigned URLs count against the key that signed them, so size this for
+# all browser traffic of an application that uses one key.
+per_key_requests_per_second = 0
+# Bucket size (short bursts); 0 = twice the rate.
+per_key_burst = 0
+# Block a client address for auth_failure_block_secs after this many failed
+# authentications (unknown key, bad signature, bad admin token) within
+# auth_failure_window_secs; 0 = off. Loopback addresses are never blocked.
+auth_failure_threshold = 20
+auth_failure_window_secs = 60
+auth_failure_block_secs = 300
+
 [maintenance]
 gc_interval_secs = 60
 # Unreferenced blobs survive at least this long (protects in-flight reads).
@@ -64,6 +102,23 @@ pending_blob_timeout_secs = 3600
 multipart_expiry_hours = 168
 outbox_poll_interval_ms = 1000
 outbox_retention_hours = 24
+# Delete audit log entries older than this; 0 = keep forever.
+audit_retention_days = 90
+# Apply bucket lifecycle rules (expiration, noncurrent versions, abandoned
+# multipart uploads) this often; 0 = never. Preview with
+# `jafari-storage lifecycle <bucket>` or POST /admin/v1/buckets/<b>/lifecycle/run.
+lifecycle_interval_secs = 3600
+# Upper bound of changes per bucket and pass; the rest follows next pass.
+lifecycle_max_actions_per_pass = 10000
+# Integrity scrubber: re-read every blob end to end at least this often and
+# compare its BLAKE3 (0 = only on demand with `jafari-storage verify`).
+scrub_interval_hours = 168
+# Read budget (bytes/s, 0 = unlimited). The scrubber also pauses while client
+# transfers use at least `scrub_yield_load` of the governor's capacity.
+scrub_bytes_per_sec = 67108864
+scrub_yield_load = 0.5
+# Move corrupted blob files to <data_dir>/quarantine/ (they are never served).
+scrub_quarantine = true
 
 [logging]
 # tracing filter, e.g. "info" or "info,jafari::access=warn"

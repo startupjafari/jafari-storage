@@ -85,7 +85,7 @@ pub fn object_attributes(headers: &HeaderMap) -> Result<ObjectAttributes, S3Erro
             .map(str::trim)
             .filter(|e| !e.is_empty() && !e.eq_ignore_ascii_case("aws-chunked"))
             .collect();
-        (!kept.is_empty()).then(|| kept.join(","))
+        (!kept.is_empty()).then(|| kept.join(", "))
     });
     let storage_class = match header_str(headers, "x-amz-storage-class") {
         Some(class) if STORAGE_CLASSES.contains(&class) => Some(class.to_owned()),
@@ -169,21 +169,29 @@ pub fn copy_source_conditions(headers: &HeaderMap) -> ReadConditions {
     conditions_with_prefix(headers, "x-amz-copy-source-")
 }
 
-/// `If-None-Match: *` and `If-Match` on writes (conditional writes).
+/// `If-None-Match` (`*` or ETags) and `If-Match` on writes (conditional
+/// writes).
 pub fn write_precondition(headers: &HeaderMap) -> Result<WritePrecondition, S3Error> {
-    let if_none_match_any = match header_str(headers, "if-none-match") {
-        None => false,
-        Some(v) if v.trim() == "*" => true,
-        Some(_) => {
-            return Err(S3Error::not_implemented(
-                "If-None-Match with an ETag on writes (only '*' is supported)",
-            ));
-        }
+    let (if_none_match_any, if_none_match) = match header_str(headers, "if-none-match") {
+        None => (false, None),
+        Some(v) if v.trim() == "*" => (true, None),
+        Some(v) => (false, Some(etag_list(v))),
     };
     Ok(WritePrecondition {
         if_match: header_str(headers, "if-match").map(etag_list),
         if_none_match_any,
+        if_none_match,
     })
+}
+
+/// Multipart composites (`<digest>-<parts>`) are `COMPOSITE`, everything
+/// else covers the whole object.
+pub fn checksum_type(checksum: &storage_core::types::ObjectChecksum) -> &'static str {
+    if checksum.value.contains('-') {
+        "COMPOSITE"
+    } else {
+        "FULL_OBJECT"
+    }
 }
 
 pub fn range(headers: &HeaderMap) -> Option<RangeRequest> {
@@ -271,7 +279,7 @@ pub fn object_headers(
         && let Some(checksum) = &version.checksum
     {
         builder = set(builder, checksum.algorithm.header_name(), &checksum.value);
-        builder = builder.header("x-amz-checksum-type", "FULL_OBJECT");
+        builder = builder.header("x-amz-checksum-type", checksum_type(checksum));
     }
     builder
 }

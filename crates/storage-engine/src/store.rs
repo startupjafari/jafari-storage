@@ -234,6 +234,32 @@ impl BlobStore for FsBlobStore {
         .await
     }
 
+    async fn quarantine(&self, blob_id: &BlobId) -> Result<bool> {
+        let from = self.layout.blob_path(blob_id);
+        let mut to = self.layout.quarantine_path(blob_id);
+        let strict = self.strict();
+        blocking(move || {
+            if !from.try_exists()? {
+                return Ok(false);
+            }
+            // Never overwrite earlier evidence for the same blob.
+            if to.try_exists()? {
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis();
+                to.set_extension(stamp.to_string());
+            }
+            fs::rename(&from, &to)?;
+            if strict {
+                sync_dir(to.parent().expect("quarantine has a parent"))?;
+                sync_dir(from.parent().expect("blob path has a parent"))?;
+            }
+            Ok(true)
+        })
+        .await
+    }
+
     async fn recover_staging(&self) -> Result<u64> {
         let dir = self.layout.staging_dir();
         blocking(move || {
@@ -311,6 +337,7 @@ mod tests {
             blob_id: staged.blob_id.clone(),
             size: staged.size,
             blake3: staged.blake3.clone(),
+            health: storage_core::types::BlobHealthState::Healthy,
         };
         let whole: Vec<Bytes> = store
             .open(&segment, None, true)
@@ -417,6 +444,7 @@ mod tests {
             blob_id: staged.blob_id.clone(),
             size: staged.size,
             blake3: staged.blake3.clone(),
+            health: storage_core::types::BlobHealthState::Healthy,
         };
         let result: Result<Vec<Bytes>> = store
             .open(&segment, None, true)
@@ -432,6 +460,20 @@ mod tests {
                 .unwrap(),
             BlobHealth::Corrupted { .. }
         ));
+
+        // Quarantine moves the evidence out of the serving tree.
+        assert!(store.quarantine(&staged.blob_id).await.unwrap());
+        assert!(!path.exists());
+        assert!(store.layout().quarantine_path(&staged.blob_id).exists());
+        assert_eq!(
+            store
+                .verify(&staged.blob_id, staged.size, &staged.blake3)
+                .await
+                .unwrap(),
+            BlobHealth::Missing
+        );
+        // Idempotent; a second copy never overwrites the first.
+        assert!(!store.quarantine(&staged.blob_id).await.unwrap());
     }
 
     #[tokio::test]

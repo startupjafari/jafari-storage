@@ -99,6 +99,45 @@ impl StorageCore {
         Ok(bucket)
     }
 
+    /// Fail fast, before any byte is read, when a write of `incoming` bytes
+    /// into `bucket` certainly exceeds a quota. `replaces` says the write
+    /// may replace an existing version (unversioned buckets), whose size is
+    /// unknown here; the commit transaction then decides exactly.
+    pub(crate) async fn precheck_quota(
+        &self,
+        bucket: &Bucket,
+        incoming: Option<u64>,
+        replaces: bool,
+    ) -> Result<()> {
+        let Some(incoming) = incoming else {
+            return Ok(());
+        };
+        for state in self
+            .meta
+            .quotas_for_write(&bucket.tenant_id, &bucket.id)
+            .await?
+        {
+            let Some(max) = state.quota.max_bytes else {
+                continue;
+            };
+            let after = if replaces {
+                incoming
+            } else {
+                state.usage.bytes.saturating_add(incoming)
+            };
+            if after > max {
+                return Err(StorageError::QuotaExceeded {
+                    scope: state.scope,
+                    detail: format!(
+                        "{} bytes stored, {incoming} more requested, limit {max}",
+                        state.usage.bytes
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// The durable ingest pipeline:
     ///
     /// 1. stream the payload into staging while hashing (bounded memory),

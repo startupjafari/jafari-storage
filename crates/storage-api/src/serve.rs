@@ -7,10 +7,13 @@ use axum::Router;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
 use hyper_util::service::TowerToHyperService;
+use storage_s3::{ClientAddr, SecureTransport};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
 
 #[derive(Debug, Clone)]
 pub struct ServeOptions {
@@ -35,11 +38,13 @@ impl Default for ServeOptions {
 }
 
 /// Serve `router` on `listener` until `shutdown` is cancelled, then drain
-/// in-flight connections for up to `shutdown_grace`.
+/// in-flight connections for up to `shutdown_grace`. With `tls`, every
+/// connection is a TLS connection (HTTP/2 via ALPN, HTTP/1.1 otherwise).
 pub async fn serve(
     listener: TcpListener,
     router: Router,
     options: ServeOptions,
+    tls: Option<tokio_rustls::TlsAcceptor>,
     shutdown: CancellationToken,
 ) {
     let connections = Arc::new(Semaphore::new(options.max_connections.max(1)));
@@ -68,28 +73,44 @@ pub async fn serve(
             continue;
         };
         let _ = stream.set_nodelay(true);
-        let service = TowerToHyperService::new(router.clone());
+        let secure = tls.is_some();
+        // Handlers learn the peer address (and TLS) from request extensions.
+        let service = TowerToHyperService::new(router.clone().map_request(
+            move |mut request: axum::http::Request<hyper::body::Incoming>| {
+                request.extensions_mut().insert(ClientAddr(peer));
+                if secure {
+                    request.extensions_mut().insert(SecureTransport);
+                }
+                request
+            },
+        ));
         let shutdown = shutdown.clone();
         let header_timeout = options.header_read_timeout;
+        let tls = tls.clone();
+        let name = options.name;
         tracker.spawn(async move {
-            let mut builder = auto::Builder::new(TokioExecutor::new());
-            builder
-                .http1()
-                .timer(TokioTimer::new())
-                .header_read_timeout(header_timeout)
-                .keep_alive(true);
-            builder.http2().timer(TokioTimer::new());
-            let connection = builder.serve_connection_with_upgrades(TokioIo::new(stream), service);
-            tokio::pin!(connection);
-            let result = tokio::select! {
-                result = connection.as_mut() => result,
-                () = shutdown.cancelled() => {
-                    connection.as_mut().graceful_shutdown();
-                    connection.await
+            match tls {
+                None => serve_connection(stream, service, header_timeout, shutdown, peer).await,
+                Some(acceptor) => {
+                    // The handshake runs in the connection task (never in
+                    // the accept loop) and shares the header deadline, so a
+                    // silent client cannot hold a slot forever.
+                    match tokio::time::timeout(header_timeout, acceptor.accept(stream)).await {
+                        Ok(Ok(stream)) => {
+                            serve_connection(stream, service, header_timeout, shutdown, peer).await
+                        }
+                        Ok(Err(err)) => {
+                            tracing::debug!(listener = name, %peer, error = %err, "TLS handshake failed");
+                            metrics::counter!("jafari_tls_handshake_failures_total", "listener" => name)
+                                .increment(1);
+                        }
+                        Err(_) => {
+                            tracing::debug!(listener = name, %peer, "TLS handshake timed out");
+                            metrics::counter!("jafari_tls_handshake_failures_total", "listener" => name)
+                                .increment(1);
+                        }
+                    }
                 }
-            };
-            if let Err(err) = result {
-                tracing::debug!(%peer, error = %err, "connection closed with error");
             }
             drop(permit);
         });
@@ -106,4 +127,42 @@ pub async fn serve(
         );
     }
     tracing::info!(listener = options.name, "listener stopped");
+}
+
+async fn serve_connection<I, S>(
+    io: I,
+    service: S,
+    header_timeout: Duration,
+    shutdown: CancellationToken,
+    peer: std::net::SocketAddr,
+) where
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    S: hyper::service::Service<
+            hyper::Request<hyper::body::Incoming>,
+            Response = hyper::Response<axum::body::Body>,
+        > + Clone
+        + Send
+        + 'static,
+    S::Future: Send + 'static,
+    S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let mut builder = auto::Builder::new(TokioExecutor::new());
+    builder
+        .http1()
+        .timer(TokioTimer::new())
+        .header_read_timeout(header_timeout)
+        .keep_alive(true);
+    builder.http2().timer(TokioTimer::new());
+    let connection = builder.serve_connection_with_upgrades(TokioIo::new(io), service);
+    tokio::pin!(connection);
+    let result = tokio::select! {
+        result = connection.as_mut() => result,
+        () = shutdown.cancelled() => {
+            connection.as_mut().graceful_shutdown();
+            connection.await
+        }
+    };
+    if let Err(err) = result {
+        tracing::debug!(%peer, error = %err, "connection closed with error");
+    }
 }

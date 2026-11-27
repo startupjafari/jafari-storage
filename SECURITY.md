@@ -37,14 +37,30 @@ impact you observed. We aim to acknowledge reports within 3 working days.
 * Unsupported security headers (SSE-*, object lock) are rejected rather than
   silently ignored.
 * Logs never contain secrets, tokens or query strings (presigned signatures).
+* Audit log of administrative actions (access keys, buckets, bucket
+  configuration) and of authentication failures and denials, with actor,
+  source address and outcome (`GET /admin/v1/audit`, `jafari-storage audit`).
+* Optional per-access-key rate limit, and a temporary block of addresses
+  that repeatedly fail authentication (20 failures per minute → 5 minutes by
+  default).
+* Bucket CORS and SigV4 POST policies for browser uploads; CORS never grants
+  access by itself.
+* Bucket policies (IAM subset) with explicit deny, per-key grants, public
+  read for `Principal: "*"`, and IP / referer / user-agent / prefix
+  conditions. Unsupported policy elements are rejected, never ignored.
+  Anonymous access exists only where a policy grants it.
+
+* **TLS:** native TLS 1.2/1.3 (rustls, `ring`) on the data and admin
+  listeners (`[server.tls]`, `[admin.tls]`), with `min_version = "1.3"`
+  available and certificates reloaded from disk after renewal. Alternatively
+  terminate TLS at a proxy and set `server.trust_forwarded_for`. Keep the
+  admin port private either way.
+* **Quotas:** per-bucket and per-tenant byte and object limits.
 
 **Not yet implemented — plan deployments accordingly**
 
-* **No native TLS yet.** Put the data port behind a TLS-terminating proxy
-  (Caddy or Nginx) and keep the admin port private.
 * No encryption at rest for object data (planned with envelope encryption and KMS).
-* No audit log, bucket policies, OIDC or per-key rate limiting yet.
-* No per-tenant quotas yet.
+* No OIDC yet. Rate limits and the policy cache are per node (in memory).
 
 ## Operational guidance
 
@@ -55,4 +71,13 @@ impact you observed. We aim to acknowledge reports within 3 working days.
 * Never commit `.env`. The repository ignores it.
 * Prefer `read-only` or bucket-scoped keys for applications; reserve
   `owner` keys for administration.
+* Keep public buckets narrow: grant `s3:GetObject` on a key prefix rather
+  than `s3:*`, and remember that a policy `Allow` adds rights to keys whose
+  role would not have them.
 * Run as an unprivileged user (see `deployments/systemd` and the Dockerfile).
+* Behind a reverse proxy, set `server.trust_forwarded_for = true` (and make
+  the proxy append the client address to `X-Forwarded-For`), or every client
+  shares the proxy's address in the audit log, and the failed-authentication
+  block cannot tell clients apart. Never enable it without such a proxy.
+* Review `jafari-storage audit --outcome failure` regularly, and alert on
+  `jafari_auth_failures_total`.

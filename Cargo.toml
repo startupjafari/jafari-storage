@@ -12,6 +12,8 @@ members = [
     "tests/s3-compatibility",
 ]
 default-members = ["services/storage-server"]
+# Fuzz targets build with nightly + sanitizers in their own workspace.
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"
@@ -44,11 +46,15 @@ hyper-util = { version = "0.1.21", features = ["server", "server-auto", "server-
 http = "1.5"
 tower = { version = "0.5.3", features = ["util"] }
 async-trait = "0.1.92"
+multer = "3.1"
+# TLS: rustls with the `ring` provider (no C toolchain or cmake needed).
+rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12", "logging"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
 
 # Serialization & config
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-quick-xml = { version = "0.42", features = ["serialize"] }
+quick-xml = { version = "0.42", features = ["serialize", "overlapped-lists"] }
 figment = { version = "0.10.19", features = ["toml", "env"] }
 
 # Storage
@@ -89,6 +95,8 @@ clap = { version = "4.6", features = ["derive", "env"] }
 
 # Testing
 tempfile = "3.27"
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support", "async_tokio"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

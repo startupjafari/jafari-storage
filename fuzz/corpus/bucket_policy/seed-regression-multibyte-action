@@ -1,0 +1,1 @@
+{"Version": "2012-10-17", "Statement": [{"Sid": "pub", "Effect": "Allow", "Principal": {"AWS": ["*"]}, "Action": ["s3ƺetObject"], "Resource": ["arn:aws:s3:::fuzz-bucket/*"], "Condition": {"IpAddress": {"aws:SourceIp": ["11.0.0.0/8", "::1/128"]}, "StringLike": {"aws:Referer": "https:"}, "StSidgEquals": {"s3:prefix": ["a/"]}}}]}

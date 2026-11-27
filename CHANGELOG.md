@@ -6,7 +6,135 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Bucket CORS: `GetBucketCors`, `PutBucketCors`, `DeleteBucketCors` (owner role
+  to change, `s3:GetBucketCORS` / `s3:PutBucketCORS`), unauthenticated
+  `OPTIONS` preflight, and `Access-Control-*` headers on actual and error
+  responses. Configurations live in the new `bucket_configs` table
+  (migration `0002`) and are removed with their bucket.
+- Browser form uploads (`PostObject`, presigned POST): SigV4 policy
+  signatures, `eq` / `starts-with` / `content-length-range` conditions,
+  field coverage, `${filename}`, `success_action_status` and
+  `success_action_redirect`. The file streams into the core with the size
+  range enforced on the way.
+- `storage_auth::post_policy` and `sigv4::{parse,verify}_post_signature`,
+  `sigv4::sign_post_policy`.
+- Security audit log (`audit_events`, migration `0003`): access-key
+  lifecycle (admin API, CLI, bootstrap), bucket create/delete, versioning
+  and CORS changes, written before the response; S3 authentication
+  failures, denials and bad admin tokens, aggregated every 10 s with a count.
+  Read it with `GET /admin/v1/audit` (filters: `action`, `actorId`,
+  `outcome`, `since`, pagination) or `jafari-storage audit`. Retention:
+  `maintenance.audit_retention_days` (90).
+- Rate limiting: `limits.per_key_requests_per_second` / `per_key_burst`
+  (token bucket per access key, off by default) and a per-address block after
+  `limits.auth_failure_threshold` failed authentications (20 per 60 s →
+  300 s). Both answer `503 SlowDown` with `Retry-After`.
+- `server.trust_forwarded_for`: take the client address from the last
+  `X-Forwarded-For` entry behind a reverse proxy.
+- Bucket policies: `Get/Put/DeleteBucketPolicy` (stored in `bucket_configs`,
+  audited as `bucket.policy.put/delete`). IAM subset with `Allow`/`Deny`,
+  `Principal` `*` or access key ids, wildcard actions and resources,
+  `NotAction`/`NotResource`, string, IP and `aws:SecureTransport`
+  conditions; unsupported elements are rejected with `MalformedPolicy`.
+  Explicit deny beats roles; policies can grant extra rights to keys but
+  never widen a bucket scope or hand out policy management. Multi-object
+  delete and CopyObject sources are authorized per key.
+- Anonymous (unsigned) requests are served where a bucket policy allows
+  `Principal: "*"` (public buckets), inside the bucket owner's tenant.
+- Bucket lifecycle: `Get/PutBucketLifecycleConfiguration`,
+  `DeleteBucketLifecycle` (audited) with prefix / tag / size filters,
+  `Expiration` (`Days`, `Date`, `ExpiredObjectDeleteMarker`),
+  `NoncurrentVersionExpiration` (`NewerNoncurrentVersions`) and
+  `AbortIncompleteMultipartUpload`; transitions answer `NotImplemented`.
+  A background pass runs every `maintenance.lifecycle_interval_secs` (3600)
+  with at most `lifecycle_max_actions_per_pass` (10000) changes per bucket,
+  each guarded by an atomic precondition; passes are audited
+  (`lifecycle.run`). Dry runs: `jafari-storage lifecycle <bucket> [--at]`
+  and `POST /admin/v1/buckets/{bucket}/lifecycle/run`.
+- Metadata: `DeleteObjectRequest.precondition` (`LatestSeq`, `NotLatest`),
+  evaluated in the deleting transaction.
+- Integrity scrubber: a background pass re-verifies every active blob at
+  least every `maintenance.scrub_interval_hours` (168), never-verified and
+  least recently verified first, within `scrub_bytes_per_sec` (64 MiB/s) and
+  pausing while client transfers use `scrub_yield_load` (0.5) of the
+  governor. Health passports (`blobs.health`, `blobs.verified_at`, migration
+  `0004`): `unverified` / `healthy` / `corrupted` / `missing`. Corrupted files
+  move to `quarantine/`; damaged blobs are never streamed or copied (500),
+  are audited once as `integrity.damage` with the affected objects, and
+  recover automatically when good bytes are restored.
+  `GET /admin/v1/integrity` lists them; metrics `jafari_scrub_bytes_total`,
+  `jafari_scrub_blobs_total{health}`, `jafari_blobs_by_health{health}`.
+
+- Usage counters (migration `0005`): objects, bytes and delete markers per
+  bucket and tenant, plus blob counters, maintained by triggers in the
+  writing transaction. `GET /admin/v1/usage`, `jafari-storage usage`,
+  gauges `jafari_bucket_objects{bucket}` / `jafari_bucket_bytes{bucket}`.
+- Quotas per bucket and per tenant (`maxBytes`, `maxObjects`):
+  `PUT/DELETE /admin/v1/buckets/{bucket}/quota` and
+  `/admin/v1/tenants/{tenant}/quota`, `jafari-storage quota set|clear`
+  (sizes like `10GiB`), audited as `quota.put` / `quota.delete`. Writes over
+  quota fail with `403 QuotaExceeded`, early when `Content-Length` shows they
+  cannot fit, otherwise atomically at commit (copy, multipart completion).
+
+- Native TLS (rustls, `ring` provider) for the data and admin listeners:
+  `[server.tls]` / `[admin.tls]` (`cert_file`, `key_file`, `min_version`
+  `1.2`/`1.3`, `reload_interval_secs`). HTTP/2 via ALPN; certificates reload
+  after renewal without a restart, a broken renewal keeps the previous one;
+  an invalid setup fails the start. `aws:SecureTransport` is true on TLS
+  listeners. Metrics `jafari_tls_handshake_failures_total`,
+  `jafari_tls_reloads_total{result}`.
+
+- Fuzzing (`fuzz/`, cargo-fuzz): `sigv4_parse`, `aws_chunked`,
+  `xml_bodies`, `request_headers`, `bucket_policy`, `post_policy`, with seed
+  corpora and a CI smoke job; `storage-s3` feature `fuzzing` exposes the
+  parser entry points.
+- Benchmarks: criterion suites for checksums, authentication, the blob store
+  and the metadata write path; k6 scenarios (`benchmarks/k6`: upload,
+  download, multipart, mixed) with `scripts/bench-k6.sh`; reference results
+  in `docs/benchmarks.md`.
+
+- Compatibility runs: `scripts/s3-tests.sh` (Ceph s3-tests in a container,
+  JUnit report, `MIN_PASSED` regression guard) and
+  `scripts/smoke-clients.sh` (AWS CLI, rclone, MinIO client: multipart,
+  sync/mirror with checksum comparison, presign, tagging); workflow
+  `compat.yml` on main, weekly and on demand.
+- Multipart composite checksums: CompleteMultipartUpload computes the S3
+  composite (`<digest of part digests>-N`) for CRC32, CRC32C, SHA-1 and
+  SHA-256 uploads, checks a claimed `x-amz-checksum-*` against it
+  (`BadDigest`), stores it and returns it (`ChecksumType: COMPOSITE`).
+- Conditional writes accept `If-None-Match: <etag>` (412 when the current
+  object matches) in addition to `*`.
+
+### Fixed
+
+- CompleteMultipartUpload no longer checks `x-amz-checksum-*` (which
+  describes the object) against the XML request body.
+- Anonymous requests to a missing bucket answer `404 NoSuchBucket`, not 403.
+- `ListObjectsV2` accepts an empty `continuation-token`; `ListObjects` (v1)
+  returns the request `Prefix` without URL encoding, as clients expect.
+- `Content-Encoding` keeps the `, ` separator when `aws-chunked` is removed.
+- Lifecycle: rules given with the legacy `<Prefix>` element are returned in
+  that form, and rules without an `ID` get a generated one, as in S3.
+- A bucket policy whose `Action` has a multi-byte character at byte 3 caused
+  a panic instead of `MalformedPolicy` (found by fuzzing).
+
 ### Changed
+
+- Store statistics (`jafari_object_versions`, `jafari_blobs`,
+  `jafari_blob_bytes`) read the counters instead of aggregate queries.
+- Group commit in the SQLite writer: concurrent write-journal (`pending`
+  blob) inserts share one transaction and one fsync, up to
+  `metadata.journal_batch` (64) per commit, without added latency. Metric
+  `jafari_metadata_journal_batch_size`.
+- `jafari-storage verify` records verdicts and quarantines corrupted files
+  (`--read-only` for the old report-only behaviour, `--max-age-hours`,
+  `--damaged` to list damaged blobs and the objects they affect). New blobs
+  start `healthy`, since they are hashed on the way in.
+- quick-xml is built with `overlapped-lists`, so request documents may
+  interleave repeated elements (as S3 accepts).
+- New dependency: `multer` 3.1 (streaming `multipart/form-data` parser).
 
 - License confirmed by the owner: Apache-2.0. Added `NOTICE`; the container image
   ships `LICENSE` and `NOTICE` in `/usr/share/doc/jafari-storage/`.

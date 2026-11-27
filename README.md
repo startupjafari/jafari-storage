@@ -28,8 +28,8 @@ delivery, delta transfer), within the limits of the hardware it runs on
   enforced, the admin plane is separate, and secrets never reach the logs.
 * **Integrity first:** streaming writes are hashed with BLAKE3, fsynced and
   atomically placed behind a journal, with crash recovery on start-up.
-  Verify-on-read refuses to serve corrupted bytes, and `jafari-storage verify`
-  scrubs everything.
+  Verify-on-read refuses to serve corrupted bytes, and a throttled background
+  scrubber keeps a health passport per blob and quarantines damaged files.
 * **Efficiency:** bodies stream with back-pressure (no whole-object
   buffering), multipart completion and CopyObject are metadata-only
   (reference-counted blobs), and indexed cursor pagination is used everywhere.
@@ -101,9 +101,17 @@ jafari-storage serve                      run the server (default)
 jafari-storage init                       initialise and print the first owner key
 jafari-storage keys create --role owner|read-write|read-only [--bucket b]...
 jafari-storage keys list | disable <id> | enable <id> | delete <id>
-jafari-storage verify                     re-read every blob and check BLAKE3
+jafari-storage verify [--read-only] [--max-age-hours n] [--damaged]
+                                          re-read blobs, check BLAKE3, quarantine damage
 jafari-storage gc                         one garbage-collection pass (server stopped)
 jafari-storage backup <file>              consistent metadata backup (safe while running)
+jafari-storage lifecycle <bucket> [--at time] [--json]
+                                          preview what lifecycle rules would change
+jafari-storage usage [--json]             objects and bytes per tenant and bucket, with quotas
+jafari-storage quota set (--bucket b | --tenant t) [--max-bytes 10GiB] [--max-objects n]
+jafari-storage quota clear (--bucket b | --tenant t)
+jafari-storage audit [--action a] [--actor id] [--outcome o] [--hours n] [--json]
+                                          security audit log, newest first
 jafari-storage config                     print effective configuration (secrets redacted)
 ```
 
@@ -119,6 +127,15 @@ JAFARI_ADMIN__TOKEN=…                      # enables /admin/v1
 JAFARI_BOOTSTRAP__ROOT_ACCESS_KEY=…        # optional bootstrap owner key
 JAFARI_BOOTSTRAP__ROOT_SECRET_KEY=…
 JAFARI_SECURITY__MASTER_KEY=…              # base64, 32 bytes (else a key file is generated)
+```
+
+**TLS.** Serve HTTPS directly by pointing the node at a certificate; renewed
+files are picked up automatically:
+
+```bash
+JAFARI_SERVER__TLS__ENABLED=true
+JAFARI_SERVER__TLS__CERT_FILE=/etc/letsencrypt/live/s3.example.com/fullchain.pem
+JAFARI_SERVER__TLS__KEY_FILE=/etc/letsencrypt/live/s3.example.com/privkey.pem
 ```
 
 **Back up the master key.** It seals access-key secrets; object data does

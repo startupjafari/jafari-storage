@@ -98,7 +98,7 @@ blob rolled back by a stale-pending sweep can never be committed later.
 <data_dir>/
 ├── blobs/ab/cd/<32-hex blob id>   immutable blobs, 2-level sharding
 ├── staging/<blob id>.tmp          in-flight writes only
-├── quarantine/                    reserved for scrubber quarantine
+├── quarantine/<blob id>[.<ms>]    corrupted blobs moved aside by the scrubber
 ├── metadata/jafari.db             SQLite (WAL)
 ├── keys/master.key                0600, seals access-key secrets
 └── .lock                          exclusive lock held by the serving process
@@ -179,11 +179,37 @@ next scan position. All scans use composite or partial indexes, never
 * WAL journal; `synchronous=FULL` in strict mode.
 * **One writer connection** serializes all mutations. This is the "controlled
   write queue": no `SQLITE_BUSY` storms, and transactions are short.
+* **Group commit** for the write journal: `pending` blob inserts (step 4 of
+  the write path) go through one task that takes everything queued while the
+  previous transaction was syncing, up to `metadata.journal_batch` (64), and
+  commits it as one transaction — one WAL fsync acknowledges many uploads.
+  There is no added latency (a lone insert commits at once), every caller is
+  answered only after its row is durable, and if a batch fails its rows are
+  retried one by one so that a bad row fails alone.
 * A separate reader pool serves concurrent reads.
 * Every domain mutation is one transaction behind a domain-level trait
   method (`commit_version`, `attach_part`, `delete_object`, …), so a
   PostgreSQL implementation can enforce the same invariants.
 * Online backup: `jafari-storage backup <file>` (`VACUUM INTO`).
+
+### Usage counters and quotas
+
+`bucket_usage`, `tenant_usage` (objects, bytes, delete markers; every
+version counts) and `store_counters` (blobs, blob bytes) are maintained by
+**triggers** on `object_versions`, `buckets` and `blobs`, so they change in
+the same transaction as the rows they count and cannot drift; migration
+`0005` backfills them. Reading usage is O(1), and the metrics gauges no
+longer scan whole tables.
+
+`quotas` holds optional `max_bytes` / `max_objects` per tenant or bucket
+(by id, so a re-created bucket starts without one). `commit_version` reads
+the applicable quotas at the start of its transaction and again after its
+changes; a dimension that ends above its limit **and grew** rolls the
+transaction back with `QuotaExceeded`. So a smaller overwrite still works
+when a lowered quota is already exceeded, and deletes always work. Before
+streaming, the core refuses writes that certainly cannot fit (known
+`Content-Length`; for unversioned buckets only if the object alone is too
+large, since the size of a replaced version is unknown there).
 
 ## 7. Security model
 
@@ -194,8 +220,14 @@ next scan position. All scans use composite or partial indexes, never
   sealed with AES-256-GCM under a 256-bit master key, with the access key id as
   associated data. The master key comes from the environment or a 0600 file.
 * **Authorization:** role (`owner`, `read-write`, `read-only`) plus an
-  optional bucket scope per key, checked at the gateway. Tenant ownership is
-  re-checked by the core on every bucket resolution (defence in depth).
+  optional bucket scope per key, combined with the bucket policy at the
+  gateway: scope is a hard boundary, an explicit policy `Deny` refuses, a
+  policy `Allow` or the role permits. Anonymous requests have no role and
+  pass only where a policy allows `Principal: "*"`; they then act inside the
+  bucket owner's tenant. Policy management follows the role alone, so a
+  policy cannot lock owners out. Parsed policies are cached for 5 s and
+  invalidated on local changes. Tenant ownership is re-checked by the core
+  on every bucket resolution (defence in depth).
 * **Input hardening:** XML bodies are size-capped, and DTD/entity
   declarations are rejected (no XXE). Header and metadata limits apply, and
   header-read timeouts plus connection limits protect against slow-loris.
@@ -205,6 +237,41 @@ next scan position. All scans use composite or partial indexes, never
   presigned signatures, are never logged, and neither are secrets.
 * **Separation:** admin and metrics listen on a separate, loopback-by-default
   port with a bearer token.
+* **Browser access:** CORS rules per bucket answer preflight requests before
+  authentication and decorate responses; they never grant access. Form
+  uploads authenticate with a SigV4-signed POST policy whose conditions are
+  checked before the file streams in.
+* **Transport:** native TLS 1.2/1.3 via rustls with the `ring` provider
+  (ECDHE + AEAD suites only), ALPN `h2`/`http/1.1`, optional TLS 1.3 floor.
+  The handshake runs in the connection task under the header-read
+  deadline. A resolver serves the current certificate; files are checked for
+  changes every `reload_interval_secs` and swapped atomically, and a failed
+  reload keeps the old certificate. Requests on a TLS listener carry a
+  `SecureTransport` marker, which feeds `aws:SecureTransport`.
+* **Client address:** the TCP peer, or the last `X-Forwarded-For` entry when
+  `server.trust_forwarded_for` says a reverse proxy sets it.
+* **Rate limits:** a token bucket per access key (after authentication, so
+  anonymous traffic cannot drain a key) and a per-address block after
+  repeated credential failures (`InvalidAccessKeyId`,
+  `SignatureDoesNotMatch`, bad admin tokens). Loopback is never blocked.
+  Both answer `503 SlowDown` with `Retry-After` (the admin API answers 429).
+
+### Audit log
+
+`audit_events` records who did what, from where, with which outcome:
+
+| Kind | Examples | Written |
+|---|---|---|
+| Administrative actions | `access-key.create/enable/disable/delete`, `bucket.create/delete`, `bucket.versioning.put`, `bucket.cors.put/delete` | synchronously, before the response |
+| Failures and denials | `s3.auth` (bad key, bad signature, …), `s3.access` (authenticated but not allowed), `admin.auth` | counted in memory per (action, address, actor, reason) and written every 10 s as one entry with `detail.count` |
+
+Aggregating failures keeps the table small under credential-guessing
+traffic; the number of groups per interval is bounded (overflow lands in one
+group). Pending counts are flushed on shutdown and before every audit read.
+Actors are access keys, the admin token, the local CLI (`$SUDO_USER` /
+`$USER`) or the server itself (bootstrap key). Entries never contain secrets.
+Read them with `GET /admin/v1/audit` or `jafari-storage audit`; entries older
+than `maintenance.audit_retention_days` (90) are pruned hourly.
 
 ## 8. Resource governor (first iteration)
 
@@ -214,6 +281,47 @@ instead of queueing without limit. Connection counts are capped per listener.
 The adaptive governor (EMA-smoothed CPU, memory, disk and latency signals,
 modes with hysteresis, priority classes for background work) builds on this
 type; see the roadmap.
+
+### Lifecycle
+
+A maintenance loop applies each bucket's lifecycle rules. A pass scans the
+bucket's versions key by key (`scan_versions`, pages of 1000), plans the
+actions for one key with a pure function, and executes them with atomic
+preconditions in the metadata transaction (`LatestSeq` for current
+versions and delete markers, `NotLatest` for noncurrent versions). Changes
+that raced with a client write are skipped and re-evaluated next pass. The
+same planner backs dry runs (CLI and admin API), optionally at a future
+`at` time. The scan is O(versions) per pass, which is fine for standalone
+deployments; an index of due dates is planned with the PostgreSQL store.
+
+### Integrity scrubbing
+
+Every blob carries a **health passport**: `health` (`unverified`,
+`healthy`, `corrupted`, `missing`) and `verified_at`, kept apart from the GC
+state and clock. New blobs start `healthy` (they are hashed on the way in);
+`unverified` marks blobs from before health tracking.
+
+A maintenance loop wakes every 5 minutes and verifies the active blobs whose
+last verification is older than `scrub_interval_hours`, never-verified first
+(index `idx_blobs_scrub`). It is background work: reads are paced to
+`scrub_bytes_per_sec`, and before each blob the scrubber waits while the
+transfer governor's load (busier of uploads and downloads) is at or above
+`scrub_yield_load`, so it never competes with clients for the disk. It stops
+between blobs on shutdown.
+
+| Found | Verdict | Action |
+|---|---|---|
+| size and BLAKE3 match | `healthy` | a previously damaged blob recovers |
+| wrong size or digest | `corrupted` | file moved to `quarantine/` (never overwritten) |
+| no file | `missing` (stays `corrupted` if quarantined) | — |
+
+Damaged segments are refused before a response starts (GET answers 500
+instead of streaming bad bytes; ranges that avoid the damaged part of a
+multipart object still work), and CopyObject refuses damaged sources so that
+damage cannot spread by reference. Each transition to a damaged state is
+audited once (`integrity.damage`, with the affected versions and parts).
+Operators repair by restoring the file (the next pass marks it healthy) or
+by deleting or overwriting the affected objects; GC then removes the blob.
 
 ## 9. Events
 
@@ -230,3 +338,6 @@ integration point for the Intent engine, the media workers and indexing.
   operation and status, bytes in and out, GC, integrity failures, store and
   capacity gauges, and rejected connections.
 * `/health/live`, and `/health/ready` (metadata ping plus storage capacity).
+* Security counters: `jafari_auth_failures_total`, `jafari_rate_limited_total`
+  (`reason` = `key` / `auth-failures`), `jafari_audit_events_total`,
+  `jafari_audit_write_failures_total`.

@@ -162,6 +162,12 @@ impl StorageCore {
         validate_attributes(&input.attributes)?;
         validate_tags(&input.tags)?;
         let bucket = self.bucket_for(ctx, &input.bucket).await?;
+        self.precheck_quota(
+            &bucket,
+            input.content_length,
+            bucket.versioning != crate::types::VersioningState::Enabled,
+        )
+        .await?;
 
         let ingested = self
             .ingest(
@@ -329,6 +335,11 @@ impl StorageCore {
                     length: to - from,
                 })
             };
+            // Known-bad bytes are never served; the scrubber has already
+            // quarantined them and reported the affected objects.
+            if segment.health.is_damaged() {
+                return Err(damaged(version, segment));
+            }
             plan.push((segment.clone(), sub));
         }
         if offset != total {
@@ -394,6 +405,7 @@ impl StorageCore {
                 bucket_name: bucket.name.clone(),
                 key: key.to_owned(),
                 version_id: version_id.map(str::to_owned),
+                precondition: crate::ports::DeletePrecondition::None,
             })
             .await?;
         Ok(DeleteObjectOutput {
@@ -461,6 +473,10 @@ impl StorageCore {
                 tags
             }
         };
+        // A zero-copy copy would spread known damage to a new key.
+        if let Some(segment) = source.segments.iter().find(|s| s.health.is_damaged()) {
+            return Err(damaged(&source, segment));
+        }
         let committed = self
             .meta
             .commit_version(CommitVersion {
@@ -530,5 +546,17 @@ impl StorageCore {
             .set_version_tags(&bucket.id, key, &version.version_id, &tags)
             .await?;
         Ok((version, bucket))
+    }
+}
+
+fn damaged(version: &ObjectVersion, segment: &Segment) -> StorageError {
+    StorageError::Integrity {
+        blob_id: segment.blob_id.to_string(),
+        detail: format!(
+            "{}@{} uses a blob marked {} by the scrubber",
+            version.key,
+            version.version_id,
+            segment.health.as_str()
+        ),
     }
 }

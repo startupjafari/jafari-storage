@@ -42,6 +42,7 @@ pub struct Config {
     pub metadata: MetadataConfig,
     pub security: SecurityConfig,
     pub governor: GovernorConfig,
+    pub limits: LimitsConfig,
     pub maintenance: MaintenanceConfig,
     pub logging: LoggingConfig,
     pub bootstrap: BootstrapConfig,
@@ -57,6 +58,55 @@ pub struct ServerConfig {
     pub max_connections: usize,
     pub header_read_timeout_secs: u64,
     pub shutdown_grace_secs: u64,
+    /// Take the client address from the last `X-Forwarded-For` entry. Enable
+    /// only behind a reverse proxy that sets it; otherwise clients could
+    /// spoof their address.
+    pub trust_forwarded_for: bool,
+    /// Native TLS for the data plane.
+    pub tls: TlsConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TlsConfig {
+    pub enabled: bool,
+    /// PEM certificate chain, leaf first (e.g. Let's Encrypt `fullchain.pem`).
+    pub cert_file: PathBuf,
+    /// PEM private key (PKCS#8, PKCS#1 or SEC1).
+    pub key_file: PathBuf,
+    /// `1.2` or `1.3`.
+    pub min_version: String,
+    /// Check the files for changes this often and reload them (0 = never).
+    pub reload_interval_secs: u64,
+}
+
+impl Default for TlsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            cert_file: PathBuf::from("/etc/jafari-storage/tls/fullchain.pem"),
+            key_file: PathBuf::from("/etc/jafari-storage/tls/privkey.pem"),
+            min_version: "1.2".into(),
+            reload_interval_secs: 300,
+        }
+    }
+}
+
+impl TlsConfig {
+    /// Settings for the listener, or `None` when TLS is off.
+    pub fn settings(&self) -> anyhow::Result<Option<storage_api::TlsSettings>> {
+        if !self.enabled {
+            return Ok(None);
+        }
+        let min_version = storage_api::MinTlsVersion::parse(&self.min_version)
+            .ok_or_else(|| anyhow::anyhow!("tls.min_version must be \"1.2\" or \"1.3\""))?;
+        Ok(Some(storage_api::TlsSettings {
+            cert_file: self.cert_file.clone(),
+            key_file: self.key_file.clone(),
+            min_version,
+            reload_interval: std::time::Duration::from_secs(self.reload_interval_secs),
+        }))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,6 +117,8 @@ pub struct AdminConfig {
     pub listen: String,
     /// Bearer token for `/admin/v1`. Unset disables the admin API.
     pub token: Option<Secret>,
+    /// Native TLS for the control plane (when it is not on loopback).
+    pub tls: TlsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,6 +143,9 @@ pub struct MetadataConfig {
     /// Defaults to `<data_dir>/metadata/jafari.db`.
     pub sqlite_path: Option<PathBuf>,
     pub max_readers: u32,
+    /// Group commit: most write-journal inserts sharing one transaction
+    /// (and one fsync). 1 disables batching.
+    pub journal_batch: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,6 +175,19 @@ pub struct TransferGovernorConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct LimitsConfig {
+    /// Sustained requests per second per access key; 0 disables the limit.
+    pub per_key_requests_per_second: u32,
+    /// Bucket size of the per-key limit; 0 means twice the rate.
+    pub per_key_burst: u32,
+    /// Failed authentications from one address that trigger a block; 0 disables.
+    pub auth_failure_threshold: u32,
+    pub auth_failure_window_secs: u64,
+    pub auth_failure_block_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct MaintenanceConfig {
     pub gc_interval_secs: u64,
     /// Unreferenced blobs are kept at least this long before deletion.
@@ -128,6 +196,23 @@ pub struct MaintenanceConfig {
     pub multipart_expiry_hours: u64,
     pub outbox_poll_interval_ms: u64,
     pub outbox_retention_hours: u64,
+    /// Audit entries older than this are deleted; 0 keeps them forever.
+    pub audit_retention_days: u64,
+    /// How often bucket lifecycle rules run; 0 disables them.
+    pub lifecycle_interval_secs: u64,
+    /// Most changes one lifecycle pass makes per bucket (the rest follows
+    /// in the next pass).
+    pub lifecycle_max_actions_per_pass: usize,
+    /// Every active blob is re-verified at least this often; 0 disables the
+    /// background scrubber (`jafari-storage verify` still works).
+    pub scrub_interval_hours: u64,
+    /// Read budget of the scrubber (bytes per second; 0 = unlimited).
+    pub scrub_bytes_per_sec: u64,
+    /// The scrubber pauses while client transfers use at least this
+    /// fraction of the governor's capacity.
+    pub scrub_yield_load: f64,
+    /// Move corrupted blob files to `quarantine/`.
+    pub scrub_quarantine: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -156,11 +241,14 @@ impl Default for Config {
                 max_connections: 4096,
                 header_read_timeout_secs: 30,
                 shutdown_grace_secs: 30,
+                trust_forwarded_for: false,
+                tls: TlsConfig::default(),
             },
             admin: AdminConfig {
                 enabled: true,
                 listen: "127.0.0.1:9001".into(),
                 token: None,
+                tls: TlsConfig::default(),
             },
             storage: StorageConfig {
                 data_dir: PathBuf::from("./data"),
@@ -177,6 +265,7 @@ impl Default for Config {
                 backend: "sqlite".into(),
                 sqlite_path: None,
                 max_readers: 8,
+                journal_batch: 64,
             },
             security: SecurityConfig {
                 master_key: None,
@@ -191,6 +280,13 @@ impl Default for Config {
                     admission_timeout_ms: 500,
                 },
             },
+            limits: LimitsConfig {
+                per_key_requests_per_second: 0,
+                per_key_burst: 0,
+                auth_failure_threshold: 20,
+                auth_failure_window_secs: 60,
+                auth_failure_block_secs: 300,
+            },
             maintenance: MaintenanceConfig {
                 gc_interval_secs: 60,
                 gc_grace_period_secs: 3600,
@@ -198,6 +294,13 @@ impl Default for Config {
                 multipart_expiry_hours: 168,
                 outbox_poll_interval_ms: 1000,
                 outbox_retention_hours: 24,
+                audit_retention_days: 90,
+                lifecycle_interval_secs: 3600,
+                lifecycle_max_actions_per_pass: 10_000,
+                scrub_interval_hours: 168,
+                scrub_bytes_per_sec: 64 * 1024 * 1024,
+                scrub_yield_load: 0.5,
+                scrub_quarantine: true,
             },
             logging: LoggingConfig {
                 level: "info".into(),
@@ -241,6 +344,11 @@ impl Default for GovernorConfig {
 impl Default for TransferGovernorConfig {
     fn default() -> Self {
         Config::default().governor.transfer
+    }
+}
+impl Default for LimitsConfig {
+    fn default() -> Self {
+        Config::default().limits
     }
 }
 impl Default for MaintenanceConfig {
@@ -309,10 +417,23 @@ impl Config {
         if self.bootstrap.root_access_key.is_some() != self.bootstrap.root_secret_key.is_some() {
             bail!("bootstrap.root_access_key and bootstrap.root_secret_key must be set together");
         }
+        if self.limits.auth_failure_threshold > 0
+            && (self.limits.auth_failure_window_secs == 0
+                || self.limits.auth_failure_block_secs == 0)
+        {
+            bail!("limits.auth_failure_window_secs and limits.auth_failure_block_secs must be > 0");
+        }
         if let Some(token) = &self.admin.token
             && token.expose().len() < 16
         {
             bail!("admin.token must be at least 16 characters");
+        }
+        self.server.tls.settings().context("server.tls")?;
+        self.admin.tls.settings().context("admin.tls")?;
+        if !(self.maintenance.scrub_yield_load > 0.0
+            && self.maintenance.scrub_yield_load.is_finite())
+        {
+            bail!("maintenance.scrub_yield_load must be a positive number");
         }
         Ok(())
     }

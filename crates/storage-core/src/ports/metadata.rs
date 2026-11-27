@@ -9,13 +9,37 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
+use crate::audit::{AuditEvent, AuditQuery, AuditRecord};
 use crate::errors::Result;
 use crate::events::OutboxEvent;
 use crate::types::{
-    AccessKey, BlobId, BlobRecord, Bucket, BucketId, KeyStatus, MultipartPart, MultipartUpload,
-    ObjectAttributes, ObjectChecksum, ObjectId, ObjectSummary, ObjectVersion, Tag, TenantId,
-    UserId, VersionSummary, VersioningState,
+    AccessKey, BlobHealthState, BlobId, BlobRecord, BlobReference, Bucket, BucketId, KeyStatus,
+    MultipartPart, MultipartUpload, ObjectAttributes, ObjectChecksum, ObjectId, ObjectSummary,
+    ObjectVersion, Tag, TenantId, UserId, VersionSummary, VersioningState,
 };
+
+/// Kinds of per-bucket configuration documents.
+///
+/// Each kind is stored as one opaque document (JSON written by the core);
+/// adapters persist it without interpreting it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BucketConfigKind {
+    Cors,
+    /// Bucket policy, stored as the caller's JSON document (validated by the
+    /// protocol layer, which owns the policy language).
+    Policy,
+    Lifecycle,
+}
+
+impl BucketConfigKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cors => "cors",
+            Self::Policy => "policy",
+            Self::Lifecycle => "lifecycle",
+        }
+    }
+}
 
 /// A blob that has been staged and is about to be placed.
 #[derive(Debug, Clone)]
@@ -42,6 +66,9 @@ pub struct WritePrecondition {
     pub if_match: Option<Vec<String>>,
     /// `If-None-Match: *`: the key must not currently exist.
     pub if_none_match_any: bool,
+    /// `If-None-Match: <etags>`: the current object (if any) must not have
+    /// one of these ETags.
+    pub if_none_match: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -78,6 +105,21 @@ pub struct DeleteObjectRequest {
     pub bucket_name: String,
     pub key: String,
     pub version_id: Option<String>,
+    /// Checked atomically with the deletion; a mismatch fails with
+    /// `PreconditionFailed` and changes nothing.
+    pub precondition: DeletePrecondition,
+}
+
+/// Guards for deletions decided earlier (lifecycle): the state they were
+/// decided on must still hold when they run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DeletePrecondition {
+    #[default]
+    None,
+    /// The key's latest version (object or delete marker) still has this seq.
+    LatestSeq(i64),
+    /// The addressed version (`version_id`) is still not the latest.
+    NotLatest,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -127,6 +169,85 @@ pub struct StoreStats {
     pub outbox_backlog: u64,
 }
 
+/// Logical usage of a bucket or tenant (all versions count).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    /// Versions that are not delete markers.
+    pub objects: u64,
+    pub bytes: u64,
+    pub delete_markers: u64,
+}
+
+/// Limits; `None` = unlimited in that dimension.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Quota {
+    pub max_bytes: Option<u64>,
+    pub max_objects: Option<u64>,
+}
+
+impl Quota {
+    pub fn is_unlimited(&self) -> bool {
+        self.max_bytes.is_none() && self.max_objects.is_none()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuotaScope {
+    Tenant(TenantId),
+    Bucket(BucketId),
+}
+
+impl QuotaScope {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Tenant(_) => "tenant",
+            Self::Bucket(_) => "bucket",
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Tenant(id) => id.as_str(),
+            Self::Bucket(id) => id.as_str(),
+        }
+    }
+}
+
+/// A quota that applies to a write, with the scope's current usage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuotaState {
+    /// `bucket` or `tenant`.
+    pub scope: &'static str,
+    pub quota: Quota,
+    pub usage: Usage,
+}
+
+/// Usage and quota of one scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeUsage {
+    pub scope: QuotaScope,
+    /// Bucket name for bucket scopes.
+    pub name: Option<String>,
+    /// Owning tenant for bucket scopes.
+    pub tenant_id: Option<TenantId>,
+    pub usage: Usage,
+    pub quota: Option<Quota>,
+}
+
+/// Active blobs per health state (integrity overview).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlobHealthSummary {
+    pub unverified: u64,
+    pub healthy: u64,
+    pub corrupted: u64,
+    pub missing: u64,
+    /// Oldest verification among verified blobs (scrub backlog indicator).
+    pub oldest_verification: Option<DateTime<Utc>>,
+}
+
 #[async_trait]
 pub trait MetadataStore: Send + Sync + 'static {
     fn backend_name(&self) -> &'static str;
@@ -158,6 +279,26 @@ pub trait MetadataStore: Send + Sync + 'static {
         state: VersioningState,
     ) -> Result<()>;
 
+    // ---- bucket configuration ---------------------------------------------
+    async fn get_bucket_config(
+        &self,
+        bucket_id: &BucketId,
+        kind: BucketConfigKind,
+    ) -> Result<Option<String>>;
+    /// Insert or replace the document of `kind`.
+    async fn put_bucket_config(
+        &self,
+        bucket_id: &BucketId,
+        kind: BucketConfigKind,
+        document: &str,
+    ) -> Result<()>;
+    /// Returns false if there was nothing to delete.
+    async fn delete_bucket_config(
+        &self,
+        bucket_id: &BucketId,
+        kind: BucketConfigKind,
+    ) -> Result<bool>;
+
     // ---- blobs ------------------------------------------------------------
     async fn insert_pending_blob(&self, blob: &NewBlob) -> Result<()>;
     /// Remove a blob row that is still pending (failed write). Idempotent.
@@ -179,6 +320,46 @@ pub trait MetadataStore: Send + Sync + 'static {
     async fn purge_blobs(&self, ids: &[BlobId]) -> Result<()>;
     /// Page through every blob (for scrubbing), ordered by id.
     async fn scan_blobs(&self, after: Option<&BlobId>, limit: u32) -> Result<Vec<BlobRecord>>;
+
+    // ---- integrity --------------------------------------------------------
+    /// Active blobs never verified or last verified before `verified_before`,
+    /// never-verified first, then least recently verified.
+    async fn scrub_candidates(
+        &self,
+        verified_before: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<BlobRecord>>;
+    /// Record a scrub verdict. Does not touch `updated_at` (the GC clock).
+    async fn set_blob_health(
+        &self,
+        id: &BlobId,
+        health: BlobHealthState,
+        verified_at: DateTime<Utc>,
+    ) -> Result<()>;
+    /// Active blobs whose health is `corrupted` or `missing`, by id.
+    async fn list_damaged_blobs(
+        &self,
+        after: Option<&BlobId>,
+        limit: u32,
+    ) -> Result<Vec<BlobRecord>>;
+    /// Object versions and multipart parts that use the blob.
+    async fn blob_references(&self, id: &BlobId, limit: u32) -> Result<Vec<BlobReference>>;
+    async fn blob_health_summary(&self) -> Result<BlobHealthSummary>;
+
+    // ---- usage & quotas ---------------------------------------------------
+    /// Usage and quota of one tenant or bucket (zero usage if unknown).
+    async fn scope_usage(&self, scope: &QuotaScope) -> Result<ScopeUsage>;
+    /// Every tenant and bucket, tenants first.
+    async fn list_usage(&self) -> Result<Vec<ScopeUsage>>;
+    /// Quotas (with usage) that a write into `bucket_id` counts against;
+    /// usually empty, and then cheap.
+    async fn quotas_for_write(
+        &self,
+        tenant_id: &TenantId,
+        bucket_id: &BucketId,
+    ) -> Result<Vec<QuotaState>>;
+    /// Set (`Some`) or remove (`None`) a quota.
+    async fn set_quota(&self, scope: &QuotaScope, quota: Option<Quota>) -> Result<()>;
 
     // ---- objects ----------------------------------------------------------
     async fn commit_version(&self, commit: CommitVersion) -> Result<CommittedVersion>;
@@ -243,6 +424,14 @@ pub trait MetadataStore: Send + Sync + 'static {
         initiated_before: DateTime<Utc>,
         limit: u32,
     ) -> Result<Vec<String>>;
+
+    // ---- audit ------------------------------------------------------------
+    /// Append entries (one transaction). The log is append-only apart from
+    /// retention pruning.
+    async fn insert_audit_events(&self, events: &[AuditEvent]) -> Result<()>;
+    /// Newest first.
+    async fn list_audit_events(&self, query: &AuditQuery) -> Result<Vec<AuditRecord>>;
+    async fn prune_audit_events(&self, before: DateTime<Utc>) -> Result<u64>;
 
     // ---- outbox -----------------------------------------------------------
     async fn fetch_outbox(&self, limit: u32) -> Result<Vec<OutboxEvent>>;

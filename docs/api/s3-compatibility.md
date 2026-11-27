@@ -3,8 +3,9 @@
 Jafari Storage does **not** claim full Amazon S3 compatibility. This table
 lists what is implemented, how it is verified, and what is missing.
 
-**Verified with:** AWS SDK for Rust (`aws-sdk-s3` 1.162, `tests/s3-compatibility`)
-and boto3/botocore 1.44 (manual scenario). Addressing is **path-style only**
+**Verified with:** AWS SDK for Rust (`aws-sdk-s3` 1.162, `tests/s3-compatibility`),
+the Ceph s3-tests suite (boto3), AWS CLI, rclone, the MinIO client and
+StudentHub's `minio` 8.0.7 (see [Test suites](#test-suites)). Addressing is **path-style only**
 (`http://host:9000/bucket/key`).
 
 Legend: ✅ implemented and covered by automated tests · 🟡 implemented with
@@ -16,13 +17,14 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 |---|---|---|
 | SigV4 `Authorization` header | ✅ | AWS test vectors + SDK tests; constant-time comparison |
 | SigV4 presigned URLs (`X-Amz-*`) | ✅ | Max 7 days; expiry and not-yet-valid checks |
+| SigV4 POST policy (browser form uploads) | ✅ | `x-amz-signature` over the base64 policy (AWS documentation vector); policy may be valid at most 7 days after `x-amz-date` |
 | `UNSIGNED-PAYLOAD` / hex `x-amz-content-sha256` | ✅ | SHA-256 verified before the object is committed |
 | `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` (signed chunks) | ✅ | Chunk signatures verified as they stream (AWS test vector) |
 | `STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER` | ✅ | Chunk + trailer signatures |
 | `STREAMING-UNSIGNED-PAYLOAD-TRAILER` | ✅ | Default for current AWS SDKs |
 | Signature Version 2 (header or presigned) | ⛔ | Rejected on purpose. boto3: set `Config(signature_version="s3v4")` for presigning |
 | SigV4a (ECDSA) | ⛔ | |
-| Anonymous access / public buckets | ⛔ | Needs bucket policies |
+| Anonymous access / public buckets | ✅ | Only where a bucket policy allows `Principal: "*"`; unsigned bodies must be plain or carry a literal SHA-256 (no aws-chunked) |
 | Virtual-hosted-style addressing | ⛔ | Planned after DNS/TLS setup (spec §11) |
 
 ## Buckets
@@ -35,7 +37,12 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 | ListBuckets | ✅ | `prefix`, `max-buckets`, `continuation-token` |
 | GetBucketLocation | ✅ | |
 | Get/PutBucketVersioning | ✅ | Enabled / Suspended; MFA delete ⛔ |
-| GetBucketPolicy / Cors / Lifecycle / Tagging / Encryption / Website / ObjectLock / Replication | 🟡 | Answer the S3 "not configured" error (e.g. `NoSuchBucketPolicy`) |
+| Get/Put/DeleteBucketCors | ✅ | Up to 100 rules; one `*` wildcard per origin/header; methods GET, PUT, POST, DELETE, HEAD; owner role required to change |
+| CORS preflight (`OPTIONS`) | ✅ | Answered before authentication from the bucket configuration; first matching rule wins |
+| CORS headers on actual requests | ✅ | `Access-Control-Allow-Origin` (`*` for wildcard rules, otherwise the origin plus `Allow-Credentials`), `Expose-Headers`, `Max-Age`, `Vary`; also on error responses. CORS never grants access |
+| Get/Put/DeleteBucketPolicy | ✅ | IAM subset (see below); invalid or unsupported documents answer `MalformedPolicy`; owner role required to change, any role may read |
+| Get/PutBucketLifecycleConfiguration, DeleteBucketLifecycle | ✅ | Up to 1000 rules; `Filter` with `Prefix`, `Tag`, `ObjectSizeGreaterThan/LessThan`, `And` (or legacy rule `Prefix`); `Expiration` `Days` / `Date` / `ExpiredObjectDeleteMarker`; `NoncurrentVersionExpiration` with `NewerNoncurrentVersions`; `AbortIncompleteMultipartUpload`. Transitions ⛔ (single storage class). Owner role required to change |
+| GetBucketTagging / Encryption / Website / ObjectLock / Replication | 🟡 | Answer the S3 "not configured" error (e.g. `NoSuchTagSet`) |
 | Put* for the sub-resources above, ACLs, logging, notifications, … | ⛔ | |
 
 ## Objects
@@ -43,7 +50,8 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 | Operation | Status | Notes |
 |---|---|---|
 | PutObject | ✅ | Streaming, size-checked, `Content-MD5`, `x-amz-checksum-*`, `x-amz-meta-*`, `x-amz-tagging`, storage class |
-| Conditional PutObject (`If-None-Match: *`, `If-Match`) | ✅ | Evaluated atomically in the metadata transaction |
+| Conditional PutObject (`If-None-Match: *` or ETags, `If-Match`) | ✅ | Evaluated atomically in the metadata transaction |
+| PostObject (HTML form upload, presigned POST) | ✅ | Policy conditions `eq`, `starts-with`, `content-length-range` (enforced while streaming); every field must be covered; `${filename}`; `success_action_status` 200/201/204, `success_action_redirect`; `Content-Type`/`Cache-Control`/… , `x-amz-meta-*`, `tagging`, `x-amz-checksum-*`, `x-jafari-intent`. ACLs other than `private` ⛔; anonymous POST ⛔ |
 | GetObject | ✅ | Streaming with back-pressure; end-to-end BLAKE3 verification |
 | Range requests | ✅ | Single range (`a-b`, `a-`, `-n`); multi-range ignored as in S3 |
 | Conditional reads (`If-Match`, `If-None-Match`, `If-(Un)Modified-Since`) | ✅ | 304 / 412 semantics per S3 |
@@ -56,7 +64,7 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 | ListObjects (V1) | ✅ | `marker`, `delimiter`, `encoding-type=url` |
 | ListObjectsV2 | ✅ | `continuation-token`, `start-after`, `fetch-owner`, `encoding-type=url` |
 | Get/Put/DeleteObjectTagging | ✅ | Up to 10 tags |
-| Object checksums (`x-amz-checksum-mode`) | 🟡 | CRC32, CRC32C, CRC64NVME, SHA1, SHA256 stored and returned for single-part objects; not computed for multipart objects |
+| Object checksums (`x-amz-checksum-mode`) | 🟡 | CRC32, CRC32C, CRC64NVME, SHA1, SHA256 stored and returned for single-part objects; multipart objects get the S3 composite checksum (`ChecksumType: COMPOSITE`) except CRC64NVME, which S3 defines as full-object only |
 | Server-side encryption headers (SSE-S3/KMS/C) | ⛔ | Rejected rather than ignored, so nothing claims encryption that does not exist |
 | Object Lock / Legal Hold / Retention | ⛔ | |
 | SelectObjectContent, RestoreObject, GetObjectAttributes, ACLs | ⛔ | |
@@ -68,7 +76,7 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 | CreateMultipartUpload | ✅ | Metadata, tags, checksum algorithm |
 | UploadPart | ✅ | Re-uploading a part number replaces it |
 | UploadPartCopy | ⛔ | |
-| CompleteMultipartUpload | ✅ | Validates order, ETags, 5 MiB minimum; S3-style `md5-of-md5s-N` ETag; metadata-only (no data copy) |
+| CompleteMultipartUpload | ✅ | Validates order, ETags, 5 MiB minimum; S3-style `md5-of-md5s-N` ETag; composite checksum computed, checked against `x-amz-checksum-*` (`BadDigest`) and returned; `If-Match` / `If-None-Match`; metadata-only (no data copy) |
 | AbortMultipartUpload | ✅ | |
 | ListParts | ✅ | Pagination |
 | ListMultipartUploads | ✅ | `prefix`, `delimiter`, markers |
@@ -83,6 +91,98 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 | Delete markers, `x-amz-delete-marker` | ✅ |
 | ListObjectVersions with markers and delimiter | ✅ |
 
+## Bucket policies
+
+| Element | Supported |
+|---|---|
+| `Version` | `2012-10-17`, `2008-10-17` |
+| `Effect` | `Allow`, `Deny` (an explicit deny always wins) |
+| `Principal` | `"*"`, `{"AWS": "*"}`, `{"AWS": ["<access key id>", …]}`. ARNs, `Service`, `Federated`, `CanonicalUser` and `NotPrincipal` are rejected |
+| `Action` / `NotAction` | `s3:*`-style names with `*` and `?` wildcards (case-insensitive) |
+| `Resource` / `NotResource` | `arn:aws:s3:::<this bucket>` and `arn:aws:s3:::<this bucket>/<key pattern>` with wildcards |
+| `Condition` | `StringEquals`, `StringNotEquals`, `StringEqualsIgnoreCase`, `StringNotEqualsIgnoreCase`, `StringLike`, `StringNotLike` on `aws:Referer`, `aws:UserAgent`, `s3:prefix`; `IpAddress` / `NotIpAddress` on `aws:SourceIp` (IPv4/IPv6 CIDR); `Bool` on `aws:SecureTransport`. Other keys, operators and `…IfExists` are rejected |
+
+Decision order: a bucket-scoped key stays inside its scope; an explicit
+`Deny` refuses; an `Allow` or the key's role permits; anything else is
+refused. Multi-object delete and the source of CopyObject are decided per
+key. Policy management (`s3:GetBucketPolicy`, `s3:PutBucketPolicy`,
+`s3:DeleteBucketPolicy`) follows the role only: owners can always repair a
+policy that denies them, and a policy cannot hand these actions to anyone.
+Policies are cached for at most 5 s; local changes apply immediately.
+`aws:SecureTransport` is true for requests on the node's own TLS listener,
+or when `server.trust_forwarded_for` is set and the proxy sends
+`X-Forwarded-Proto: https`.
+
+Verified with StudentHub's provisioning code (`minio` 8.0.7
+`setBucketPolicy` / `getBucketPolicy` with its public-read policy).
+
+## Lifecycle
+
+Rules run in the background every `maintenance.lifecycle_interval_secs`
+(hourly), at most `lifecycle_max_actions_per_pass` changes per bucket and
+pass. Due dates follow S3: creation (or "became noncurrent") time plus the
+days, rounded up to the next midnight UTC. Expiring a current version
+deletes it in unversioned buckets and places a delete marker in versioned
+ones. Every change is applied with an atomic precondition, so an object that
+was overwritten (or a version that became current again) after planning is
+skipped, never deleted. Each pass that changed a bucket writes one
+`lifecycle.run` audit entry with the counts.
+
+Preview before trusting a rule: `jafari-storage lifecycle <bucket> [--at
+<RFC 3339>]` or `POST /admin/v1/buckets/<bucket>/lifecycle/run?at=…`
+(dry run by default; `dryRun=false` applies now and is audited).
+
+Verified with StudentHub's provisioning code (`minio` 8.0.7
+`setBucketLifecycle` / `getBucketLifecycle`, stories TTL).
+
+## Quotas
+
+Quotas are set by operators (admin API or CLI), not through S3. A write that
+would take a bucket or tenant over its quota fails with `403 QuotaExceeded`
+(the code Ceph RGW uses). When the request carries `Content-Length` and
+cannot fit, it is refused before the body is read; otherwise (an overwrite
+might shrink usage, or a copy or multipart completion) the check runs in the
+commit transaction. Deletes are always allowed. All versions count; delete
+markers do not.
+
+| Error | Status | When |
+|---|---|---|
+| `QuotaExceeded` | 403 | the write would exceed `maxBytes` or `maxObjects` |
+| `InternalError` | 500 | the object uses a blob the integrity scrubber found damaged |
+
+## Test suites
+
+**Ceph s3-tests** (`scripts/s3-tests.sh`, commit `5b39871`, `test_s3.py` and
+`test_headers.py`; features outside the implemented subset are deselected by
+marker): **281 passed**, 190 failed, 414 deselected. CI fails if fewer than
+281 pass. The failures, by cause:
+
+| Failures | Cause | Status |
+|---|---|---|
+| 56 | ACLs (`Get/Put{Bucket,Object}Acl`, canned ACL headers) | ⛔ not planned; use bucket policies |
+| 38 | Object Lock, retention, legal hold | ⛔ planned |
+| 24 | Browser POST signed with SigV2 (`AWSAccessKeyId` + HMAC-SHA1) | rejected on purpose; SigV4 POST works |
+| 21 | UploadPartCopy, `partNumber` reads, GetObjectAttributes, bucket tagging, torrent | ⛔ planned |
+| 9 | Public access block, policy status | ⛔ |
+| 9 | Cross-account and tenant scenarios | standalone mode has one tenant, so the "alt" user owns everything too |
+| 8 | Policy conditions we do not evaluate (`s3:ExistingObjectTag`, `s3:x-amz-acl`, …), cross-bucket resources, IAM ARN principals | rejected with `MalformedPolicy` instead of being ignored |
+| 6 | Full-object CRC checksums for multipart (`ChecksumType: FULL_OBJECT`) | composite checksums work; full-object CRC combination is planned |
+| 19 | Smaller differences (below) | |
+
+Smaller differences: repeating a CompleteMultipartUpload after success
+answers `NoSuchUpload`; `Transfer-Encoding: chunked` without
+`Content-Length` is refused (`411`, as in S3); out-of-range or negative
+`X-Amz-Expires` is `400` (RGW answers `403`); `PUT` in a suspended bucket
+returns `x-amz-version-id: null`; tags are returned in the order given;
+`HEAD` of a missing key answers `403` when the caller may not list the
+bucket; transitions answer `501` before date validation; a few tests rely on
+public-read ACLs.
+
+**Client smoke tests** (`scripts/smoke-clients.sh`): AWS CLI 2.27, rclone
+1.70 and the MinIO client (2025-04) all pass: bucket create/delete,
+multipart upload (24 MiB), recursive sync/copy/mirror up and down with
+SHA-256 comparison, listing, `head-object`/`stat`, tagging, presigned GET.
+
 ## Error format
 
 Errors use the S3 XML document (`Code`, `Message`, `Resource`, `RequestId`)
@@ -95,5 +195,10 @@ errors carry no body, as in S3.
   must not assume this for multipart objects.
 * Bucket names are unique per deployment (S3 global namespace semantics).
 * The server enforces the configured region in the SigV4 credential scope.
+* Browser features are verified with StudentHub's client (`minio` 8.0.7):
+  `presignedPutObject`, `presignedGetObject` and `presignedPostPolicy` from a
+  browser-style `fetch` with an `Origin` header, plus CORS preflight.
+* A POST policy must carry a signature; S3's anonymous POST to public
+  buckets is not supported. Fields after `file` are ignored, as in S3.
 * `x-jafari-intent` (Jafari extension) is accepted on writes, validated,
   stored and returned on reads. Intent *policies* are not applied yet.

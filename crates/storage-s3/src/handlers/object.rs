@@ -13,7 +13,8 @@ use storage_core::object::{
 use storage_core::types::Tag;
 
 use super::{Call, empty_response, xml_response};
-use crate::auth::{authorize, prepare_payload, read_small_body};
+use crate::access;
+use crate::auth::{prepare_payload, read_small_body};
 use crate::error::S3Error;
 use crate::headers::{
     self, copy_source_conditions, header_str, object_attributes, read_conditions,
@@ -69,7 +70,10 @@ pub async fn put_object(call: Call<'_>, body: Body) -> Result<Response, S3Error>
     if let Some(checksum) = &output.checksum {
         response = response
             .header(checksum.algorithm.header_name(), &checksum.value)
-            .header("x-amz-checksum-type", "FULL_OBJECT");
+            .header(
+                "x-amz-checksum-type",
+                crate::headers::checksum_type(checksum),
+            );
     }
     Ok(response.body(Body::empty()).expect("valid response"))
 }
@@ -187,14 +191,20 @@ pub async fn delete_objects(call: Call<'_>, body: Body) -> Result<Response, S3Er
     let mut out = XmlWriter::new();
     out.root("DeleteResult");
     for object in &request.objects {
-        let result = match &object.version_id {
-            Some(_) => authorize(
-                &call.auth.principal,
-                S3Action::DeleteObjectVersion,
-                Some(&bucket.name),
-            ),
-            None => Ok(()),
+        let action = if object.version_id.is_some() {
+            S3Action::DeleteObjectVersion
+        } else {
+            S3Action::DeleteObject
         };
+        let result = access::authorize(
+            call.ctx,
+            call.auth.principal.as_ref(),
+            action,
+            Some(&bucket.name),
+            Some(&object.key),
+        )
+        .await
+        .map(|_| ());
         let result = match result {
             Ok(()) => core
                 .delete_object_in(call.rc, &bucket, &object.key, object.version_id.as_deref())
@@ -270,7 +280,14 @@ pub async fn copy_object(call: Call<'_>) -> Result<Response, S3Error> {
     } else {
         S3Action::GetObject
     };
-    authorize(&call.auth.principal, read_action, Some(&source_bucket))?;
+    access::authorize(
+        call.ctx,
+        call.auth.principal.as_ref(),
+        read_action,
+        Some(&source_bucket),
+        Some(&source_key),
+    )
+    .await?;
 
     let metadata = match header_str(headers, "x-amz-metadata-directive") {
         None | Some("COPY") => MetadataDirective::Copy,

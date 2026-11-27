@@ -217,6 +217,8 @@ pub struct Segment {
     pub size: u64,
     /// BLAKE3 of the blob (hex), used for verify-on-read and scrubbing.
     pub blake3: String,
+    /// Last scrubber verdict; damaged segments are never streamed.
+    pub health: BlobHealthState,
 }
 
 #[derive(Debug, Clone)]
@@ -308,6 +310,47 @@ impl BlobState {
     }
 }
 
+/// Integrity verdict of a blob ("health passport"), maintained by the
+/// scrubber. Independent of [`BlobState`]: a damaged blob stays referenced
+/// (and visible to operators) until its objects are repaired or deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BlobHealthState {
+    /// Never verified end to end: blobs written before health tracking.
+    /// New blobs start `Healthy`, since they are hashed on the way in.
+    Unverified,
+    Healthy,
+    /// Content or size did not match; the file was moved to `quarantine/`.
+    Corrupted,
+    /// The file is gone.
+    Missing,
+}
+
+impl BlobHealthState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unverified => "unverified",
+            Self::Healthy => "healthy",
+            Self::Corrupted => "corrupted",
+            Self::Missing => "missing",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "unverified" => Some(Self::Unverified),
+            "healthy" => Some(Self::Healthy),
+            "corrupted" => Some(Self::Corrupted),
+            "missing" => Some(Self::Missing),
+            _ => None,
+        }
+    }
+
+    pub fn is_damaged(self) -> bool {
+        matches!(self, Self::Corrupted | Self::Missing)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BlobRecord {
     pub id: BlobId,
@@ -318,6 +361,26 @@ pub struct BlobRecord {
     pub ref_count: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub health: BlobHealthState,
+    /// When the scrubber last read the blob end to end.
+    pub verified_at: Option<DateTime<Utc>>,
+}
+
+/// Something that references a blob (for damage reports).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlobReference {
+    Version {
+        bucket: String,
+        key: String,
+        version_id: String,
+        is_latest: bool,
+    },
+    Part {
+        bucket: String,
+        key: String,
+        upload_id: String,
+        part_number: u32,
+    },
 }
 
 // ---------------------------------------------------------------------------

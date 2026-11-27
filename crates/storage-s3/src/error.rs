@@ -214,6 +214,8 @@ impl From<StorageError> for S3Error {
                 "XJafariStorageFull",
                 "Storage backend has reached its minimum free space threshold",
             ),
+            // Same code and status as Ceph RGW.
+            E::QuotaExceeded { .. } => Self::new(StatusCode::FORBIDDEN, "QuotaExceeded", msg),
             E::SlowDown => Self::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "SlowDown",
