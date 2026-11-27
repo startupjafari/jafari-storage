@@ -584,6 +584,7 @@ async fn intent_header_is_recorded() {
         .put_object()
         .bucket("media")
         .key("posts/123/photo.jpg")
+        .content_type("image/jpeg")
         .body(ByteStream::from_static(b"jpeg bytes"))
         .customize()
         .mutate_request(|req| {

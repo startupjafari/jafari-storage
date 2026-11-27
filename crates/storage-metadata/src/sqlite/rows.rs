@@ -5,11 +5,14 @@ use sqlx::Row;
 use sqlx::sqlite::SqliteRow;
 use storage_core::errors::{Result, StorageError};
 use storage_core::events::OutboxEvent;
-use storage_core::ports::{NodeRef, RelationRecord};
+use storage_core::ports::{
+    JobRecord, JobState, MediaRecord, NewJob, NodeRef, RelationRecord, StoredPolicy, VariantRecord,
+};
 use storage_core::types::{
     AccessKey, BlobHealthState, BlobId, BlobRecord, BlobState, Bucket, BucketId, ChecksumAlgorithm,
     KeyStatus, MultipartPart, MultipartUpload, ObjectAttributes, ObjectChecksum, ObjectId,
-    ObjectSummary, ObjectVersion, Role, Tag, TenantId, UserId, VersionSummary, VersioningState,
+    ObjectSummary, ObjectVersion, Role, Segment, Tag, TenantId, UserId, VersionSummary,
+    VersioningState,
 };
 
 use super::db;
@@ -53,6 +56,87 @@ pub(super) fn relation_from_row(row: &SqliteRow) -> Result<RelationRecord> {
             .map_err(|_| corrupt("relation metadata"))?,
         created_at: ts(get(row, "created_at")?),
         created_by: get(row, "created_by")?,
+    })
+}
+
+pub(super) fn policy_from_row(row: &SqliteRow) -> Result<StoredPolicy> {
+    Ok(StoredPolicy {
+        intent: get(row, "intent")?,
+        version: get::<i64>(row, "version")? as u32,
+        document: get(row, "document")?,
+        created_at: ts(get(row, "created_at")?),
+        created_by: get(row, "created_by")?,
+    })
+}
+
+pub(super) const JOB_COLUMNS: &str = "id, tenant_id, bucket_id, object_key, version_id, \
+     version_seq, intent, policy_version, action, spec, state, attempts, not_before, last_error, \
+     created_at, updated_at";
+
+pub(super) fn job_from_row(row: &SqliteRow) -> Result<JobRecord> {
+    Ok(JobRecord {
+        id: get(row, "id")?,
+        job: NewJob {
+            tenant_id: TenantId::from_raw(get::<String>(row, "tenant_id")?),
+            bucket_id: BucketId::from_raw(get::<String>(row, "bucket_id")?),
+            key: get(row, "object_key")?,
+            version_id: get(row, "version_id")?,
+            version_seq: get(row, "version_seq")?,
+            intent: get(row, "intent")?,
+            policy_version: get::<i64>(row, "policy_version")? as u32,
+            action: get(row, "action")?,
+            spec: get(row, "spec")?,
+            not_before: ts(get(row, "not_before")?),
+        },
+        state: JobState::parse(&get::<String>(row, "state")?)
+            .ok_or_else(|| corrupt("job state"))?,
+        attempts: get::<i64>(row, "attempts")? as u32,
+        last_error: get(row, "last_error")?,
+        created_at: ts(get(row, "created_at")?),
+        updated_at: ts(get(row, "updated_at")?),
+    })
+}
+
+pub(super) fn media_from_row(row: &SqliteRow) -> Result<MediaRecord> {
+    let opt_u32 = |name: &str| -> Result<Option<u32>> {
+        Ok(get::<Option<i64>>(row, name)?.map(|v| v as u32))
+    };
+    Ok(MediaRecord {
+        version_seq: get(row, "version_seq")?,
+        kind: get(row, "kind")?,
+        width: opt_u32("width")?,
+        height: opt_u32("height")?,
+        duration_ms: get::<Option<i64>>(row, "duration_ms")?.map(|v| v as u64),
+        pages: opt_u32("pages")?,
+        format: get(row, "format")?,
+        blurhash: get(row, "blurhash")?,
+        thumbhash: get(row, "thumbhash")?,
+        probed_at: ts(get(row, "probed_at")?),
+    })
+}
+
+pub(super) fn variant_from_row(row: &SqliteRow) -> Result<VariantRecord> {
+    let opt_u32 = |name: &str| -> Result<Option<u32>> {
+        Ok(get::<Option<i64>>(row, name)?.map(|v| v as u32))
+    };
+    Ok(VariantRecord {
+        version_seq: get(row, "version_seq")?,
+        name: get(row, "name")?,
+        content_type: get(row, "content_type")?,
+        format: get(row, "format")?,
+        width: opt_u32("width")?,
+        height: opt_u32("height")?,
+        etag: get(row, "etag")?,
+        policy_version: get::<i64>(row, "policy_version")? as u32,
+        created_at: ts(get(row, "created_at")?),
+        segment: Segment {
+            blob_id: BlobId::parse(&get::<String>(row, "blob_id")?)
+                .ok_or_else(|| corrupt("variant blob id"))?,
+            size: get::<i64>(row, "size")? as u64,
+            blake3: get(row, "blake3")?,
+            health: BlobHealthState::parse(&get::<String>(row, "health")?)
+                .ok_or_else(|| corrupt("blob health"))?,
+        },
     })
 }
 

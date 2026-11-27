@@ -44,6 +44,8 @@ pub struct Config {
     pub governor: GovernorConfig,
     pub limits: LimitsConfig,
     pub maintenance: MaintenanceConfig,
+    pub media: MediaConfig,
+    pub jobs: JobsConfig,
     pub logging: LoggingConfig,
     pub bootstrap: BootstrapConfig,
 }
@@ -265,6 +267,75 @@ pub struct MaintenanceConfig {
     pub scrub_quarantine: bool,
 }
 
+/// Media Engine: sandboxed libvips/FFmpeg workers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MediaConfig {
+    pub enabled: bool,
+    /// Directories holding `vips`/`vipsheader` and `ffmpeg`/`ffprobe`
+    /// (default: `PATH`).
+    pub vips_dir: Option<PathBuf>,
+    pub ffmpeg_dir: Option<PathBuf>,
+    /// Largest original the engine downloads for processing.
+    pub max_input_bytes: u64,
+    /// Largest width x height x frames decoded.
+    pub max_pixels: u64,
+    pub max_video_secs: u64,
+    /// Per tool process.
+    pub memory_limit_mb: u64,
+    pub cpu_limit_secs: u64,
+    pub timeout_secs: u64,
+    pub threads: u32,
+    /// Run tools in an empty network namespace when user namespaces work.
+    pub isolate_network: bool,
+    /// Run tools without `prlimit` (development only).
+    pub allow_unsandboxed: bool,
+}
+
+impl Default for MediaConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            vips_dir: None,
+            ffmpeg_dir: None,
+            max_input_bytes: 2 << 30,
+            max_pixels: 100_000_000,
+            max_video_secs: 1800,
+            memory_limit_mb: 2048,
+            cpu_limit_secs: 600,
+            timeout_secs: 900,
+            threads: 2,
+            isolate_network: true,
+            allow_unsandboxed: false,
+        }
+    }
+}
+
+/// Intent jobs (outbox-driven, idempotent).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct JobsConfig {
+    pub poll_interval_ms: u64,
+    /// Attempts before a job fails for good (transient errors back off).
+    pub max_attempts: u32,
+    /// Finished jobs are forgotten after this long.
+    pub retention_hours: u64,
+    /// How long delivery waits for an instant rendition before falling
+    /// back to the best available one.
+    pub instant_timeout_ms: u64,
+}
+
+impl Default for JobsConfig {
+    fn default() -> Self {
+        Self {
+            poll_interval_ms: 1000,
+            max_attempts: 5,
+            retention_hours: 168,
+            instant_timeout_ms: 5000,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LoggingConfig {
@@ -353,6 +424,8 @@ impl Default for Config {
                 scrub_yield_load: 0.5,
                 scrub_quarantine: true,
             },
+            media: MediaConfig::default(),
+            jobs: JobsConfig::default(),
             logging: LoggingConfig {
                 level: "info".into(),
                 format: "pretty".into(),

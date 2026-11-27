@@ -372,6 +372,18 @@ pub fn reference_json(reference: &BlobReference) -> serde_json::Value {
             "uploadId": upload_id,
             "partNumber": part_number,
         }),
+        BlobReference::Variant {
+            bucket,
+            key,
+            version_id,
+            name,
+        } => json!({
+            "type": "variant",
+            "bucket": bucket,
+            "key": key,
+            "versionId": version_id,
+            "variant": name,
+        }),
     }
 }
 

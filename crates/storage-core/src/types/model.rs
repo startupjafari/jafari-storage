@@ -381,6 +381,13 @@ pub enum BlobReference {
         upload_id: String,
         part_number: u32,
     },
+    /// A rendition (intent media variant) of a version.
+    Variant {
+        bucket: String,
+        key: String,
+        version_id: String,
+        name: String,
+    },
 }
 
 // ---------------------------------------------------------------------------

@@ -29,6 +29,7 @@ crc32fast.workspace = true
 crc32c.workspace = true
 metrics.workspace = true
 tracing.workspace = true
+storage-media.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true

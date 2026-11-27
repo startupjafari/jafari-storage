@@ -217,8 +217,32 @@ async fn every(
 }
 
 /// Spawn all background loops on `tracker`.
-pub fn spawn(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: CancellationToken) {
+pub fn spawn(
+    runtime: Arc<Runtime>,
+    tracker: &TaskTracker,
+    shutdown: CancellationToken,
+    runner: Arc<crate::jobs::JobRunner>,
+) {
     let maintenance = runtime.config.maintenance.clone();
+
+    // Intent jobs (media renditions, expiry), plus hourly pruning of
+    // finished ones.
+    let rt = runtime.clone();
+    let stop = shutdown.clone();
+    let mut last_prune: Option<std::time::Instant> = None;
+    tracker.spawn(every(
+        Duration::from_millis(runtime.config.jobs.poll_interval_ms.max(50)),
+        shutdown.clone(),
+        "jobs",
+        async move || {
+            runner.pass(&stop).await?;
+            if last_prune.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
+                last_prune = Some(std::time::Instant::now());
+                crate::jobs::prune(rt.metadata.as_ref(), rt.config.jobs.retention_hours).await?;
+            }
+            Ok(())
+        },
+    ));
 
     let rt = runtime.clone();
     tracker.spawn(every(
@@ -229,7 +253,12 @@ pub fn spawn(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cancellatio
     ));
 
     let rt = runtime.clone();
-    let subscribers: Vec<Arc<dyn EventSubscriber>> = vec![Arc::new(LoggingSubscriber)];
+    let subscribers: Vec<Arc<dyn EventSubscriber>> = vec![
+        Arc::new(LoggingSubscriber),
+        Arc::new(storage_core::intent::IntentScheduler {
+            core: runtime.core.clone(),
+        }),
+    ];
     let retention = maintenance.outbox_retention_hours;
     let mut last_prune = std::time::Instant::now();
     tracker.spawn(every(

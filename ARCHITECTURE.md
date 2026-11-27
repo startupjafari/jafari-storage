@@ -35,12 +35,13 @@ processes later without changing the core.
 
 | Crate | Responsibility | Depends on |
 |---|---|---|
-| `storage-core` | Domain model, invariants, **ports** (`MetadataStore`, `BlobStore`), services (`StorageCore`), listing algorithm, governor, events | — |
+| `storage-core` | Domain model, invariants, **ports** (`MetadataStore`, `BlobStore`), services (`StorageCore`), listing algorithm, governor, events, intents, object graph, delivery selection | media (profile types) |
 | `storage-checksum` | S3 checksums (CRC32/CRC32C/CRC64NVME/SHA1/SHA256), BLAKE3/MD5/SHA-256 helpers | core |
 | `storage-engine` | `FsBlobStore`: streaming staged writes, atomic placement, verified reads, recovery | core, checksum |
 | `storage-metadata` | `SqliteMetadataStore`: schema, migrations, transactional operations | core |
 | `storage-auth` | SigV4 (header, presigned, `aws-chunked`), sealed secrets, credential cache, policies | core |
 | `storage-s3` | S3 routing, operation handlers, XML, error mapping | core, auth, checksum |
+| `storage-media` | Media Engine: sandboxed libvips/FFmpeg processes (prlimit, network namespace, timeouts, pixel limits), bounded image/video profiles, BlurHash/ThumbHash | — |
 | `storage-jtp` | JTP resources (relations, graph, deletion plans, intents, manifests, delivery) authenticated through the S3 gateway | core, auth, s3 |
 | `storage-api` | Gateway: data/admin routers, connection loop, TLS, metrics exporter | core, auth, s3, jtp |
 | `storage-server` | Config, bootstrap, recovery, maintenance loops, `jafari-storage` binary | all |
@@ -131,8 +132,12 @@ tenants ─┬─ users ── access_keys (sealed secret, role, bucket scope)
          └─ buckets ── objects (stable object id per key)
                          └─ object_versions (seq, version_id, is_latest,
                               │               is_delete_marker, etag, attrs…)
-                              └─ version_segments (ordinal) ──► blobs (ref_count, state)
+                              ├─ version_segments (ordinal) ──► blobs (ref_count, state, health)
+                              ├─ object_variants (name) ──────► blobs   (intent renditions)
+                              └─ object_media (kind, size, placeholders)
             multipart_uploads ── multipart_parts ──────────────► blobs
+            object_relations (typed edges between keys)
+            intent_policies (versions) · jobs (idempotent intent work)
             outbox_events (transactional outbox)
 ```
 
@@ -363,6 +368,60 @@ edges and orders them leaves first; incoming `references` from objects
 outside the plan block it. Executing re-plans, requires `s3:DeleteObject`
 on every member, deletes the latest versions (delete markers in versioned
 buckets) and drops the members' edges. Plain S3 deletes never cascade.
+
+### Intents, jobs and the Media Engine
+
+```text
+ PUT (x-jafari-intent) ─► accept rules (type, size) ─► commit ─► ObjectCreated (outbox)
+                                                                     │
+                     IntentScheduler (outbox subscriber, idempotent) ▼
+     jobs: media ──► probe + placeholders ──► schedules image:<n>, poster, video:<n>
+           expire (not_before = write + expireAfterDays)
+                                                                     │
+     JobRunner (derived priority class) ── lease ── MediaEngine (sandboxed process)
+                                                                     │
+                      rendition file ─► ingest (journal, fsync) ─► commit_variant
+```
+
+* **Policies** are versioned per tenant (`intent_policies`); the built-in
+  defaults of the reserved intents are version 0 in code. Jobs record the
+  policy version they were compiled from, so changing a policy affects new
+  writes only.
+* **Jobs** are unique per (version, action, policy version): at-least-once
+  outbox delivery cannot schedule work twice. Workers lease jobs
+  (`lease_until`); an expired lease makes a job claimable again after a
+  crash. Transient failures retry with exponential back-off (30 s × 2ⁿ,
+  ≤ 1 h) up to `jobs.max_attempts`; rejected inputs fail at once. The worker
+  takes a *derived* slot of the adaptive governor for every job, so media
+  work slows down and stops under pressure.
+* **Sandbox.** Each tool invocation is its own process:
+  `prlimit --as --cpu --fsize --nofile --core=0 -- unshare -rn -- vips …`,
+  an empty environment, a private working directory under
+  `<data_dir>/work/`, no stdin, a wall-clock timeout (`kill_on_drop`),
+  libvips untrusted loaders blocked, FFmpeg limited to the `file`
+  protocol. Inputs are probed before decoding and refused above
+  `media.max_pixels` / `max_video_secs`. Without `prlimit` the engine does
+  not run (unless `allow_unsandboxed` for development).
+* **Renditions** are ordinary blobs referenced by `object_variants`
+  (ref-counted, scrubbed, verified on read). Removing a version releases
+  its renditions and media facts in the same transaction, so GC reclaims
+  them like any blob. A rendition replaced by a re-run releases the old
+  blob. Renditions do not count towards usage or quotas.
+
+### Delivery
+
+Manifests combine the version, `object_media`, `object_variants` and the
+jobs of the version (status, and renditions still owed with estimated
+dimensions). Selection is a pure function (`delivery::select`) scoring the
+original and each rendition — fit to the target pixels (upscaling costs
+more than oversizing), accepted formats (AVIF > WebP > baseline), byte
+budget from `maxBytes`, `Save-Data` or downlink × latency — so it is unit
+tested without I/O. If the winner is owed but not rendered, delivery claims
+that exact job (`claim_job`) and runs it inline through the server's
+`Renderer` (held weakly by the core), bounded by
+`jobs.instant_timeout_ms`; otherwise it serves the best existing rendition.
+Delivered bytes hold a download permit of the transfer governor for the
+whole stream.
 
 ## 9. Events
 

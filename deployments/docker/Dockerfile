@@ -4,8 +4,10 @@
 #
 #   docker build -f deployments/docker/Dockerfile -t jafari-storage:0.1.0 .
 #
-# Multi-stage build; the runtime image contains only the binary, its config
-# and a non-root user. Data lives in the /var/lib/jafari/data volume.
+# Multi-stage build; the runtime image contains the binary, its config, a
+# non-root user, and the Media Engine tools (libvips, FFmpeg; util-linux
+# provides prlimit/unshare for the sandbox). Data lives in the
+# /var/lib/jafari/data volume.
 
 FROM rust:1.100-trixie AS build
 WORKDIR /src
@@ -22,7 +24,10 @@ LABEL org.opencontainers.image.title="Jafari Storage" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.source="https://github.com/startupjafari/jafari-storage" \
       org.opencontainers.image.licenses="Apache-2.0"
-RUN useradd --system --uid 10001 --user-group --home-dir /var/lib/jafari --create-home jafari \
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libvips-tools ffmpeg util-linux ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --system --uid 10001 --user-group --home-dir /var/lib/jafari --create-home jafari \
  && mkdir -p /var/lib/jafari/data \
  && chown -R jafari:jafari /var/lib/jafari
 COPY --from=build /usr/local/bin/jafari-storage /usr/local/bin/jafari-storage

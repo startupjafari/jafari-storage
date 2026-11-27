@@ -4,6 +4,7 @@
 //! maintenance into a running node (standalone mode).
 
 pub mod config;
+pub mod jobs;
 pub mod maintenance;
 pub mod runtime;
 pub mod sampler;
@@ -101,6 +102,7 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
             region: config.server.region.clone(),
             max_clock_skew: chrono::Duration::seconds(config.security.max_clock_skew_secs),
             trust_forwarded_for: config.server.trust_forwarded_for,
+            instant_render_ms: config.jobs.instant_timeout_ms,
             ..S3Config::default()
         },
     });
@@ -176,7 +178,17 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
         None
     };
 
-    maintenance::spawn(runtime.clone(), &tracker, shutdown.clone());
+    // Intent jobs run on the media engine; delivery may run one inline.
+    jobs::clean_work_dir(&config.storage.data_dir);
+    let engine = jobs::media_engine(&config.media).await;
+    runtime
+        .core
+        .set_renderer(Arc::new(jobs::InstantRenderer::new(
+            &runtime,
+            engine.clone(),
+        )));
+    let runner = Arc::new(jobs::JobRunner::new(runtime.clone(), engine));
+    maintenance::spawn(runtime.clone(), &tracker, shutdown.clone(), runner);
     tracing::info!(
         version = VERSION,
         %data_addr,

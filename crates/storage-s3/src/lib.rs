@@ -53,6 +53,8 @@ pub struct S3Config {
     pub max_xml_body: usize,
     /// See `server.trust_forwarded_for`.
     pub trust_forwarded_for: bool,
+    /// JTP delivery: how long to wait for an instant rendition (ms; 0 = off).
+    pub instant_render_ms: u64,
 }
 
 impl Default for S3Config {
@@ -62,6 +64,7 @@ impl Default for S3Config {
             max_clock_skew: chrono::Duration::minutes(15),
             max_xml_body: 4 * 1024 * 1024,
             trust_forwarded_for: false,
+            instant_render_ms: 5000,
         }
     }
 }

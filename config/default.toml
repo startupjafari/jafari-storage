@@ -136,6 +136,34 @@ scrub_yield_load = 0.5
 # Move corrupted blob files to <data_dir>/quarantine/ (they are never served).
 scrub_quarantine = true
 
+[media]
+# Media Engine for intent policies: thumbnails, WebP/AVIF, BlurHash/ThumbHash
+# (libvips), video posters and H.264/VP9 renditions (FFmpeg). Each tool runs
+# as a separate process under prlimit (memory, CPU, file size), in an empty
+# network namespace when possible, with a timeout. Needs `vips`,
+# `vipsheader`, `ffmpeg`, `ffprobe` and `prlimit` (util-linux).
+enabled = true
+# vips_dir = "/usr/bin"
+# ffmpeg_dir = "/usr/bin"
+max_input_bytes = 2147483648
+max_pixels = 100000000
+max_video_secs = 1800
+memory_limit_mb = 2048
+cpu_limit_secs = 600
+timeout_secs = 900
+threads = 2
+isolate_network = true
+# Never in production: run tools without resource limits if prlimit is missing.
+allow_unsandboxed = false
+
+[jobs]
+poll_interval_ms = 1000
+# Transient failures retry with exponential back-off, then fail for good.
+max_attempts = 5
+retention_hours = 168
+# JTP delivery renders a missing rendition on demand for up to this long.
+instant_timeout_ms = 5000
+
 [logging]
 # tracing filter, e.g. "info" or "info,jafari::access=warn"
 level = "info"

@@ -174,6 +174,8 @@ impl StorageCore {
         validate_attributes(&input.attributes)?;
         validate_tags(&input.tags)?;
         let bucket = self.bucket_for(ctx, &input.bucket).await?;
+        self.admit_intent(&ctx.tenant_id, &input.attributes, None)
+            .await?;
         let upload = MultipartUpload {
             upload_id: ids::new_upload_id(),
             tenant_id: ctx.tenant_id.clone(),
@@ -290,6 +292,9 @@ impl StorageCore {
             return Err(StorageError::EntityTooSmall);
         }
         let size: u64 = chosen.iter().map(|p| p.size).sum();
+        // The intent's size cap applies to the assembled object.
+        self.admit_intent(&ctx.tenant_id, &upload.attributes, Some(size))
+            .await?;
         if size > self.limits.max_object_size {
             return Err(StorageError::EntityTooLarge {
                 max: self.limits.max_object_size,

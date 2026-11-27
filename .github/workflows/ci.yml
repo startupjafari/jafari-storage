@@ -32,6 +32,8 @@ jobs:
       - name: Install pinned toolchain (rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      - name: Media Engine tools (libvips, FFmpeg) for the intent tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvips-tools ffmpeg
       - run: cargo test --workspace --locked
 
   test-arm64:

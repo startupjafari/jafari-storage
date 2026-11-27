@@ -11,8 +11,12 @@
 //! | `/jtp/v1/relations/{bucket}/{key}` | object graph edges (GET list, PUT add, DELETE remove) |
 //! | `/jtp/v1/graph/{bucket}/{key}` | bounded traversal |
 //! | `/jtp/v1/delete-plan/{bucket}/{key}` | safe deletion: GET plan (dry run), POST execute |
+//! | `/jtp/v1/intents[/{name}]` | intent registry and policy history |
+//! | `/jtp/v1/manifests/{bucket}/{key}` | media manifest: facts, placeholders, renditions |
+//! | `/jtp/v1/delivery/{bucket}/{key}` | adaptive delivery of the best rendition |
 
 mod error;
+mod media;
 mod relations;
 
 use std::sync::Arc;
@@ -43,6 +47,10 @@ pub fn router(state: Arc<S3State>) -> Router {
                 .delete(relations::remove),
         )
         .route("/jtp/v1/graph/{bucket}/{*key}", get(relations::graph))
+        .route("/jtp/v1/intents", get(media::intents))
+        .route("/jtp/v1/intents/{name}", get(media::intent))
+        .route("/jtp/v1/manifests/{bucket}/{*key}", get(media::manifest))
+        .route("/jtp/v1/delivery/{bucket}/{*key}", get(media::delivery))
         .route(
             "/jtp/v1/delete-plan/{bucket}/{*key}",
             get(relations::plan).post(relations::execute_plan),

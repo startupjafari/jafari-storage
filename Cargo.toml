@@ -9,6 +9,7 @@ members = [
     "crates/storage-s3",
     "crates/storage-api",
     "crates/storage-jtp",
+    "crates/storage-media",
     "services/storage-server",
     "tests/s3-compatibility",
 ]
@@ -35,6 +36,7 @@ storage-auth = { path = "crates/storage-auth" }
 storage-s3 = { path = "crates/storage-s3" }
 storage-api = { path = "crates/storage-api" }
 storage-jtp = { path = "crates/storage-jtp" }
+storage-media = { path = "crates/storage-media" }
 storage-server = { path = "services/storage-server" }
 
 # Async runtime & HTTP
