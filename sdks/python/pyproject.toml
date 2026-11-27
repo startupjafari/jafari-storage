@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jafari-storage"
+version = "0.1.0"
+description = "Jafari Storage SDK for Python: JTP delta transfer, resumable uploads, media manifests, adaptive delivery"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.9"
+dependencies = ["blake3>=0.4"]
+
+[tool.setuptools]
+packages = ["jafari_storage"]
