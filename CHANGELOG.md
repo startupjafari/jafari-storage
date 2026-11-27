@@ -43,6 +43,18 @@ All notable changes are documented here. The format follows
   delete and CopyObject sources are authorized per key.
 - Anonymous (unsigned) requests are served where a bucket policy allows
   `Principal: "*"` (public buckets), inside the bucket owner's tenant.
+- Bucket lifecycle: `Get/PutBucketLifecycleConfiguration`,
+  `DeleteBucketLifecycle` (audited) with prefix / tag / size filters,
+  `Expiration` (`Days`, `Date`, `ExpiredObjectDeleteMarker`),
+  `NoncurrentVersionExpiration` (`NewerNoncurrentVersions`) and
+  `AbortIncompleteMultipartUpload`; transitions answer `NotImplemented`.
+  A background pass runs every `maintenance.lifecycle_interval_secs` (3600)
+  with at most `lifecycle_max_actions_per_pass` (10000) changes per bucket,
+  each guarded by an atomic precondition; passes are audited
+  (`lifecycle.run`). Dry runs: `jafari-storage lifecycle <bucket> [--at]`
+  and `POST /admin/v1/buckets/{bucket}/lifecycle/run`.
+- Metadata: `DeleteObjectRequest.precondition` (`LatestSeq`, `NotLatest`),
+  evaluated in the deleting transaction.
 
 ### Changed
 

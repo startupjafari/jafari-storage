@@ -249,6 +249,18 @@ The adaptive governor (EMA-smoothed CPU, memory, disk and latency signals,
 modes with hysteresis, priority classes for background work) builds on this
 type; see the roadmap.
 
+### Lifecycle
+
+A maintenance loop applies each bucket's lifecycle rules. A pass scans the
+bucket's versions key by key (`scan_versions`, pages of 1000), plans the
+actions for one key with a pure function, and executes them with atomic
+preconditions in the metadata transaction (`LatestSeq` for current
+versions and delete markers, `NotLatest` for noncurrent versions). Changes
+that raced with a client write are skipped and re-evaluated next pass. The
+same planner backs dry runs (CLI and admin API), optionally at a future
+`at` time. The scan is O(versions) per pass, which is fine for standalone
+deployments; an index of due dates is planned with the PostgreSQL store.
+
 ## 9. Events
 
 Mutations append to `outbox_events` **in the same transaction**, so an event

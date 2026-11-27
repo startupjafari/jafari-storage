@@ -105,6 +105,7 @@ impl Fixture {
     ) -> storage_core::ports::DeleteObjectOutcome {
         self.store
             .delete_object(DeleteObjectRequest {
+                precondition: Default::default(),
                 tenant_id: self.tenant.clone(),
                 bucket_id: self.bucket.id.clone(),
                 bucket_name: self.bucket.name.clone(),
@@ -569,4 +570,79 @@ async fn audit_log_records_aggregates_filters_and_prunes() {
         .unwrap()
         .is_empty()
     );
+}
+
+#[tokio::test]
+async fn delete_preconditions_are_atomic() {
+    use storage_core::ports::DeletePrecondition;
+
+    let f = fixture().await;
+    f.store
+        .set_bucket_versioning(&f.bucket.id, VersioningState::Enabled)
+        .await
+        .unwrap();
+    f.put("k").await;
+    let first = f
+        .store
+        .get_version(&f.bucket.id, "k", None)
+        .await
+        .unwrap()
+        .unwrap();
+    f.put("k").await;
+    let second = f
+        .store
+        .get_version(&f.bucket.id, "k", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let request = |version_id: Option<String>, precondition| DeleteObjectRequest {
+        tenant_id: f.tenant.clone(),
+        bucket_id: f.bucket.id.clone(),
+        bucket_name: f.bucket.name.clone(),
+        key: "k".into(),
+        version_id,
+        precondition,
+    };
+
+    // Planned against the first version, which is no longer the latest.
+    assert!(matches!(
+        f.store
+            .delete_object(request(None, DeletePrecondition::LatestSeq(first.seq)))
+            .await,
+        Err(storage_core::StorageError::PreconditionFailed)
+    ));
+    // The latest version may not be removed as "noncurrent".
+    assert!(matches!(
+        f.store
+            .delete_object(request(
+                Some(second.version_id.clone()),
+                DeletePrecondition::NotLatest
+            ))
+            .await,
+        Err(storage_core::StorageError::PreconditionFailed)
+    ));
+    // Nothing changed.
+    assert_eq!(
+        f.store
+            .get_version(&f.bucket.id, "k", None)
+            .await
+            .unwrap()
+            .unwrap()
+            .seq,
+        second.seq
+    );
+    // Matching preconditions go through.
+    f.store
+        .delete_object(request(
+            Some(first.version_id.clone()),
+            DeletePrecondition::NotLatest,
+        ))
+        .await
+        .unwrap();
+    let marker = f
+        .store
+        .delete_object(request(None, DeletePrecondition::LatestSeq(second.seq)))
+        .await
+        .unwrap();
+    assert!(marker.delete_marker);
 }

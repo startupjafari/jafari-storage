@@ -16,7 +16,8 @@ use storage_core::errors::{Result, StorageError};
 use storage_core::events::{OutboxEvent, StorageEvent};
 use storage_core::ports::{
     AttachPart, BucketConfigKind, CommitVersion, CommittedVersion, DeleteObjectOutcome,
-    DeleteObjectRequest, KeyStart, MetadataStore, NewBlob, SegmentSource, StoreStats, VersionStart,
+    DeleteObjectRequest, DeletePrecondition, KeyStart, MetadataStore, NewBlob, SegmentSource,
+    StoreStats, VersionStart,
 };
 use storage_core::types::ids::{NULL_VERSION_ID, new_version_id};
 use storage_core::types::{
@@ -1059,7 +1060,22 @@ impl MetadataStore for SqliteMetadataStore {
             bucket_name,
             key,
             version_id,
+            precondition,
         } = request;
+        if let DeletePrecondition::LatestSeq(expected) = precondition {
+            let latest: Option<i64> = sqlx::query_scalar(
+                "SELECT seq FROM object_versions
+                 WHERE bucket_id = ? AND object_key = ? AND is_latest = 1",
+            )
+            .bind(bucket_id.as_str())
+            .bind(&key)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+            if latest != Some(expected) {
+                return Err(StorageError::PreconditionFailed);
+            }
+        }
 
         let outcome = if let Some(version_id) = version_id {
             // Permanent deletion of one specific version.
@@ -1078,6 +1094,9 @@ impl MetadataStore for SqliteMetadataStore {
                     version_id: Some(version_id),
                     delete_marker: false,
                 },
+                Some((_, true, _)) if precondition == DeletePrecondition::NotLatest => {
+                    return Err(StorageError::PreconditionFailed);
+                }
                 Some((seq, was_latest, was_marker)) => {
                     remove_version(&mut tx, seq, now).await?;
                     if was_latest {

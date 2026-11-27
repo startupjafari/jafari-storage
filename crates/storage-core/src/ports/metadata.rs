@@ -28,6 +28,7 @@ pub enum BucketConfigKind {
     /// Bucket policy, stored as the caller's JSON document (validated by the
     /// protocol layer, which owns the policy language).
     Policy,
+    Lifecycle,
 }
 
 impl BucketConfigKind {
@@ -35,6 +36,7 @@ impl BucketConfigKind {
         match self {
             Self::Cors => "cors",
             Self::Policy => "policy",
+            Self::Lifecycle => "lifecycle",
         }
     }
 }
@@ -100,6 +102,21 @@ pub struct DeleteObjectRequest {
     pub bucket_name: String,
     pub key: String,
     pub version_id: Option<String>,
+    /// Checked atomically with the deletion; a mismatch fails with
+    /// `PreconditionFailed` and changes nothing.
+    pub precondition: DeletePrecondition,
+}
+
+/// Guards for deletions decided earlier (lifecycle): the state they were
+/// decided on must still hold when they run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DeletePrecondition {
+    #[default]
+    None,
+    /// The key's latest version (object or delete marker) still has this seq.
+    LatestSeq(i64),
+    /// The addressed version (`version_id`) is still not the latest.
+    NotLatest,
 }
 
 #[derive(Debug, Clone, Default)]

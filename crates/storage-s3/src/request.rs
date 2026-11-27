@@ -115,6 +115,9 @@ pub enum Operation {
     GetBucketPolicy,
     PutBucketPolicy,
     DeleteBucketPolicy,
+    GetBucketLifecycle,
+    PutBucketLifecycle,
+    DeleteBucketLifecycle,
     ListObjects,
     ListObjectsV2,
     ListObjectVersions,
@@ -141,11 +144,6 @@ pub enum Operation {
 /// Bucket sub-resources that are recognised but not configurable yet, with
 /// the error S3 returns when they are absent.
 const UNCONFIGURED: &[(&str, &str, &str)] = &[
-    (
-        "lifecycle",
-        "NoSuchLifecycleConfiguration",
-        "The lifecycle configuration does not exist",
-    ),
     ("tagging", "NoSuchTagSet", "The TagSet does not exist"),
     (
         "website",
@@ -234,6 +232,14 @@ impl Operation {
                         _ => Err(not_allowed()),
                     };
                 }
+                if q.has("lifecycle") {
+                    return match *method {
+                        Method::GET => Ok(Self::GetBucketLifecycle),
+                        Method::PUT => Ok(Self::PutBucketLifecycle),
+                        Method::DELETE => Ok(Self::DeleteBucketLifecycle),
+                        _ => Err(not_allowed()),
+                    };
+                }
                 if q.has("cors") {
                     return match *method {
                         Method::GET => Ok(Self::GetBucketCors),
@@ -310,6 +316,9 @@ impl Operation {
             Self::GetBucketPolicy => "GetBucketPolicy",
             Self::PutBucketPolicy => "PutBucketPolicy",
             Self::DeleteBucketPolicy => "DeleteBucketPolicy",
+            Self::GetBucketLifecycle => "GetBucketLifecycleConfiguration",
+            Self::PutBucketLifecycle => "PutBucketLifecycleConfiguration",
+            Self::DeleteBucketLifecycle => "DeleteBucketLifecycle",
             Self::ListObjects => "ListObjects",
             Self::ListObjectsV2 => "ListObjectsV2",
             Self::ListObjectVersions => "ListObjectVersions",
@@ -350,6 +359,11 @@ impl Operation {
             Self::GetBucketPolicy => S3Action::GetBucketPolicy,
             Self::PutBucketPolicy => S3Action::PutBucketPolicy,
             Self::DeleteBucketPolicy => S3Action::DeleteBucketPolicy,
+            Self::GetBucketLifecycle => S3Action::GetLifecycleConfiguration,
+            // S3 authorizes DeleteBucketLifecycle with s3:PutLifecycleConfiguration.
+            Self::PutBucketLifecycle | Self::DeleteBucketLifecycle => {
+                S3Action::PutLifecycleConfiguration
+            }
             Self::ListObjectVersions => S3Action::ListBucketVersions,
             Self::ListMultipartUploads => S3Action::ListBucketMultipartUploads,
             Self::DeleteObjects | Self::DeleteObject if versioned => S3Action::DeleteObjectVersion,
@@ -416,8 +430,12 @@ mod tests {
             Operation::AbortMultipartUpload
         );
         assert_eq!(
-            id(Method::GET, "/b?lifecycle"),
-            Operation::UnconfiguredBucketSubresource("lifecycle")
+            id(Method::GET, "/b?website"),
+            Operation::UnconfiguredBucketSubresource("website")
+        );
+        assert_eq!(
+            id(Method::PUT, "/b?lifecycle"),
+            Operation::PutBucketLifecycle
         );
         assert_eq!(id(Method::GET, "/b?policy"), Operation::GetBucketPolicy);
         assert_eq!(id(Method::PUT, "/b?policy"), Operation::PutBucketPolicy);

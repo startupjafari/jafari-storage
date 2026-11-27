@@ -151,6 +151,10 @@ pub mod actions {
     pub const BUCKET_CORS_DELETE: &str = "bucket.cors.delete";
     pub const BUCKET_POLICY_PUT: &str = "bucket.policy.put";
     pub const BUCKET_POLICY_DELETE: &str = "bucket.policy.delete";
+    pub const BUCKET_LIFECYCLE_PUT: &str = "bucket.lifecycle.put";
+    pub const BUCKET_LIFECYCLE_DELETE: &str = "bucket.lifecycle.delete";
+    /// A lifecycle pass that changed something (one entry per bucket and pass).
+    pub const LIFECYCLE_RUN: &str = "lifecycle.run";
     /// S3 request authentication (header, presigned URL or POST policy).
     pub const S3_AUTH: &str = "s3.auth";
     /// An S3 request that authenticated but was not allowed.

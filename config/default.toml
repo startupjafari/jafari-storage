@@ -85,6 +85,12 @@ outbox_poll_interval_ms = 1000
 outbox_retention_hours = 24
 # Delete audit log entries older than this; 0 = keep forever.
 audit_retention_days = 90
+# Apply bucket lifecycle rules (expiration, noncurrent versions, abandoned
+# multipart uploads) this often; 0 = never. Preview with
+# `jafari-storage lifecycle <bucket>` or POST /admin/v1/buckets/<b>/lifecycle/run.
+lifecycle_interval_secs = 3600
+# Upper bound of changes per bucket and pass; the rest follows next pass.
+lifecycle_max_actions_per_pass = 10000
 
 [logging]
 # tracing filter, e.g. "info" or "info,jafari::access=warn"

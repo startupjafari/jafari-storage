@@ -1,6 +1,7 @@
 //! Bucket operations.
 
 pub mod cors;
+pub mod lifecycle;
 
 use chrono::Utc;
 use serde::Serialize;

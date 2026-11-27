@@ -2,6 +2,7 @@
 
 mod bucket;
 mod cors;
+mod lifecycle;
 mod list;
 mod multipart;
 mod object;
@@ -166,6 +167,9 @@ async fn execute(
         Operation::GetBucketPolicy => policy::get_bucket_policy(call).await,
         Operation::PutBucketPolicy => policy::put_bucket_policy(call, body).await,
         Operation::DeleteBucketPolicy => policy::delete_bucket_policy(call).await,
+        Operation::GetBucketLifecycle => lifecycle::get_bucket_lifecycle(call).await,
+        Operation::PutBucketLifecycle => lifecycle::put_bucket_lifecycle(call, body).await,
+        Operation::DeleteBucketLifecycle => lifecycle::delete_bucket_lifecycle(call).await,
         Operation::UnconfiguredBucketSubresource(sub) => {
             // Existence and permission are checked first, as S3 does.
             ctx.core().head_bucket(&rc, ctx.target.bucket()).await?;

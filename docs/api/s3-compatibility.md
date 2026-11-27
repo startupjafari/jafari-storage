@@ -40,7 +40,8 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 | CORS preflight (`OPTIONS`) | ✅ | Answered before authentication from the bucket configuration; first matching rule wins |
 | CORS headers on actual requests | ✅ | `Access-Control-Allow-Origin` (`*` for wildcard rules, otherwise the origin plus `Allow-Credentials`), `Expose-Headers`, `Max-Age`, `Vary`; also on error responses. CORS never grants access |
 | Get/Put/DeleteBucketPolicy | ✅ | IAM subset (see below); invalid or unsupported documents answer `MalformedPolicy`; owner role required to change, any role may read |
-| GetBucketLifecycle / Tagging / Encryption / Website / ObjectLock / Replication | 🟡 | Answer the S3 "not configured" error (e.g. `NoSuchLifecycleConfiguration`) |
+| Get/PutBucketLifecycleConfiguration, DeleteBucketLifecycle | ✅ | Up to 1000 rules; `Filter` with `Prefix`, `Tag`, `ObjectSizeGreaterThan/LessThan`, `And` (or legacy rule `Prefix`); `Expiration` `Days` / `Date` / `ExpiredObjectDeleteMarker`; `NoncurrentVersionExpiration` with `NewerNoncurrentVersions`; `AbortIncompleteMultipartUpload`. Transitions ⛔ (single storage class). Owner role required to change |
+| GetBucketTagging / Encryption / Website / ObjectLock / Replication | 🟡 | Answer the S3 "not configured" error (e.g. `NoSuchTagSet`) |
 | Put* for the sub-resources above, ACLs, logging, notifications, … | ⛔ | |
 
 ## Objects
@@ -112,6 +113,25 @@ and the proxy sends `X-Forwarded-Proto: https` (there is no native TLS yet).
 
 Verified with StudentHub's provisioning code (`minio` 8.0.7
 `setBucketPolicy` / `getBucketPolicy` with its public-read policy).
+
+## Lifecycle
+
+Rules run in the background every `maintenance.lifecycle_interval_secs`
+(hourly), at most `lifecycle_max_actions_per_pass` changes per bucket and
+pass. Due dates follow S3: creation (or "became noncurrent") time plus the
+days, rounded up to the next midnight UTC. Expiring a current version
+deletes it in unversioned buckets and places a delete marker in versioned
+ones. Every change is applied with an atomic precondition, so an object that
+was overwritten (or a version that became current again) after planning is
+skipped, never deleted. Each pass that changed a bucket writes one
+`lifecycle.run` audit entry with the counts.
+
+Preview before trusting a rule: `jafari-storage lifecycle <bucket> [--at
+<RFC 3339>]` or `POST /admin/v1/buckets/<bucket>/lifecycle/run?at=…`
+(dry run by default; `dryRun=false` applies now and is audited).
+
+Verified with StudentHub's provisioning code (`minio` 8.0.7
+`setBucketLifecycle` / `getBucketLifecycle`, stories TTL).
 
 ## Error format
 

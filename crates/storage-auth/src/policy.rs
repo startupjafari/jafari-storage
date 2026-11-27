@@ -26,6 +26,8 @@ pub enum S3Action {
     GetBucketPolicy,
     PutBucketPolicy,
     DeleteBucketPolicy,
+    GetLifecycleConfiguration,
+    PutLifecycleConfiguration,
     GetObject,
     GetObjectVersion,
     PutObject,
@@ -55,6 +57,8 @@ impl S3Action {
             Self::GetBucketPolicy => "s3:GetBucketPolicy",
             Self::PutBucketPolicy => "s3:PutBucketPolicy",
             Self::DeleteBucketPolicy => "s3:DeleteBucketPolicy",
+            Self::GetLifecycleConfiguration => "s3:GetLifecycleConfiguration",
+            Self::PutLifecycleConfiguration => "s3:PutLifecycleConfiguration",
             Self::GetObject => "s3:GetObject",
             Self::GetObjectVersion => "s3:GetObjectVersion",
             Self::PutObject => "s3:PutObject",
@@ -80,6 +84,7 @@ impl S3Action {
                 | Self::GetBucketVersioning
                 | Self::GetBucketCors
                 | Self::GetBucketPolicy
+                | Self::GetLifecycleConfiguration
                 | Self::GetObject
                 | Self::GetObjectVersion
                 | Self::GetObjectTagging
@@ -97,6 +102,7 @@ impl S3Action {
                 | Self::PutBucketCors
                 | Self::PutBucketPolicy
                 | Self::DeleteBucketPolicy
+                | Self::PutLifecycleConfiguration
         )
     }
 

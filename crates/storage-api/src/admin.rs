@@ -59,6 +59,10 @@ pub fn admin_router(state: Shared) -> Router {
         .route("/admin/v1/info", get(info))
         .route("/admin/v1/buckets", get(buckets))
         .route("/admin/v1/audit", get(audit_events))
+        .route(
+            "/admin/v1/buckets/{bucket}/lifecycle/run",
+            axum::routing::post(run_lifecycle),
+        )
         .route("/admin/v1/access-keys", get(list_keys).post(create_key))
         .route(
             "/admin/v1/access-keys/{id}",
@@ -511,6 +515,78 @@ async fn audit_events(State(state): State<Shared>, Query(params): Query<AuditPar
                 "nextBefore": next,
             }))
             .into_response()
+        }
+        Err(e) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "InternalError",
+            e.to_string(),
+        ),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LifecycleParams {
+    /// Defaults to true: nothing changes unless asked explicitly.
+    dry_run: Option<bool>,
+    /// Evaluate as of this RFC 3339 time (dry runs only).
+    at: Option<String>,
+    max_actions: Option<usize>,
+}
+
+/// Preview (default) or apply one bucket's lifecycle rules now.
+async fn run_lifecycle(
+    State(state): State<Shared>,
+    caller: Caller,
+    Path(bucket): Path<String>,
+    Query(params): Query<LifecycleParams>,
+) -> Response {
+    let dry_run = params.dry_run.unwrap_or(true);
+    let now = match params.at.as_deref() {
+        None => chrono::Utc::now(),
+        Some(_) if !dry_run => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "InvalidArgument",
+                "at is only allowed for dry runs",
+            );
+        }
+        Some(raw) => match chrono::DateTime::parse_from_rfc3339(raw) {
+            Ok(t) => t.with_timezone(&chrono::Utc),
+            Err(_) => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "InvalidArgument",
+                    "at must be an RFC 3339 timestamp",
+                );
+            }
+        },
+    };
+    let found = match state.core.metadata().get_bucket(&bucket).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return error(StatusCode::NOT_FOUND, "NoSuchBucket", "bucket not found"),
+        Err(e) => {
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "InternalError",
+                e.to_string(),
+            );
+        }
+    };
+    let max = params.max_actions.unwrap_or(1000).clamp(1, 100_000);
+    match state.core.run_lifecycle(&found, now, dry_run, max).await {
+        Ok(report) => {
+            if !dry_run {
+                state
+                    .audit
+                    .record(
+                        AuditEvent::success(caller.actor(), actions::LIFECYCLE_RUN, &bucket)
+                            .tenant(&found.tenant_id)
+                            .detail(serde_json::to_value(&report).unwrap_or_default()),
+                    )
+                    .await;
+            }
+            Json(report).into_response()
         }
         Err(e) => error(
             StatusCode::INTERNAL_SERVER_ERROR,

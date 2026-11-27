@@ -104,6 +104,8 @@ jafari-storage keys list | disable <id> | enable <id> | delete <id>
 jafari-storage verify                     re-read every blob and check BLAKE3
 jafari-storage gc                         one garbage-collection pass (server stopped)
 jafari-storage backup <file>              consistent metadata backup (safe while running)
+jafari-storage lifecycle <bucket> [--at time] [--json]
+                                          preview what lifecycle rules would change
 jafari-storage audit [--action a] [--actor id] [--outcome o] [--hours n] [--json]
                                           security audit log, newest first
 jafari-storage config                     print effective configuration (secrets redacted)

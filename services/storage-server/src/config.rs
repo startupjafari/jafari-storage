@@ -148,6 +148,11 @@ pub struct MaintenanceConfig {
     pub outbox_retention_hours: u64,
     /// Audit entries older than this are deleted; 0 keeps them forever.
     pub audit_retention_days: u64,
+    /// How often bucket lifecycle rules run; 0 disables them.
+    pub lifecycle_interval_secs: u64,
+    /// Most changes one lifecycle pass makes per bucket (the rest follows
+    /// in the next pass).
+    pub lifecycle_max_actions_per_pass: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -227,6 +232,8 @@ impl Default for Config {
                 outbox_poll_interval_ms: 1000,
                 outbox_retention_hours: 24,
                 audit_retention_days: 90,
+                lifecycle_interval_secs: 3600,
+                lifecycle_max_actions_per_pass: 10_000,
             },
             logging: LoggingConfig {
                 level: "info".into(),

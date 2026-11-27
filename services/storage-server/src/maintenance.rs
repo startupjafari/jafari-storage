@@ -9,6 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
+use storage_core::audit::{Actor, AuditEvent, actions};
+use storage_core::bucket::lifecycle::LifecycleReport;
 use storage_core::events::{EventSubscriber, LoggingSubscriber};
 use storage_core::ports::{BlobHealth, BlobStore, MetadataStore};
 use storage_core::types::BlobState;
@@ -85,6 +87,44 @@ pub async fn gc_pass(runtime: &Runtime) -> anyhow::Result<GcReport> {
     metrics::counter!("jafari_gc_blobs_deleted_total").increment(report.blobs_deleted);
     metrics::counter!("jafari_gc_bytes_reclaimed_total").increment(report.bytes_reclaimed);
     Ok(report)
+}
+
+/// Apply the lifecycle rules of every bucket. Each bucket that changed gets
+/// one audit entry with the counts.
+pub async fn lifecycle_pass(runtime: &Runtime) -> anyhow::Result<Vec<LifecycleReport>> {
+    let max = runtime
+        .config
+        .maintenance
+        .lifecycle_max_actions_per_pass
+        .max(1);
+    let now = Utc::now();
+    let mut reports = Vec::new();
+    for bucket in runtime.metadata.list_buckets(None).await? {
+        let report = match runtime.core.run_lifecycle(&bucket, now, false, max).await {
+            Ok(report) => report,
+            Err(err) => {
+                tracing::error!(bucket = %bucket.name, error = %err, "lifecycle pass failed");
+                continue;
+            }
+        };
+        let changed = report.expired
+            + report.noncurrent_deleted
+            + report.delete_markers_removed
+            + report.uploads_aborted;
+        if changed > 0 {
+            metrics::counter!("jafari_lifecycle_actions_total").increment(changed);
+            runtime
+                .audit
+                .record(
+                    AuditEvent::success(Actor::system(), actions::LIFECYCLE_RUN, &bucket.name)
+                        .tenant(&bucket.tenant_id)
+                        .detail(serde_json::to_value(&report).unwrap_or_default()),
+                )
+                .await;
+        }
+        reports.push(report);
+    }
+    Ok(reports)
 }
 
 /// Deliver pending outbox events to subscribers (at-least-once).
@@ -234,6 +274,16 @@ pub fn spawn(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cancellatio
             Ok(())
         },
     ));
+
+    if maintenance.lifecycle_interval_secs > 0 {
+        let rt = runtime.clone();
+        tracker.spawn(every(
+            Duration::from_secs(maintenance.lifecycle_interval_secs),
+            shutdown.clone(),
+            "lifecycle",
+            async move || lifecycle_pass(&rt).await.map(|_| ()),
+        ));
+    }
 
     // Store statistics use aggregate queries (O(n) in SQLite), so they are
     // sampled sparingly; incremental counters are on the roadmap.

@@ -199,6 +199,86 @@ pub struct CorsRuleXml {
     pub max_age_seconds: Option<u32>,
 }
 
+/// `PutBucketLifecycleConfiguration` body.
+#[derive(Debug, serde::Deserialize)]
+pub struct LifecycleConfigurationXml {
+    #[serde(rename = "Rule", default)]
+    pub rules: Vec<LifecycleRuleXml>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct LifecycleRuleXml {
+    #[serde(rename = "ID")]
+    pub id: Option<String>,
+    #[serde(rename = "Status")]
+    pub status: String,
+    /// Legacy rule-level prefix (pre-2018 documents).
+    #[serde(rename = "Prefix")]
+    pub prefix: Option<String>,
+    #[serde(rename = "Filter")]
+    pub filter: Option<LifecycleFilterXml>,
+    #[serde(rename = "Expiration")]
+    pub expiration: Option<ExpirationXml>,
+    #[serde(rename = "NoncurrentVersionExpiration")]
+    pub noncurrent: Option<NoncurrentExpirationXml>,
+    #[serde(rename = "AbortIncompleteMultipartUpload")]
+    pub abort: Option<AbortIncompleteXml>,
+    #[serde(rename = "Transition", default)]
+    pub transitions: Vec<serde::de::IgnoredAny>,
+    #[serde(rename = "NoncurrentVersionTransition", default)]
+    pub noncurrent_transitions: Vec<serde::de::IgnoredAny>,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct LifecycleFilterXml {
+    #[serde(rename = "Prefix")]
+    pub prefix: Option<String>,
+    #[serde(rename = "Tag")]
+    pub tag: Option<TagXml>,
+    #[serde(rename = "ObjectSizeGreaterThan")]
+    pub size_greater_than: Option<u64>,
+    #[serde(rename = "ObjectSizeLessThan")]
+    pub size_less_than: Option<u64>,
+    #[serde(rename = "And")]
+    pub and: Option<LifecycleAndXml>,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct LifecycleAndXml {
+    #[serde(rename = "Prefix")]
+    pub prefix: Option<String>,
+    #[serde(rename = "Tag", default)]
+    pub tags: Vec<TagXml>,
+    #[serde(rename = "ObjectSizeGreaterThan")]
+    pub size_greater_than: Option<u64>,
+    #[serde(rename = "ObjectSizeLessThan")]
+    pub size_less_than: Option<u64>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct ExpirationXml {
+    #[serde(rename = "Days")]
+    pub days: Option<u32>,
+    #[serde(rename = "Date")]
+    pub date: Option<String>,
+    #[serde(rename = "ExpiredObjectDeleteMarker")]
+    pub expired_object_delete_marker: Option<bool>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct NoncurrentExpirationXml {
+    #[serde(rename = "NoncurrentDays")]
+    pub noncurrent_days: u32,
+    #[serde(rename = "NewerNoncurrentVersions")]
+    pub newer_noncurrent_versions: Option<u32>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct AbortIncompleteXml {
+    #[serde(rename = "DaysAfterInitiation")]
+    pub days_after_initiation: u32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

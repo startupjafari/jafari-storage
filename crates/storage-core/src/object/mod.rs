@@ -394,6 +394,7 @@ impl StorageCore {
                 bucket_name: bucket.name.clone(),
                 key: key.to_owned(),
                 version_id: version_id.map(str::to_owned),
+                precondition: crate::ports::DeletePrecondition::None,
             })
             .await?;
         Ok(DeleteObjectOutput {

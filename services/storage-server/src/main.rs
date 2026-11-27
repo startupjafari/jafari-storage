@@ -49,6 +49,18 @@ enum Command {
     },
     /// Print the effective configuration (secrets redacted).
     Config,
+    /// Preview what the lifecycle rules of a bucket would change (dry run).
+    Lifecycle {
+        bucket: String,
+        /// Evaluate as of this RFC 3339 time instead of now.
+        #[arg(long)]
+        at: Option<String>,
+        #[arg(long, default_value_t = 1000)]
+        max: usize,
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show the security audit log, newest first.
     Audit {
         /// Exact action, or an area such as `access-key.` or `bucket.*`.
@@ -220,6 +232,44 @@ async fn execute(command: Command, config: Config) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Keys { command } => keys(command, config).await,
+        Command::Lifecycle {
+            bucket,
+            at,
+            max,
+            json,
+        } => {
+            let now = match at {
+                None => chrono::Utc::now(),
+                Some(raw) => chrono::DateTime::parse_from_rfc3339(&raw)
+                    .context("--at must be an RFC 3339 timestamp")?
+                    .with_timezone(&chrono::Utc),
+            };
+            let rt = Runtime::open(config, false).await?;
+            let found = rt
+                .metadata
+                .get_bucket(&bucket)
+                .await?
+                .with_context(|| format!("no such bucket: {bucket}"))?;
+            let report = rt.core.run_lifecycle(&found, now, true, max.max(1)).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                for action in &report.actions {
+                    println!("{}", serde_json::to_string(action)?);
+                }
+                println!(
+                    "dry run for {bucket} at {}: {} expire, {} noncurrent, {} delete markers, {} uploads{}",
+                    now.to_rfc3339(),
+                    report.expired,
+                    report.noncurrent_deleted,
+                    report.delete_markers_removed,
+                    report.uploads_aborted,
+                    if report.truncated { " (truncated)" } else { "" }
+                );
+            }
+            rt.close().await;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Audit {
             action,
             actor,
