@@ -32,7 +32,11 @@ pub async fn list_buckets(call: Call<'_>) -> Result<Response, S3Error> {
                 })
         })
         .transpose()?;
-    let scope = call.auth.principal.bucket_scope.as_ref();
+    let scope = call
+        .auth
+        .principal
+        .as_ref()
+        .and_then(|p| p.bucket_scope.as_ref());
     let mut buckets: Vec<_> = call
         .ctx
         .core()

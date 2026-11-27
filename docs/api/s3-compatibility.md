@@ -23,7 +23,7 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 | `STREAMING-UNSIGNED-PAYLOAD-TRAILER` | ✅ | Default for current AWS SDKs |
 | Signature Version 2 (header or presigned) | ⛔ | Rejected on purpose. boto3: set `Config(signature_version="s3v4")` for presigning |
 | SigV4a (ECDSA) | ⛔ | |
-| Anonymous access / public buckets | ⛔ | Needs bucket policies |
+| Anonymous access / public buckets | ✅ | Only where a bucket policy allows `Principal: "*"`; unsigned bodies must be plain or carry a literal SHA-256 (no aws-chunked) |
 | Virtual-hosted-style addressing | ⛔ | Planned after DNS/TLS setup (spec §11) |
 
 ## Buckets
@@ -39,7 +39,8 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 | Get/Put/DeleteBucketCors | ✅ | Up to 100 rules; one `*` wildcard per origin/header; methods GET, PUT, POST, DELETE, HEAD; owner role required to change |
 | CORS preflight (`OPTIONS`) | ✅ | Answered before authentication from the bucket configuration; first matching rule wins |
 | CORS headers on actual requests | ✅ | `Access-Control-Allow-Origin` (`*` for wildcard rules, otherwise the origin plus `Allow-Credentials`), `Expose-Headers`, `Max-Age`, `Vary`; also on error responses. CORS never grants access |
-| GetBucketPolicy / Lifecycle / Tagging / Encryption / Website / ObjectLock / Replication | 🟡 | Answer the S3 "not configured" error (e.g. `NoSuchBucketPolicy`) |
+| Get/Put/DeleteBucketPolicy | ✅ | IAM subset (see below); invalid or unsupported documents answer `MalformedPolicy`; owner role required to change, any role may read |
+| GetBucketLifecycle / Tagging / Encryption / Website / ObjectLock / Replication | 🟡 | Answer the S3 "not configured" error (e.g. `NoSuchLifecycleConfiguration`) |
 | Put* for the sub-resources above, ACLs, logging, notifications, … | ⛔ | |
 
 ## Objects
@@ -87,6 +88,30 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 | GET/HEAD/DELETE by `versionId` | ✅ |
 | Delete markers, `x-amz-delete-marker` | ✅ |
 | ListObjectVersions with markers and delimiter | ✅ |
+
+## Bucket policies
+
+| Element | Supported |
+|---|---|
+| `Version` | `2012-10-17`, `2008-10-17` |
+| `Effect` | `Allow`, `Deny` (an explicit deny always wins) |
+| `Principal` | `"*"`, `{"AWS": "*"}`, `{"AWS": ["<access key id>", …]}`. ARNs, `Service`, `Federated`, `CanonicalUser` and `NotPrincipal` are rejected |
+| `Action` / `NotAction` | `s3:*`-style names with `*` and `?` wildcards (case-insensitive) |
+| `Resource` / `NotResource` | `arn:aws:s3:::<this bucket>` and `arn:aws:s3:::<this bucket>/<key pattern>` with wildcards |
+| `Condition` | `StringEquals`, `StringNotEquals`, `StringEqualsIgnoreCase`, `StringNotEqualsIgnoreCase`, `StringLike`, `StringNotLike` on `aws:Referer`, `aws:UserAgent`, `s3:prefix`; `IpAddress` / `NotIpAddress` on `aws:SourceIp` (IPv4/IPv6 CIDR); `Bool` on `aws:SecureTransport`. Other keys, operators and `…IfExists` are rejected |
+
+Decision order: a bucket-scoped key stays inside its scope; an explicit
+`Deny` refuses; an `Allow` or the key's role permits; anything else is
+refused. Multi-object delete and the source of CopyObject are decided per
+key. Policy management (`s3:GetBucketPolicy`, `s3:PutBucketPolicy`,
+`s3:DeleteBucketPolicy`) follows the role only: owners can always repair a
+policy that denies them, and a policy cannot hand these actions to anyone.
+Policies are cached for at most 5 s; local changes apply immediately.
+`aws:SecureTransport` is true only when `server.trust_forwarded_for` is set
+and the proxy sends `X-Forwarded-Proto: https` (there is no native TLS yet).
+
+Verified with StudentHub's provisioning code (`minio` 8.0.7
+`setBucketPolicy` / `getBucketPolicy` with its public-read policy).
 
 ## Error format
 

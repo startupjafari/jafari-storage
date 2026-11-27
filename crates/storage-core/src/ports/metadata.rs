@@ -25,12 +25,16 @@ use crate::types::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BucketConfigKind {
     Cors,
+    /// Bucket policy, stored as the caller's JSON document (validated by the
+    /// protocol layer, which owns the policy language).
+    Policy,
 }
 
 impl BucketConfigKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Cors => "cors",
+            Self::Policy => "policy",
         }
     }
 }

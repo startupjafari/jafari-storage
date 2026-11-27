@@ -8,11 +8,11 @@ use chrono::Utc;
 use futures::{StreamExt, TryStreamExt};
 use http::HeaderMap;
 use http::request::Parts;
+use storage_auth::Principal;
 use storage_auth::sigv4::{
     self, AuthError, AuthStyle, AwsChunkedDecoder, ChunkSigner, PayloadMode, SigningContext,
     TrailerSpec, VerifyOptions,
 };
-use storage_auth::{Principal, S3Action};
 use storage_core::StorageError;
 use storage_core::object::{ChecksumSpec, ExpectedChecksum, PayloadIntegrity};
 use storage_core::types::{ByteStream, ChecksumAlgorithm, KeyStatus};
@@ -21,17 +21,40 @@ use crate::S3State;
 use crate::error::S3Error;
 use crate::headers::header_str;
 
-/// The outcome of successful authentication.
+/// The outcome of authentication: who is calling (`None` for an anonymous,
+/// unsigned request — allowed only where a bucket policy says so) and how
+/// the body is protected.
 pub struct Authenticated {
-    pub principal: Principal,
+    pub principal: Option<Principal>,
     pub payload: PayloadMode,
-    pub signing: SigningContext,
+    /// Present for signed requests (verifies streaming chunk signatures).
+    pub signing: Option<SigningContext>,
+}
+
+fn anonymous(parts: &Parts) -> Result<Authenticated, S3Error> {
+    // Without a signature the body can only be protected by a literal hash.
+    let payload = match header_str(&parts.headers, "x-amz-content-sha256") {
+        None => PayloadMode::Unsigned,
+        Some(claim) => match PayloadMode::parse(claim)? {
+            mode @ (PayloadMode::Unsigned | PayloadMode::Sha256(_)) => mode,
+            _ => {
+                return Err(S3Error::invalid_request(
+                    "streaming payloads require a signed request",
+                ));
+            }
+        },
+    };
+    Ok(Authenticated {
+        principal: None,
+        payload,
+        signing: None,
+    })
 }
 
 pub async fn authenticate(state: &S3State, parts: &Parts) -> Result<Authenticated, S3Error> {
-    let signed = sigv4::parse(parts)?.ok_or_else(|| {
-        S3Error::access_denied("Anonymous access is not allowed; sign requests with SigV4")
-    })?;
+    let Some(signed) = sigv4::parse(parts)? else {
+        return anonymous(parts);
+    };
     let credentials = state
         .credentials
         .resolve(&signed.access_key_id)
@@ -56,20 +79,9 @@ pub async fn authenticate(state: &S3State, parts: &Parts) -> Result<Authenticate
         ));
     }
     Ok(Authenticated {
-        principal: credentials.principal.clone(),
+        principal: Some(credentials.principal.clone()),
         payload,
-        signing,
-    })
-}
-
-pub fn authorize(
-    principal: &Principal,
-    action: S3Action,
-    bucket: Option<&str>,
-) -> Result<(), S3Error> {
-    storage_auth::authorize(principal, action, bucket).map_err(|reason| {
-        tracing::debug!(access_key_id = %principal.access_key_id, %reason, "authorization denied");
-        S3Error::access_denied("Access Denied")
+        signing: Some(signing),
     })
 }
 
@@ -194,8 +206,17 @@ pub fn prepare_payload(
                         "x-amz-decoded-content-length is required for aws-chunked uploads",
                     )
                 })?;
-            let signer = matches!(auth.payload, PayloadMode::StreamingSigned { .. })
-                .then(|| ChunkSigner::new(auth.signing.clone()));
+            let signer = match (auth.payload, &auth.signing) {
+                (PayloadMode::StreamingSigned { .. }, Some(signing)) => {
+                    Some(ChunkSigner::new(signing.clone()))
+                }
+                (PayloadMode::StreamingSigned { .. }, None) => {
+                    return Err(S3Error::invalid_request(
+                        "streaming payloads require a signed request",
+                    ));
+                }
+                _ => None,
+            };
             (
                 Box::pin(AwsChunkedDecoder::new(raw, signer, trailer)),
                 Some(decoded),

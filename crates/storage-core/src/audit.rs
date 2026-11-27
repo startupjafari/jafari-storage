@@ -149,6 +149,8 @@ pub mod actions {
     pub const BUCKET_VERSIONING_PUT: &str = "bucket.versioning.put";
     pub const BUCKET_CORS_PUT: &str = "bucket.cors.put";
     pub const BUCKET_CORS_DELETE: &str = "bucket.cors.delete";
+    pub const BUCKET_POLICY_PUT: &str = "bucket.policy.put";
+    pub const BUCKET_POLICY_DELETE: &str = "bucket.policy.delete";
     /// S3 request authentication (header, presigned URL or POST policy).
     pub const S3_AUTH: &str = "s3.auth";
     /// An S3 request that authenticated but was not allowed.

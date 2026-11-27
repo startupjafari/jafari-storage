@@ -194,8 +194,14 @@ next scan position. All scans use composite or partial indexes, never
   sealed with AES-256-GCM under a 256-bit master key, with the access key id as
   associated data. The master key comes from the environment or a 0600 file.
 * **Authorization:** role (`owner`, `read-write`, `read-only`) plus an
-  optional bucket scope per key, checked at the gateway. Tenant ownership is
-  re-checked by the core on every bucket resolution (defence in depth).
+  optional bucket scope per key, combined with the bucket policy at the
+  gateway: scope is a hard boundary, an explicit policy `Deny` refuses, a
+  policy `Allow` or the role permits. Anonymous requests have no role and
+  pass only where a policy allows `Principal: "*"`; they then act inside the
+  bucket owner's tenant. Policy management follows the role alone, so a
+  policy cannot lock owners out. Parsed policies are cached for 5 s and
+  invalidated on local changes. Tenant ownership is re-checked by the core
+  on every bucket resolution (defence in depth).
 * **Input hardening:** XML bodies are size-capped, and DTD/entity
   declarations are rejected (no XXE). Header and metadata limits apply, and
   header-read timeouts plus connection limits protect against slow-loris.

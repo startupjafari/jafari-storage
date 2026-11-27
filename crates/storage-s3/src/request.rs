@@ -112,6 +112,9 @@ pub enum Operation {
     GetBucketCors,
     PutBucketCors,
     DeleteBucketCors,
+    GetBucketPolicy,
+    PutBucketPolicy,
+    DeleteBucketPolicy,
     ListObjects,
     ListObjectsV2,
     ListObjectVersions,
@@ -138,11 +141,6 @@ pub enum Operation {
 /// Bucket sub-resources that are recognised but not configurable yet, with
 /// the error S3 returns when they are absent.
 const UNCONFIGURED: &[(&str, &str, &str)] = &[
-    (
-        "policy",
-        "NoSuchBucketPolicy",
-        "The bucket policy does not exist",
-    ),
     (
         "lifecycle",
         "NoSuchLifecycleConfiguration",
@@ -228,6 +226,14 @@ impl Operation {
                 if let Some(sub) = UNSUPPORTED_BUCKET.iter().find(|s| q.has(s)) {
                     return Err(S3Error::not_implemented(&format!("bucket ?{sub}")));
                 }
+                if q.has("policy") {
+                    return match *method {
+                        Method::GET => Ok(Self::GetBucketPolicy),
+                        Method::PUT => Ok(Self::PutBucketPolicy),
+                        Method::DELETE => Ok(Self::DeleteBucketPolicy),
+                        _ => Err(not_allowed()),
+                    };
+                }
                 if q.has("cors") {
                     return match *method {
                         Method::GET => Ok(Self::GetBucketCors),
@@ -301,6 +307,9 @@ impl Operation {
             Self::GetBucketCors => "GetBucketCors",
             Self::PutBucketCors => "PutBucketCors",
             Self::DeleteBucketCors => "DeleteBucketCors",
+            Self::GetBucketPolicy => "GetBucketPolicy",
+            Self::PutBucketPolicy => "PutBucketPolicy",
+            Self::DeleteBucketPolicy => "DeleteBucketPolicy",
             Self::ListObjects => "ListObjects",
             Self::ListObjectsV2 => "ListObjectsV2",
             Self::ListObjectVersions => "ListObjectVersions",
@@ -338,6 +347,9 @@ impl Operation {
             Self::GetBucketCors => S3Action::GetBucketCors,
             // S3 authorizes DeleteBucketCors with s3:PutBucketCORS as well.
             Self::PutBucketCors | Self::DeleteBucketCors => S3Action::PutBucketCors,
+            Self::GetBucketPolicy => S3Action::GetBucketPolicy,
+            Self::PutBucketPolicy => S3Action::PutBucketPolicy,
+            Self::DeleteBucketPolicy => S3Action::DeleteBucketPolicy,
             Self::ListObjectVersions => S3Action::ListBucketVersions,
             Self::ListMultipartUploads => S3Action::ListBucketMultipartUploads,
             Self::DeleteObjects | Self::DeleteObject if versioned => S3Action::DeleteObjectVersion,
@@ -404,8 +416,14 @@ mod tests {
             Operation::AbortMultipartUpload
         );
         assert_eq!(
-            id(Method::GET, "/b?policy"),
-            Operation::UnconfiguredBucketSubresource("policy")
+            id(Method::GET, "/b?lifecycle"),
+            Operation::UnconfiguredBucketSubresource("lifecycle")
+        );
+        assert_eq!(id(Method::GET, "/b?policy"), Operation::GetBucketPolicy);
+        assert_eq!(id(Method::PUT, "/b?policy"), Operation::PutBucketPolicy);
+        assert_eq!(
+            id(Method::DELETE, "/b?policy"),
+            Operation::DeleteBucketPolicy
         );
         assert_eq!(id(Method::GET, "/b?cors"), Operation::GetBucketCors);
         assert_eq!(id(Method::PUT, "/b?cors"), Operation::PutBucketCors);

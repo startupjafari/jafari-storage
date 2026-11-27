@@ -13,6 +13,7 @@
 //! Every response carries `x-amz-request-id`. Errors use the standard S3 XML
 //! error document and status codes.
 
+mod access;
 mod auth;
 mod cors;
 mod error;
@@ -35,6 +36,7 @@ use storage_core::StorageCore;
 use storage_core::audit::AuditLog;
 use storage_core::governor::TransferGovernor;
 
+pub use access::PolicyCache;
 pub use error::S3Error;
 pub use request::{Operation, RESERVED_PATH_PREFIXES};
 pub use security::{ClientAddr, RequestLimits, client_ip};
@@ -67,6 +69,8 @@ pub struct S3State {
     pub governor: Arc<TransferGovernor>,
     pub audit: Arc<AuditLog>,
     pub limits: Arc<RequestLimits>,
+    /// Parsed bucket policies (see [`access`]).
+    pub policies: access::PolicyCache,
     pub config: S3Config,
 }
 

@@ -23,6 +23,9 @@ pub enum S3Action {
     PutBucketVersioning,
     GetBucketCors,
     PutBucketCors,
+    GetBucketPolicy,
+    PutBucketPolicy,
+    DeleteBucketPolicy,
     GetObject,
     GetObjectVersion,
     PutObject,
@@ -49,6 +52,9 @@ impl S3Action {
             Self::PutBucketVersioning => "s3:PutBucketVersioning",
             Self::GetBucketCors => "s3:GetBucketCORS",
             Self::PutBucketCors => "s3:PutBucketCORS",
+            Self::GetBucketPolicy => "s3:GetBucketPolicy",
+            Self::PutBucketPolicy => "s3:PutBucketPolicy",
+            Self::DeleteBucketPolicy => "s3:DeleteBucketPolicy",
             Self::GetObject => "s3:GetObject",
             Self::GetObjectVersion => "s3:GetObjectVersion",
             Self::PutObject => "s3:PutObject",
@@ -73,6 +79,7 @@ impl S3Action {
                 | Self::GetBucketLocation
                 | Self::GetBucketVersioning
                 | Self::GetBucketCors
+                | Self::GetBucketPolicy
                 | Self::GetObject
                 | Self::GetObjectVersion
                 | Self::GetObjectTagging
@@ -88,6 +95,35 @@ impl S3Action {
                 | Self::DeleteBucket
                 | Self::PutBucketVersioning
                 | Self::PutBucketCors
+                | Self::PutBucketPolicy
+                | Self::DeleteBucketPolicy
+        )
+    }
+
+    /// Managing the bucket policy itself. Owners keep these permissions even
+    /// when a policy denies them, so a policy can never lock them out.
+    pub fn is_policy_management(self) -> bool {
+        matches!(
+            self,
+            Self::GetBucketPolicy | Self::PutBucketPolicy | Self::DeleteBucketPolicy
+        )
+    }
+
+    /// Actions on objects (resource `arn:aws:s3:::bucket/key`); the others
+    /// act on the bucket (`arn:aws:s3:::bucket`).
+    pub fn is_object_level(self) -> bool {
+        matches!(
+            self,
+            Self::GetObject
+                | Self::GetObjectVersion
+                | Self::PutObject
+                | Self::DeleteObject
+                | Self::DeleteObjectVersion
+                | Self::GetObjectTagging
+                | Self::PutObjectTagging
+                | Self::DeleteObjectTagging
+                | Self::AbortMultipartUpload
+                | Self::ListMultipartUploadParts
         )
     }
 }

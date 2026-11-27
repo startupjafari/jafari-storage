@@ -33,6 +33,16 @@ All notable changes are documented here. The format follows
   300 s). Both answer `503 SlowDown` with `Retry-After`.
 - `server.trust_forwarded_for`: take the client address from the last
   `X-Forwarded-For` entry behind a reverse proxy.
+- Bucket policies: `Get/Put/DeleteBucketPolicy` (stored in `bucket_configs`,
+  audited as `bucket.policy.put/delete`). IAM subset with `Allow`/`Deny`,
+  `Principal` `*` or access key ids, wildcard actions and resources,
+  `NotAction`/`NotResource`, string, IP and `aws:SecureTransport`
+  conditions; unsupported elements are rejected with `MalformedPolicy`.
+  Explicit deny beats roles; policies can grant extra rights to keys but
+  never widen a bucket scope or hand out policy management. Multi-object
+  delete and CopyObject sources are authorized per key.
+- Anonymous (unsigned) requests are served where a bucket policy allows
+  `Principal: "*"` (public buckets), inside the bucket owner's tenant.
 
 ### Changed
 

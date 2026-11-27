@@ -27,7 +27,7 @@ use storage_core::ports::WritePrecondition;
 use storage_core::types::{ByteStream, KeyStatus, RequestContext, Tag};
 
 use super::Ctx;
-use crate::auth::{authorize, checksum_spec};
+use crate::auth::checksum_spec;
 use crate::error::S3Error;
 use crate::headers::{header_str, object_attributes, reject_unsupported_write_headers};
 use crate::xml::{self, Tagging, XmlWriter, quoted_etag};
@@ -281,7 +281,6 @@ pub async fn post_object(ctx: Ctx<'_>, body: Body) -> Result<Response, S3Error> 
         .map_err(policy_error)?;
     let principal = &credentials.principal;
     crate::security::check_key_rate(ctx.state, &principal.access_key_id)?;
-    authorize(principal, S3Action::PutObject, Some(&bucket))?;
 
     // ---- the object ------------------------------------------------------------
     let mut key = form
@@ -300,6 +299,15 @@ pub async fn post_object(ctx: Ctx<'_>, body: Body) -> Result<Response, S3Error> 
         let name = base_file_name(file.file_name().unwrap_or_default());
         key = key.replace("${filename}", name);
     }
+    // The bucket policy sees the final key, as for PutObject.
+    crate::access::authorize(
+        &ctx,
+        Some(principal),
+        S3Action::PutObject,
+        Some(&bucket),
+        Some(&key),
+    )
+    .await?;
     match form.get("acl") {
         None | Some("private" | "bucket-owner-full-control") => {}
         Some(_) => return Err(S3Error::not_implemented("ACLs other than private")),

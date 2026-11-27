@@ -146,6 +146,8 @@ pub fn audited_action(operation: Operation) -> Option<&'static str> {
         Operation::PutBucketVersioning => actions::BUCKET_VERSIONING_PUT,
         Operation::PutBucketCors => actions::BUCKET_CORS_PUT,
         Operation::DeleteBucketCors => actions::BUCKET_CORS_DELETE,
+        Operation::PutBucketPolicy => actions::BUCKET_POLICY_PUT,
+        Operation::DeleteBucketPolicy => actions::BUCKET_POLICY_DELETE,
         _ => return None,
     })
 }

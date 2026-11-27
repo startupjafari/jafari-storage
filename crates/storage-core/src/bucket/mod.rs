@@ -132,6 +132,60 @@ impl StorageCore {
         self.load_config(&bucket.id, BucketConfigKind::Cors).await
     }
 
+    // ---- policy -------------------------------------------------------------
+
+    /// The stored policy document, exactly as it was put.
+    pub async fn get_bucket_policy(
+        &self,
+        ctx: &RequestContext,
+        name: &str,
+    ) -> Result<Option<String>> {
+        let bucket = self.bucket_for(ctx, name).await?;
+        self.meta
+            .get_bucket_config(&bucket.id, BucketConfigKind::Policy)
+            .await
+    }
+
+    /// Store a policy document. The caller validates it first: the policy
+    /// language belongs to the protocol layer, not to the core.
+    pub async fn put_bucket_policy(
+        &self,
+        ctx: &RequestContext,
+        name: &str,
+        document: &str,
+    ) -> Result<()> {
+        let bucket = self.bucket_for(ctx, name).await?;
+        self.meta
+            .put_bucket_config(&bucket.id, BucketConfigKind::Policy, document)
+            .await?;
+        tracing::info!(bucket = name, "bucket policy stored");
+        Ok(())
+    }
+
+    pub async fn delete_bucket_policy(&self, ctx: &RequestContext, name: &str) -> Result<()> {
+        let bucket = self.bucket_for(ctx, name).await?;
+        self.meta
+            .delete_bucket_config(&bucket.id, BucketConfigKind::Policy)
+            .await?;
+        Ok(())
+    }
+
+    /// The bucket and its policy document for authorizing a request.
+    ///
+    /// Like [`Self::cors_for_request`], deliberately *not* tenant-checked: it
+    /// runs before the caller is known to be allowed anything, and only feeds
+    /// the authorization decision.
+    pub async fn policy_for_request(&self, name: &str) -> Result<Option<(Bucket, Option<String>)>> {
+        let Some(bucket) = self.meta.get_bucket(name).await? else {
+            return Ok(None);
+        };
+        let policy = self
+            .meta
+            .get_bucket_config(&bucket.id, BucketConfigKind::Policy)
+            .await?;
+        Ok(Some((bucket, policy)))
+    }
+
     async fn load_config<T: DeserializeOwned>(
         &self,
         bucket_id: &BucketId,

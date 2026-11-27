@@ -95,6 +95,7 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
         governor: runtime.governor.clone(),
         audit: runtime.audit.clone(),
         limits: limits.clone(),
+        policies: storage_s3::PolicyCache::default(),
         config: S3Config {
             region: config.server.region.clone(),
             max_clock_skew: chrono::Duration::seconds(config.security.max_clock_skew_secs),
