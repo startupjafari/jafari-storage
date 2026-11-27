@@ -141,6 +141,11 @@ export const en = {
   },
 
   signIn: {
+    formTitle: 'Sign in to the console',
+    formSubtitle: 'Enter the admin token of this node to continue.',
+    brandTitle: 'Object storage that understands your data',
+    brandSubtitle: 'S3-compatible storage with encryption at rest, replication across nodes, search and adaptive media delivery, all managed from one console.',
+    copyright: '© {year} Jafari Technologies',
     tokenLabel: 'Admin token',
     submit: 'Sign in',
     expired: 'Your session ended: the token was rejected. Sign in again.',

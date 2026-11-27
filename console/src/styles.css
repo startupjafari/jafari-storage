@@ -364,6 +364,33 @@ summary {
   opacity: 0.1;
 }
 
+/* Sign-in brand panel (StudentHub's mesh panel): a dot mesh on the brand colour
+   that lights up around the pointer. The pointer position arrives as --mx/--my. */
+.mesh-base {
+  background-image: radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.13) 1px, transparent 0);
+  background-size: 24px 24px;
+}
+.mesh-glow {
+  background-image: radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.9) 1px, transparent 0);
+  background-size: 24px 24px;
+  --mesh-mask: radial-gradient(
+    240px circle at var(--mx, -9999px) var(--my, -9999px),
+    #000 0%,
+    rgba(0, 0, 0, 0.35) 45%,
+    transparent 72%
+  );
+  -webkit-mask-image: var(--mesh-mask);
+  mask-image: var(--mesh-mask);
+  transition: opacity var(--motion-large) var(--motion-ease);
+}
+.mesh-halo {
+  background: radial-gradient(
+    220px circle at var(--mx, -9999px) var(--my, -9999px),
+    rgba(255, 255, 255, 0.14),
+    transparent 65%
+  );
+}
+
 @media (prefers-reduced-motion: reduce) {
   .sh-stagger > * {
     animation-name: fade-only-in;
@@ -385,7 +412,9 @@ summary {
     --border: var(--foreground);
   }
   .auth-backdrop::before,
-  .auth-backdrop::after {
+  .auth-backdrop::after,
+  .mesh-glow,
+  .mesh-halo {
     display: none;
   }
 }

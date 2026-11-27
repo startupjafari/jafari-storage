@@ -8,7 +8,7 @@ import { kk } from './kk';
 
 /** Latin words Russian and Kazakh texts may contain: names, protocols, codes, examples, markup. */
 const ALLOWED_LATIN = [
-  'Jafari', 'Storage', 'Smart', 'Cache', 'S3', 'AWS', 'R2', 'MinIO', 'KEK', 'ETag', 'JSON', 'API', 'CLI', 'URL',
+  'Jafari', 'Technologies', 'Storage', 'Smart', 'Cache', 'S3', 'AWS', 'R2', 'MinIO', 'KEK', 'ETag', 'JSON', 'API', 'CLI', 'URL',
   'L1', 'L2', 'JAFARI_ADMIN__TOKEN', 'PutBucketLifecycleConfiguration', 'Content-Disposition', 'Cache-Control',
   'path-style', 'endpoint', 'bucket', 'key', 'https', 'http', 'amazonaws', 'com', 's3', 'eu-central-1',
   'kz', 'eu', 'r2-eu', 'a', 'z', 'host-7', 'invoices', 'avatar', 'invoice', 'reports', 'archive',
