@@ -108,8 +108,9 @@ key. Policy management (`s3:GetBucketPolicy`, `s3:PutBucketPolicy`,
 `s3:DeleteBucketPolicy`) follows the role only: owners can always repair a
 policy that denies them, and a policy cannot hand these actions to anyone.
 Policies are cached for at most 5 s; local changes apply immediately.
-`aws:SecureTransport` is true only when `server.trust_forwarded_for` is set
-and the proxy sends `X-Forwarded-Proto: https` (there is no native TLS yet).
+`aws:SecureTransport` is true for requests on the node's own TLS listener,
+or when `server.trust_forwarded_for` is set and the proxy sends
+`X-Forwarded-Proto: https`.
 
 Verified with StudentHub's provisioning code (`minio` 8.0.7
 `setBucketPolicy` / `getBucketPolicy` with its public-read policy).

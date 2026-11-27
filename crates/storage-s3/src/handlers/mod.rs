@@ -33,6 +33,8 @@ pub struct Ctx<'a> {
     pub parts: &'a Parts,
     pub request_id: &'a str,
     pub client_ip: Option<IpAddr>,
+    /// The request arrived over the node's own TLS listener.
+    pub secure_transport: bool,
 }
 
 impl Ctx<'_> {

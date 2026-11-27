@@ -50,13 +50,17 @@ impact you observed. We aim to acknowledge reports within 3 working days.
   conditions. Unsupported policy elements are rejected, never ignored.
   Anonymous access exists only where a policy grants it.
 
+* **TLS:** native TLS 1.2/1.3 (rustls, `ring`) on the data and admin
+  listeners (`[server.tls]`, `[admin.tls]`), with `min_version = "1.3"`
+  available and certificates reloaded from disk after renewal. Alternatively
+  terminate TLS at a proxy and set `server.trust_forwarded_for`. Keep the
+  admin port private either way.
+* **Quotas:** per-bucket and per-tenant byte and object limits.
+
 **Not yet implemented — plan deployments accordingly**
 
-* **No native TLS yet.** Put the data port behind a TLS-terminating proxy
-  (Caddy or Nginx) and keep the admin port private.
 * No encryption at rest for object data (planned with envelope encryption and KMS).
 * No OIDC yet. Rate limits and the policy cache are per node (in memory).
-* No per-tenant quotas yet.
 
 ## Operational guidance
 

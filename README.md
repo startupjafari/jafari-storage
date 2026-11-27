@@ -129,6 +129,15 @@ JAFARI_BOOTSTRAP__ROOT_SECRET_KEY=…
 JAFARI_SECURITY__MASTER_KEY=…              # base64, 32 bytes (else a key file is generated)
 ```
 
+**TLS.** Serve HTTPS directly by pointing the node at a certificate; renewed
+files are picked up automatically:
+
+```bash
+JAFARI_SERVER__TLS__ENABLED=true
+JAFARI_SERVER__TLS__CERT_FILE=/etc/letsencrypt/live/s3.example.com/fullchain.pem
+JAFARI_SERVER__TLS__KEY_FILE=/etc/letsencrypt/live/s3.example.com/privkey.pem
+```
+
 **Back up the master key.** It seals access-key secrets; object data does
 not depend on it, but existing keys cannot be used without it.
 

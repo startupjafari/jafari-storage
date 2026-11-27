@@ -15,6 +15,11 @@ use crate::request::Operation;
 #[derive(Debug, Clone, Copy)]
 pub struct ClientAddr(pub SocketAddr);
 
+/// Marks requests that arrived over the node's own TLS listener (as opposed
+/// to TLS terminated by a proxy, which `X-Forwarded-Proto` reports).
+#[derive(Debug, Clone, Copy)]
+pub struct SecureTransport;
+
 /// Rate limits shared by the data and admin planes.
 pub struct RequestLimits {
     /// `None` when per-key limiting is disabled.

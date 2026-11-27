@@ -8,14 +8,17 @@
 //!   metrics, bound to a separate (by default loopback-only) listener so that
 //!   administration is never reachable through the public data port;
 //! * [`serve`] — a connection loop with connection limits, header-read
-//!   timeouts (slow-loris protection) and graceful shutdown.
+//!   timeouts (slow-loris protection), optional native TLS ([`tls`]) and
+//!   graceful shutdown.
 
 mod admin;
 mod data;
 mod metrics_exporter;
 mod serve;
+pub mod tls;
 
 pub use admin::{AdminState, admin_router, audit_record_json, usage_json};
 pub use data::{NodeInfo, data_router};
 pub use metrics_exporter::{install_metrics, metrics_handle};
 pub use serve::{ServeOptions, serve};
+pub use tls::{MinTlsVersion, TlsSettings, TlsTerminator};

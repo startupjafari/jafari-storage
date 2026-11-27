@@ -39,7 +39,7 @@ use storage_core::governor::TransferGovernor;
 pub use access::PolicyCache;
 pub use error::S3Error;
 pub use request::{Operation, RESERVED_PATH_PREFIXES};
-pub use security::{ClientAddr, RequestLimits, client_ip};
+pub use security::{ClientAddr, RequestLimits, SecureTransport, client_ip};
 
 /// Configuration of the S3 front-end.
 #[derive(Debug, Clone)]
@@ -121,6 +121,7 @@ pub async fn handle(State(state): State<Arc<S3State>>, request: Request<Body>) -
                         parts: &parts,
                         request_id: &request_id,
                         client_ip: ip,
+                        secure_transport: parts.extensions.get::<SecureTransport>().is_some(),
                     };
                     let result = handlers::dispatch(ctx, operation, body).await;
                     (operation.name(), result.map_err(|e| e.with_resource(path)))

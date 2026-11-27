@@ -153,9 +153,10 @@ pub async fn authorize(
                 let key = key.filter(|_| action.is_object_level());
                 let resource = resource_arn(bucket, key);
                 let headers = ctx.headers();
-                let secure = ctx.state.config.trust_forwarded_for
-                    && header_str(headers, "x-forwarded-proto")
-                        .is_some_and(|p| p.eq_ignore_ascii_case("https"));
+                let secure = ctx.secure_transport
+                    || (ctx.state.config.trust_forwarded_for
+                        && header_str(headers, "x-forwarded-proto")
+                            .is_some_and(|p| p.eq_ignore_ascii_case("https")));
                 policy.evaluate(&RequestFacts {
                     access_key_id: principal.map(|p| p.access_key_id.as_str()),
                     action,

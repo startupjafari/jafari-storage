@@ -45,6 +45,9 @@ http = "1.5"
 tower = { version = "0.5.3", features = ["util"] }
 async-trait = "0.1.92"
 multer = "3.1"
+# TLS: rustls with the `ring` provider (no C toolchain or cmake needed).
+rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12", "logging"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
 
 # Serialization & config
 serde = { version = "1.0.229", features = ["derive"] }
@@ -90,6 +93,7 @@ clap = { version = "4.6", features = ["derive", "env"] }
 
 # Testing
 tempfile = "3.27"
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

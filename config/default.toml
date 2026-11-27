@@ -22,11 +22,27 @@ shutdown_grace_secs = 30
 # clients could then choose their own address.
 trust_forwarded_for = false
 
+[server.tls]
+# Native TLS (rustls). HTTP/2 is negotiated through ALPN.
+enabled = false
+# PEM chain, leaf first (e.g. Let's Encrypt fullchain.pem), and its key.
+cert_file = "/etc/jafari-storage/tls/fullchain.pem"
+key_file = "/etc/jafari-storage/tls/privkey.pem"
+# "1.2" (TLS 1.2 and 1.3) or "1.3" (TLS 1.3 only).
+min_version = "1.2"
+# Re-read the files when they change (checked this often; 0 = never). A
+# broken renewal is logged and the previous certificate stays in use.
+reload_interval_secs = 300
+
 [admin]
 # Control plane: /health/*, /metrics, /admin/v1/*. Keep it private.
 enabled = true
 listen = "127.0.0.1:9001"
 # token = ""            # set JAFARI_ADMIN__TOKEN (>= 16 chars); unset disables /admin/v1
+
+[admin.tls]
+# Same keys as [server.tls]; useful when the admin port is not on loopback.
+enabled = false
 
 [storage]
 data_dir = "./data"

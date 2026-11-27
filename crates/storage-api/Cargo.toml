@@ -29,6 +29,8 @@ subtle.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tower.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
 tracing.workspace = true
 
 [lints]

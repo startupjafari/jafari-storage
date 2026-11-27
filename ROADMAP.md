@@ -24,7 +24,7 @@ Section numbers (§) refer to the product specification. Status:
 
 ## Stage 2 — Production hardening for StudentHub
 
-- Native TLS 1.3 via rustls (today: terminate TLS at Caddy or Nginx).
+- ✅ Native TLS 1.2/1.3 via rustls, certificate hot reload (a TLS-terminating proxy remains an option).
 - ✅ Audit log (`audit_events`) for key and bucket administration, and aggregated authentication failures and denials (§28).
 - ✅ CORS configuration (`?cors`), preflight and response headers; presigned POST (HTML form uploads with POST policies).
 - ✅ Bucket policies with explicit deny (IAM subset, public read, per-key grants, IP/referer conditions).

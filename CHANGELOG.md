@@ -78,6 +78,14 @@ All notable changes are documented here. The format follows
   quota fail with `403 QuotaExceeded`, early when `Content-Length` shows they
   cannot fit, otherwise atomically at commit (copy, multipart completion).
 
+- Native TLS (rustls, `ring` provider) for the data and admin listeners:
+  `[server.tls]` / `[admin.tls]` (`cert_file`, `key_file`, `min_version`
+  `1.2`/`1.3`, `reload_interval_secs`). HTTP/2 via ALPN; certificates reload
+  after renewal without a restart, a broken renewal keeps the previous one;
+  an invalid setup fails the start. `aws:SecureTransport` is true on TLS
+  listeners. Metrics `jafari_tls_handshake_failures_total`,
+  `jafari_tls_reloads_total{result}`.
+
 ### Changed
 
 - Store statistics (`jafari_object_versions`, `jafari_blobs`,

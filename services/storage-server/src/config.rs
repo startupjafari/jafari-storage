@@ -62,6 +62,51 @@ pub struct ServerConfig {
     /// only behind a reverse proxy that sets it; otherwise clients could
     /// spoof their address.
     pub trust_forwarded_for: bool,
+    /// Native TLS for the data plane.
+    pub tls: TlsConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TlsConfig {
+    pub enabled: bool,
+    /// PEM certificate chain, leaf first (e.g. Let's Encrypt `fullchain.pem`).
+    pub cert_file: PathBuf,
+    /// PEM private key (PKCS#8, PKCS#1 or SEC1).
+    pub key_file: PathBuf,
+    /// `1.2` or `1.3`.
+    pub min_version: String,
+    /// Check the files for changes this often and reload them (0 = never).
+    pub reload_interval_secs: u64,
+}
+
+impl Default for TlsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            cert_file: PathBuf::from("/etc/jafari-storage/tls/fullchain.pem"),
+            key_file: PathBuf::from("/etc/jafari-storage/tls/privkey.pem"),
+            min_version: "1.2".into(),
+            reload_interval_secs: 300,
+        }
+    }
+}
+
+impl TlsConfig {
+    /// Settings for the listener, or `None` when TLS is off.
+    pub fn settings(&self) -> anyhow::Result<Option<storage_api::TlsSettings>> {
+        if !self.enabled {
+            return Ok(None);
+        }
+        let min_version = storage_api::MinTlsVersion::parse(&self.min_version)
+            .ok_or_else(|| anyhow::anyhow!("tls.min_version must be \"1.2\" or \"1.3\""))?;
+        Ok(Some(storage_api::TlsSettings {
+            cert_file: self.cert_file.clone(),
+            key_file: self.key_file.clone(),
+            min_version,
+            reload_interval: std::time::Duration::from_secs(self.reload_interval_secs),
+        }))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,6 +117,8 @@ pub struct AdminConfig {
     pub listen: String,
     /// Bearer token for `/admin/v1`. Unset disables the admin API.
     pub token: Option<Secret>,
+    /// Native TLS for the control plane (when it is not on loopback).
+    pub tls: TlsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -195,11 +242,13 @@ impl Default for Config {
                 header_read_timeout_secs: 30,
                 shutdown_grace_secs: 30,
                 trust_forwarded_for: false,
+                tls: TlsConfig::default(),
             },
             admin: AdminConfig {
                 enabled: true,
                 listen: "127.0.0.1:9001".into(),
                 token: None,
+                tls: TlsConfig::default(),
             },
             storage: StorageConfig {
                 data_dir: PathBuf::from("./data"),
@@ -379,6 +428,8 @@ impl Config {
         {
             bail!("admin.token must be at least 16 characters");
         }
+        self.server.tls.settings().context("server.tls")?;
+        self.admin.tls.settings().context("admin.tls")?;
         if !(self.maintenance.scrub_yield_load > 0.0
             && self.maintenance.scrub_yield_load.is_finite())
         {

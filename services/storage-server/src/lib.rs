@@ -113,6 +113,21 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
         shutdown_grace: Duration::from_secs(config.server.shutdown_grace_secs),
     };
 
+    // Certificates are loaded before binding, so a broken TLS setup fails
+    // the start instead of every handshake.
+    let tls_for = |settings: Option<storage_api::TlsSettings>, name: &str| {
+        settings
+            .map(|settings| {
+                let terminator = storage_api::TlsTerminator::new(settings)
+                    .with_context(|| format!("cannot set up TLS for the {name} listener"))?;
+                tracker.spawn(terminator.clone().watch(shutdown.clone()));
+                anyhow::Ok(terminator.acceptor().clone())
+            })
+            .transpose()
+    };
+    let data_tls = tls_for(config.server.tls.settings()?, "data")?;
+    let admin_tls = tls_for(config.admin.tls.settings()?, "admin")?;
+
     let data_listener = TcpListener::bind(&config.server.listen)
         .await
         .with_context(|| format!("cannot bind data listener on {}", config.server.listen))?;
@@ -121,6 +136,7 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
         data_listener,
         storage_api::data_router(s3, node.clone()),
         serve_options("data"),
+        data_tls.clone(),
         shutdown.clone(),
     ));
 
@@ -151,6 +167,7 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
                 max_connections: 256,
                 ..serve_options("admin")
             },
+            admin_tls,
             shutdown.clone(),
         ));
         Some(addr)
@@ -163,6 +180,7 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
         version = VERSION,
         %data_addr,
         admin_addr = ?admin_addr,
+        tls = data_tls.is_some(),
         data_dir = %config.storage.data_dir.display(),
         durability = %config.storage.durability,
         "Jafari Storage is ready"

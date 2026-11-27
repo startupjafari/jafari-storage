@@ -241,6 +241,13 @@ large, since the size of a replaced version is unknown there).
   authentication and decorate responses; they never grant access. Form
   uploads authenticate with a SigV4-signed POST policy whose conditions are
   checked before the file streams in.
+* **Transport:** native TLS 1.2/1.3 via rustls with the `ring` provider
+  (ECDHE + AEAD suites only), ALPN `h2`/`http/1.1`, optional TLS 1.3 floor.
+  The handshake runs in the connection task under the header-read
+  deadline. A resolver serves the current certificate; files are checked for
+  changes every `reload_interval_secs` and swapped atomically, and a failed
+  reload keeps the old certificate. Requests on a TLS listener carry a
+  `SecureTransport` marker, which feeds `aws:SecureTransport`.
 * **Client address:** the TCP peer, or the last `X-Forwarded-For` entry when
   `server.trust_forwarded_for` says a reverse proxy sets it.
 * **Rate limits:** a token bucket per access key (after authentication, so
