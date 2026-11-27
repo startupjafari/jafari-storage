@@ -12,6 +12,7 @@
 //!   graceful shutdown.
 
 mod admin;
+mod console;
 mod data;
 mod metrics_exporter;
 mod serve;

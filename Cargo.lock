@@ -3585,6 +3585,7 @@ dependencies = [
  "storage-jtp",
  "storage-s3",
  "subtle",
+ "tempfile",
  "tokio",
  "tokio-rustls 0.26.6",
  "tokio-util",

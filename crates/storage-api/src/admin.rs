@@ -55,6 +55,9 @@ pub struct AdminState {
     pub encrypt: bool,
     /// Placement (cluster, backends, Smart Cache) of this node.
     pub placement: Option<Arc<storage_cluster::TieredBlobStore>>,
+    /// Built web console served under `/console/` (unauthenticated static
+    /// files; the console itself asks for the admin token).
+    pub console_dir: Option<std::path::PathBuf>,
 }
 
 impl AdminState {
@@ -107,11 +110,32 @@ pub fn admin_router(state: Shared) -> Router {
         .merge(scale::routes())
         .route_layer(middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()
+        .route(
+            "/console",
+            get(|| async { axum::response::Redirect::permanent("/console/") }),
+        )
+        .route("/console/", get(console_index))
+        .route("/console/{*rest}", get(console_file))
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
         .route("/metrics", get(metrics))
         .merge(api)
         .with_state(state)
+}
+
+async fn console_index(State(state): State<Shared>) -> Response {
+    console_file(State(state), Path(String::new())).await
+}
+
+async fn console_file(State(state): State<Shared>, Path(rest): Path<String>) -> Response {
+    match &state.console_dir {
+        Some(dir) => crate::console::serve(dir, &rest).await,
+        None => error(
+            StatusCode::NOT_FOUND,
+            "ConsoleDisabled",
+            "the web console is not enabled on this node (admin.console_dir)",
+        ),
+    }
 }
 
 fn error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
