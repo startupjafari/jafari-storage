@@ -79,6 +79,22 @@ max_concurrent_downloads = 256
 # Wait at most this long for a transfer slot, then answer 503 SlowDown.
 admission_timeout_ms = 500
 
+[governor.adaptive]
+# Sample CPU, memory (cgroup v2 limits when present), disk and request
+# latency, and move between modes performance / balanced / protection /
+# critical / recovery with hysteresis. Background work (media jobs,
+# scrubbing, lifecycle) slows down and pauses as pressure rises; in
+# critical mode uploads are limited to a quarter of their capacity.
+enabled = true
+sample_interval_ms = 1000
+ema_alpha = 0.3
+latency_target_ms = 500
+min_dwell_secs = 5
+recovery_hold_secs = 30
+# Concurrent background tasks at low pressure.
+derived_slots = 2
+maintenance_slots = 1
+
 [limits]
 # Sustained S3 requests per second per access key (token bucket); 0 = off.
 # Presigned URLs count against the key that signed them, so size this for

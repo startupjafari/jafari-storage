@@ -12,6 +12,7 @@ use chrono::Utc;
 use storage_core::audit::{Actor, AuditEvent, actions};
 use storage_core::bucket::lifecycle::LifecycleReport;
 use storage_core::events::{EventSubscriber, LoggingSubscriber};
+use storage_core::governor::Priority;
 use storage_core::integrity::{ScrubOptions, ScrubReport};
 use storage_core::ports::{BlobStore, MetadataStore};
 use tokio_util::sync::CancellationToken;
@@ -99,7 +100,17 @@ pub async fn lifecycle_pass(runtime: &Runtime) -> anyhow::Result<Vec<LifecycleRe
         .max(1);
     let now = Utc::now();
     let mut reports = Vec::new();
+    let never = tokio_util::sync::CancellationToken::new();
     for bucket in runtime.metadata.list_buckets(None).await? {
+        // Maintenance work waits while the node is under pressure.
+        let Some(_slot) = runtime
+            .governor
+            .adaptive()
+            .background(Priority::Maintenance, &never)
+            .await
+        else {
+            break;
+        };
         let report = match runtime.core.run_lifecycle(&bucket, now, false, max).await {
             Ok(report) => report,
             Err(err) => {
@@ -268,6 +279,23 @@ pub fn spawn(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cancellatio
             shutdown.clone(),
             "lifecycle",
             async move || lifecycle_pass(&rt).await.map(|_| ()),
+        ));
+    }
+
+    // Adaptive governor: sample resources and update the operating mode.
+    if runtime.config.governor.adaptive.enabled {
+        let rt = runtime.clone();
+        let mut sampler = crate::sampler::Sampler::new();
+        tracing::info!(source = sampler.source(), "adaptive governor sampling");
+        tracker.spawn(every(
+            Duration::from_millis(runtime.config.governor.adaptive.sample_interval_ms.max(100)),
+            shutdown.clone(),
+            "governor",
+            async move || {
+                let signals = sampler.sample(&rt).await;
+                rt.governor.adaptive().observe(signals);
+                Ok(())
+            },
         ));
     }
 

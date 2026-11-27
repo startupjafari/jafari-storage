@@ -6,6 +6,7 @@
 pub mod config;
 pub mod maintenance;
 pub mod runtime;
+pub mod sampler;
 
 use std::net::SocketAddr;
 use std::sync::Arc;

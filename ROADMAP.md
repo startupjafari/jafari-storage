@@ -14,7 +14,7 @@ Section numbers (§) refer to the product specification. Status:
 | S3 API core set (§11) | 🟡 | See [compatibility table](docs/api/s3-compatibility.md). Missing: UploadPartCopy, virtual-hosted style, lifecycle transitions |
 | SigV4 incl. presigned and streaming (§11, §28) | ✅ | |
 | Secrets sealed at rest, roles, bucket scopes, separate admin plane (§28) | ✅ | Audit log ✅; OIDC, RBAC tables ⬜ |
-| Resource governor — transfer admission & load shedding (§17) | 🟡 | Adaptive modes ⬜ |
+| Resource governor — transfer admission & load shedding (§17) | ✅ | Adaptive modes and priority classes (Stage 3) |
 | Transactional outbox + dispatcher (§12.5) | ✅ | |
 | Garbage collection with grace period, multipart expiry (§16.5, §29) | ✅ | Mark-and-sweep reconciliation ⬜ |
 | Integrity scrubber (§21) | ✅ | Periodic, governor-throttled scrubbing, health passports, quarantine (Stage 2) |
@@ -43,7 +43,7 @@ Section numbers (§) refer to the product specification. Status:
 - **Media Engine** (§23): sandboxed workers (libvips, FFmpeg) with CPU, memory, time and pixel limits; thumbnails, WebP/AVIF, BlurHash/ThumbHash.
 - **Instant Media** (§18) and **Adaptive Delivery** (§13): variant registry, delivery scoring, bounded transformation profiles, JTP `/delivery` and `/manifests`.
 - **Object Graph** (§16): `object_relations` table, bounded traversal, cycle checks, safe-deletion planning with dry run.
-- **Resource Governor v2** (§17): EMA-smoothed signals, Performance/Balanced/Protection/Critical/Recovery modes with hysteresis, priority classes 0–4, cgroup awareness.
+- ✅ **Resource Governor v2** (§17): EMA-smoothed signals, Performance/Balanced/Protection/Critical/Recovery modes with hysteresis, priority classes 0–4, cgroup awareness.
 
 ## Stage 4 — Transfer efficiency
 

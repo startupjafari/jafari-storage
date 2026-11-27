@@ -6,6 +6,15 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Added (Stage 3)
+
+- Resource Governor v2: cgroup-aware CPU/memory, disk and latency signals
+  smoothed with an EMA; modes performance / balanced / protection /
+  critical / recovery with hysteresis; priority classes 0–4. Background
+  work (scrubbing, lifecycle, media jobs) takes per-class slots that shrink
+  with pressure; critical mode sheds uploads beyond 25 % of capacity.
+  `[governor.adaptive]`, `GET /admin/v1/governor`, metrics.
+
 ### Added
 
 - Bucket CORS: `GetBucketCors`, `PutBucketCors`, `DeleteBucketCors` (owner role

@@ -169,7 +169,11 @@ pub async fn handle(State(state): State<Arc<S3State>>, request: Request<Body>) -
     let status = response.status().as_u16().to_string();
     metrics::counter!("jafari_s3_requests_total", "operation" => operation, "status" => status)
         .increment(1);
+    let elapsed = started.elapsed();
     metrics::histogram!("jafari_s3_request_duration_seconds", "operation" => operation)
-        .record(started.elapsed().as_secs_f64());
+        .record(elapsed.as_secs_f64());
+    // Time to the response head (bodies stream afterwards): the latency
+    // signal of the adaptive governor.
+    state.governor.adaptive().record_latency(elapsed);
     response
 }

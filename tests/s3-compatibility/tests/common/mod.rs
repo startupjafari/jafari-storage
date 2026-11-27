@@ -31,6 +31,9 @@ pub fn config_for(data_dir: PathBuf) -> Config {
     config.storage.data_dir = data_dir;
     config.storage.min_free_bytes = 0;
     config.maintenance.gc_interval_secs = 3600;
+    // Parallel test runs saturate the CPU; a fixed mode keeps them
+    // deterministic (governor behaviour has its own tests).
+    config.governor.adaptive.enabled = false;
     config.bootstrap.root_access_key = Some(ACCESS_KEY.into());
     config.bootstrap.root_secret_key = Some(Secret::new(SECRET_KEY));
     config

@@ -63,6 +63,7 @@ pub fn admin_router(state: Shared) -> Router {
         .route("/admin/v1/audit", get(audit_events))
         .route("/admin/v1/integrity", get(integrity))
         .route("/admin/v1/usage", get(usage))
+        .route("/admin/v1/governor", get(governor))
         .route(
             "/admin/v1/buckets/{bucket}/quota",
             axum::routing::put(put_bucket_quota).delete(delete_bucket_quota),
@@ -869,4 +870,27 @@ async fn delete_tenant_quota(
         None,
     )
     .await
+}
+
+/// Adaptive governor state: mode, pressure, smoothed signals, background
+/// classes, and transfer slots in use.
+async fn governor(State(state): State<Shared>) -> Response {
+    let snapshot = state.governor.adaptive().snapshot();
+    let limits = state.governor.limits();
+    Json(json!({
+        "mode": snapshot.mode,
+        "pressure": snapshot.pressure,
+        "signals": snapshot.signals,
+        "sinceSecs": snapshot.since_secs,
+        "transitions": snapshot.transitions,
+        "uploadShare": snapshot.upload_share,
+        "background": snapshot.background,
+        "transfers": {
+            "uploadsInFlight": state.governor.in_flight(TransferClass::Upload),
+            "downloadsInFlight": state.governor.in_flight(TransferClass::Download),
+            "maxConcurrentUploads": limits.max_concurrent_uploads,
+            "maxConcurrentDownloads": limits.max_concurrent_downloads,
+        },
+    }))
+    .into_response()
 }

@@ -273,14 +273,39 @@ Actors are access keys, the admin token, the local CLI (`$SUDO_USER` /
 Read them with `GET /admin/v1/audit` or `jafari-storage audit`; entries older
 than `maintenance.audit_retention_days` (90) are pruned hourly.
 
-## 8. Resource governor (first iteration)
+## 8. Resource governor
 
-Separate semaphores bound concurrent uploads and downloads. Admission waits at
-most `admission_timeout_ms`, then the request is shed with `503 SlowDown`
-instead of queueing without limit. Connection counts are capped per listener.
-The adaptive governor (EMA-smoothed CPU, memory, disk and latency signals,
-modes with hysteresis, priority classes for background work) builds on this
-type; see the roadmap.
+**Transfer admission.** Separate semaphores bound concurrent uploads and
+downloads. Admission waits at most `admission_timeout_ms`, then the request
+is shed with `503 SlowDown` instead of queueing without limit. Connection
+counts are capped per listener.
+
+**Adaptive modes (v2).** A sampler reads CPU and memory every
+`sample_interval_ms` — against cgroup v2 limits (`cpu.max`, `cpu.stat`,
+`memory.max`) when the node runs in a container, otherwise against the
+machine — plus disk usage and the mean request latency (time to response
+head). Each signal is smoothed with an EMA; *pressure* is the worst of them
+(CPU and memory as utilisation, disk from 85 % to 98 % used, latency
+against `latency_target_ms`). Modes change with hysteresis and a minimum
+dwell time, so noise cannot make them flap:
+
+| Mode | Enter | Leave | Derived slots | Maintenance slots | Uploads |
+|---|---|---|---|---|---|
+| performance | pressure < 0.30 | ≥ 0.40 | `derived_slots` | `maintenance_slots` | 100 % |
+| balanced | default | | `derived_slots` | half | 100 % |
+| protection | ≥ 0.75 | < 0.65 | 1 | 0 (paused) | 75 % |
+| critical | ≥ 0.90 (immediately) | < 0.80 → recovery | 0 | 0 | 25 % |
+| recovery | after critical | held `recovery_hold_secs`, then < 0.65 | 0 | 0 | 75 % |
+
+**Priority classes.** 0 system (health, admin), 1 interactive reads,
+2 writes, 3 derived work (intent jobs, media variants), 4 maintenance
+(scrubbing, lifecycle). Classes 0–2 are never paused by mode; uploads only
+lose capacity share in the heavier modes. Background work takes a slot from
+its class before each unit of work and waits (woken on every mode change)
+when none is free. `GET /admin/v1/governor` shows the mode, pressure,
+smoothed signals and slots; metrics `jafari_governor_mode`,
+`jafari_governor_pressure`, `jafari_governor_transitions_total{from,to}`,
+`jafari_governor_shed_total`.
 
 ### Lifecycle
 

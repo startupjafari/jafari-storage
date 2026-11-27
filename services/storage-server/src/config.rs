@@ -163,6 +163,56 @@ pub struct SecurityConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct GovernorConfig {
     pub transfer: TransferGovernorConfig,
+    pub adaptive: AdaptiveGovernorConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AdaptiveGovernorConfig {
+    /// Sample resources and adapt the mode; off = always Balanced.
+    pub enabled: bool,
+    pub sample_interval_ms: u64,
+    /// EMA weight of a new sample (0 < alpha <= 1).
+    pub ema_alpha: f64,
+    /// Request latency that counts as full pressure.
+    pub latency_target_ms: f64,
+    /// Minimum time in a mode before relaxing.
+    pub min_dwell_secs: u64,
+    /// Time Recovery holds before returning to Balanced.
+    pub recovery_hold_secs: u64,
+    /// Background slots (Performance mode) for derived work (media jobs)
+    /// and maintenance (scrubbing, lifecycle).
+    pub derived_slots: usize,
+    pub maintenance_slots: usize,
+}
+
+impl Default for AdaptiveGovernorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            sample_interval_ms: 1000,
+            ema_alpha: 0.3,
+            latency_target_ms: 500.0,
+            min_dwell_secs: 5,
+            recovery_hold_secs: 30,
+            derived_slots: 2,
+            maintenance_slots: 1,
+        }
+    }
+}
+
+impl AdaptiveGovernorConfig {
+    pub fn to_core(&self) -> storage_core::governor::AdaptiveConfig {
+        storage_core::governor::AdaptiveConfig {
+            ema_alpha: self.ema_alpha,
+            latency_target_ms: self.latency_target_ms.max(1.0),
+            min_dwell: std::time::Duration::from_secs(self.min_dwell_secs),
+            recovery_hold: std::time::Duration::from_secs(self.recovery_hold_secs),
+            derived_slots: self.derived_slots.max(1),
+            maintenance_slots: self.maintenance_slots.max(1),
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -279,6 +329,7 @@ impl Default for Config {
                     max_concurrent_downloads: 256,
                     admission_timeout_ms: 500,
                 },
+                adaptive: AdaptiveGovernorConfig::default(),
             },
             limits: LimitsConfig {
                 per_key_requests_per_second: 0,
@@ -430,6 +481,10 @@ impl Config {
         }
         self.server.tls.settings().context("server.tls")?;
         self.admin.tls.settings().context("admin.tls")?;
+        let adaptive = &self.governor.adaptive;
+        if !(adaptive.ema_alpha > 0.0 && adaptive.ema_alpha <= 1.0) {
+            bail!("governor.adaptive.ema_alpha must be in (0, 1]");
+        }
         if !(self.maintenance.scrub_yield_load > 0.0
             && self.maintenance.scrub_yield_load.is_finite())
         {
