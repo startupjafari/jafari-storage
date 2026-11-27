@@ -14,7 +14,7 @@ use storage_core::bucket::lifecycle::LifecycleReport;
 use storage_core::events::{EventSubscriber, LoggingSubscriber};
 use storage_core::governor::Priority;
 use storage_core::integrity::{ScrubOptions, ScrubReport};
-use storage_core::ports::{BlobStore, MetadataStore, PlacementStore};
+use storage_core::ports::{BlobStore, MetadataStore};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 

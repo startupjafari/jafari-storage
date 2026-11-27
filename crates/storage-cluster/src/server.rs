@@ -84,6 +84,8 @@ pub fn router(state: InternalState) -> Router {
         .with_state(state)
 }
 
+// The error is the handler's response itself.
+#[allow(clippy::result_large_err)]
 fn blob_id(raw: &str) -> Result<BlobId, Response> {
     BlobId::parse(raw).ok_or_else(|| error(StatusCode::BAD_REQUEST, "invalid blob id"))
 }
