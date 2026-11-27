@@ -1,9 +1,11 @@
 //! Operation handlers.
 
 mod bucket;
+mod cors;
 mod list;
 mod multipart;
 mod object;
+mod post;
 
 use std::sync::Arc;
 
@@ -56,23 +58,32 @@ pub fn empty_response(status: StatusCode) -> Response {
 }
 
 pub async fn dispatch(ctx: Ctx<'_>, operation: Operation, body: Body) -> Result<Response, S3Error> {
+    // Form uploads authenticate with a signed policy inside the body.
+    if operation == Operation::PostObject {
+        return post::post_object(ctx, body).await;
+    }
     let auth = authenticate(ctx.state, ctx.parts).await?;
     authorize(
         &auth.principal,
         operation.action(ctx.query()),
         ctx.target.bucket.as_deref(),
     )?;
+    execute(&ctx, operation, body, &auth).await
+}
+
+async fn execute(
+    ctx: &Ctx<'_>,
+    operation: Operation,
+    body: Body,
+    auth: &Authenticated,
+) -> Result<Response, S3Error> {
     let rc = RequestContext {
         tenant_id: auth.principal.tenant_id.clone(),
         user_id: auth.principal.user_id.clone(),
         access_key_id: Some(auth.principal.access_key_id.clone()),
         request_id: ctx.request_id.to_owned(),
     };
-    let call = Call {
-        ctx: &ctx,
-        rc: &rc,
-        auth: &auth,
-    };
+    let call = Call { ctx, rc: &rc, auth };
     match operation {
         Operation::ListBuckets => bucket::list_buckets(call).await,
         Operation::CreateBucket => bucket::create_bucket(call, body).await,
@@ -81,6 +92,9 @@ pub async fn dispatch(ctx: Ctx<'_>, operation: Operation, body: Body) -> Result<
         Operation::GetBucketLocation => bucket::get_bucket_location(call).await,
         Operation::GetBucketVersioning => bucket::get_bucket_versioning(call).await,
         Operation::PutBucketVersioning => bucket::put_bucket_versioning(call, body).await,
+        Operation::GetBucketCors => cors::get_bucket_cors(call).await,
+        Operation::PutBucketCors => cors::put_bucket_cors(call, body).await,
+        Operation::DeleteBucketCors => cors::delete_bucket_cors(call).await,
         Operation::UnconfiguredBucketSubresource(sub) => {
             // Existence and permission are checked first, as S3 does.
             ctx.core().head_bucket(&rc, ctx.target.bucket()).await?;
@@ -91,6 +105,7 @@ pub async fn dispatch(ctx: Ctx<'_>, operation: Operation, body: Body) -> Result<
         Operation::ListObjectVersions => list::list_object_versions(call).await,
         Operation::ListMultipartUploads => list::list_multipart_uploads(call).await,
         Operation::DeleteObjects => object::delete_objects(call, body).await,
+        Operation::PostObject => unreachable!("handled before header authentication"),
         Operation::PutObject => object::put_object(call, body).await,
         Operation::CopyObject => object::copy_object(call).await,
         Operation::GetObject => object::get_object(call, false).await,

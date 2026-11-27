@@ -16,6 +16,7 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 |---|---|---|
 | SigV4 `Authorization` header | ✅ | AWS test vectors + SDK tests; constant-time comparison |
 | SigV4 presigned URLs (`X-Amz-*`) | ✅ | Max 7 days; expiry and not-yet-valid checks |
+| SigV4 POST policy (browser form uploads) | ✅ | `x-amz-signature` over the base64 policy (AWS documentation vector); policy may be valid at most 7 days after `x-amz-date` |
 | `UNSIGNED-PAYLOAD` / hex `x-amz-content-sha256` | ✅ | SHA-256 verified before the object is committed |
 | `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` (signed chunks) | ✅ | Chunk signatures verified as they stream (AWS test vector) |
 | `STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER` | ✅ | Chunk + trailer signatures |
@@ -35,7 +36,10 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 | ListBuckets | ✅ | `prefix`, `max-buckets`, `continuation-token` |
 | GetBucketLocation | ✅ | |
 | Get/PutBucketVersioning | ✅ | Enabled / Suspended; MFA delete ⛔ |
-| GetBucketPolicy / Cors / Lifecycle / Tagging / Encryption / Website / ObjectLock / Replication | 🟡 | Answer the S3 "not configured" error (e.g. `NoSuchBucketPolicy`) |
+| Get/Put/DeleteBucketCors | ✅ | Up to 100 rules; one `*` wildcard per origin/header; methods GET, PUT, POST, DELETE, HEAD; owner role required to change |
+| CORS preflight (`OPTIONS`) | ✅ | Answered before authentication from the bucket configuration; first matching rule wins |
+| CORS headers on actual requests | ✅ | `Access-Control-Allow-Origin` (`*` for wildcard rules, otherwise the origin plus `Allow-Credentials`), `Expose-Headers`, `Max-Age`, `Vary`; also on error responses. CORS never grants access |
+| GetBucketPolicy / Lifecycle / Tagging / Encryption / Website / ObjectLock / Replication | 🟡 | Answer the S3 "not configured" error (e.g. `NoSuchBucketPolicy`) |
 | Put* for the sub-resources above, ACLs, logging, notifications, … | ⛔ | |
 
 ## Objects
@@ -44,6 +48,7 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 |---|---|---|
 | PutObject | ✅ | Streaming, size-checked, `Content-MD5`, `x-amz-checksum-*`, `x-amz-meta-*`, `x-amz-tagging`, storage class |
 | Conditional PutObject (`If-None-Match: *`, `If-Match`) | ✅ | Evaluated atomically in the metadata transaction |
+| PostObject (HTML form upload, presigned POST) | ✅ | Policy conditions `eq`, `starts-with`, `content-length-range` (enforced while streaming); every field must be covered; `${filename}`; `success_action_status` 200/201/204, `success_action_redirect`; `Content-Type`/`Cache-Control`/… , `x-amz-meta-*`, `tagging`, `x-amz-checksum-*`, `x-jafari-intent`. ACLs other than `private` ⛔; anonymous POST ⛔ |
 | GetObject | ✅ | Streaming with back-pressure; end-to-end BLAKE3 verification |
 | Range requests | ✅ | Single range (`a-b`, `a-`, `-n`); multi-range ignored as in S3 |
 | Conditional reads (`If-Match`, `If-None-Match`, `If-(Un)Modified-Since`) | ✅ | 304 / 412 semantics per S3 |
@@ -95,5 +100,10 @@ errors carry no body, as in S3.
   must not assume this for multipart objects.
 * Bucket names are unique per deployment (S3 global namespace semantics).
 * The server enforces the configured region in the SigV4 credential scope.
+* Browser features are verified with StudentHub's client (`minio` 8.0.7):
+  `presignedPutObject`, `presignedGetObject` and `presignedPostPolicy` from a
+  browser-style `fetch` with an `Origin` header, plus CORS preflight.
+* A POST policy must carry a signature; S3's anonymous POST to public
+  buckets is not supported. Fields after `file` are ignored, as in S3.
 * `x-jafari-intent` (Jafari extension) is accepted on writes, validated,
   stored and returned on reads. Intent *policies* are not applied yet.

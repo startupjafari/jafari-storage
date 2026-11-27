@@ -3,8 +3,8 @@
 
 use chrono::{Duration, Utc};
 use storage_core::ports::{
-    AttachPart, CommitVersion, DeleteObjectRequest, KeyStart, MetadataStore, NewBlob,
-    SegmentSource, VersionStart, WritePrecondition,
+    AttachPart, BucketConfigKind, CommitVersion, DeleteObjectRequest, KeyStart, MetadataStore,
+    NewBlob, SegmentSource, VersionStart, WritePrecondition,
 };
 use storage_core::types::{
     BlobId, Bucket, BucketId, MultipartUpload, ObjectAttributes, TenantId, UserId, VersioningState,
@@ -348,6 +348,62 @@ async fn bucket_delete_requires_empty_bucket() {
     f.delete("k", None).await;
     f.store.delete_bucket(&f.bucket).await.unwrap();
     assert!(f.store.get_bucket("bucket").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn bucket_configs_are_upserted_and_removed_with_the_bucket() {
+    let f = fixture().await;
+    let kind = BucketConfigKind::Cors;
+    assert_eq!(
+        f.store.get_bucket_config(&f.bucket.id, kind).await.unwrap(),
+        None
+    );
+    f.store
+        .put_bucket_config(&f.bucket.id, kind, "{\"v\":1}")
+        .await
+        .unwrap();
+    f.store
+        .put_bucket_config(&f.bucket.id, kind, "{\"v\":2}")
+        .await
+        .unwrap();
+    assert_eq!(
+        f.store
+            .get_bucket_config(&f.bucket.id, kind)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("{\"v\":2}")
+    );
+    assert!(
+        f.store
+            .delete_bucket_config(&f.bucket.id, kind)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !f.store
+            .delete_bucket_config(&f.bucket.id, kind)
+            .await
+            .unwrap()
+    );
+
+    // Deleting a bucket drops its configuration (and the foreign key holds).
+    f.store
+        .put_bucket_config(&f.bucket.id, kind, "{}")
+        .await
+        .unwrap();
+    f.store.delete_bucket(&f.bucket).await.unwrap();
+    assert_eq!(
+        f.store.get_bucket_config(&f.bucket.id, kind).await.unwrap(),
+        None
+    );
+    // Writing configuration for a bucket that no longer exists fails cleanly.
+    assert!(
+        f.store
+            .put_bucket_config(&f.bucket.id, kind, "{}")
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

@@ -17,6 +17,23 @@ use crate::types::{
     UserId, VersionSummary, VersioningState,
 };
 
+/// Kinds of per-bucket configuration documents.
+///
+/// Each kind is stored as one opaque document (JSON written by the core);
+/// adapters persist it without interpreting it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BucketConfigKind {
+    Cors,
+}
+
+impl BucketConfigKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cors => "cors",
+        }
+    }
+}
+
 /// A blob that has been staged and is about to be placed.
 #[derive(Debug, Clone)]
 pub struct NewBlob {
@@ -157,6 +174,26 @@ pub trait MetadataStore: Send + Sync + 'static {
         bucket_id: &BucketId,
         state: VersioningState,
     ) -> Result<()>;
+
+    // ---- bucket configuration ---------------------------------------------
+    async fn get_bucket_config(
+        &self,
+        bucket_id: &BucketId,
+        kind: BucketConfigKind,
+    ) -> Result<Option<String>>;
+    /// Insert or replace the document of `kind`.
+    async fn put_bucket_config(
+        &self,
+        bucket_id: &BucketId,
+        kind: BucketConfigKind,
+        document: &str,
+    ) -> Result<()>;
+    /// Returns false if there was nothing to delete.
+    async fn delete_bucket_config(
+        &self,
+        bucket_id: &BucketId,
+        kind: BucketConfigKind,
+    ) -> Result<bool>;
 
     // ---- blobs ------------------------------------------------------------
     async fn insert_pending_blob(&self, blob: &NewBlob) -> Result<()>;

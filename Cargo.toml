@@ -44,11 +44,12 @@ hyper-util = { version = "0.1.21", features = ["server", "server-auto", "server-
 http = "1.5"
 tower = { version = "0.5.3", features = ["util"] }
 async-trait = "0.1.92"
+multer = "3.1"
 
 # Serialization & config
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-quick-xml = { version = "0.42", features = ["serialize"] }
+quick-xml = { version = "0.42", features = ["serialize", "overlapped-lists"] }
 figment = { version = "0.10.19", features = ["toml", "env"] }
 
 # Storage

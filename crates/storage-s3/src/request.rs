@@ -109,11 +109,15 @@ pub enum Operation {
     GetBucketLocation,
     GetBucketVersioning,
     PutBucketVersioning,
+    GetBucketCors,
+    PutBucketCors,
+    DeleteBucketCors,
     ListObjects,
     ListObjectsV2,
     ListObjectVersions,
     ListMultipartUploads,
     DeleteObjects,
+    PostObject,
     PutObject,
     CopyObject,
     GetObject,
@@ -138,11 +142,6 @@ const UNCONFIGURED: &[(&str, &str, &str)] = &[
         "policy",
         "NoSuchBucketPolicy",
         "The bucket policy does not exist",
-    ),
-    (
-        "cors",
-        "NoSuchCORSConfiguration",
-        "The CORS configuration does not exist",
     ),
     (
         "lifecycle",
@@ -229,6 +228,14 @@ impl Operation {
                 if let Some(sub) = UNSUPPORTED_BUCKET.iter().find(|s| q.has(s)) {
                     return Err(S3Error::not_implemented(&format!("bucket ?{sub}")));
                 }
+                if q.has("cors") {
+                    return match *method {
+                        Method::GET => Ok(Self::GetBucketCors),
+                        Method::PUT => Ok(Self::PutBucketCors),
+                        Method::DELETE => Ok(Self::DeleteBucketCors),
+                        _ => Err(not_allowed()),
+                    };
+                }
                 if let Some((sub, _, _)) = UNCONFIGURED.iter().find(|(s, _, _)| q.has(s)) {
                     return match *method {
                         Method::GET => Ok(Self::UnconfiguredBucketSubresource(sub)),
@@ -247,9 +254,7 @@ impl Operation {
                     Method::HEAD => Self::HeadBucket,
                     Method::DELETE => Self::DeleteBucket,
                     Method::POST if q.has("delete") => Self::DeleteObjects,
-                    Method::POST => {
-                        return Err(S3Error::not_implemented("browser-based POST uploads"));
-                    }
+                    Method::POST => Self::PostObject,
                     _ => return Err(not_allowed()),
                 }
             }
@@ -293,11 +298,15 @@ impl Operation {
             Self::GetBucketLocation => "GetBucketLocation",
             Self::GetBucketVersioning => "GetBucketVersioning",
             Self::PutBucketVersioning => "PutBucketVersioning",
+            Self::GetBucketCors => "GetBucketCors",
+            Self::PutBucketCors => "PutBucketCors",
+            Self::DeleteBucketCors => "DeleteBucketCors",
             Self::ListObjects => "ListObjects",
             Self::ListObjectsV2 => "ListObjectsV2",
             Self::ListObjectVersions => "ListObjectVersions",
             Self::ListMultipartUploads => "ListMultipartUploads",
             Self::DeleteObjects => "DeleteObjects",
+            Self::PostObject => "PostObject",
             Self::PutObject => "PutObject",
             Self::CopyObject => "CopyObject",
             Self::GetObject => "GetObject",
@@ -326,11 +335,15 @@ impl Operation {
             Self::GetBucketLocation => S3Action::GetBucketLocation,
             Self::GetBucketVersioning => S3Action::GetBucketVersioning,
             Self::PutBucketVersioning => S3Action::PutBucketVersioning,
+            Self::GetBucketCors => S3Action::GetBucketCors,
+            // S3 authorizes DeleteBucketCors with s3:PutBucketCORS as well.
+            Self::PutBucketCors | Self::DeleteBucketCors => S3Action::PutBucketCors,
             Self::ListObjectVersions => S3Action::ListBucketVersions,
             Self::ListMultipartUploads => S3Action::ListBucketMultipartUploads,
             Self::DeleteObjects | Self::DeleteObject if versioned => S3Action::DeleteObjectVersion,
             Self::DeleteObjects | Self::DeleteObject => S3Action::DeleteObject,
             Self::PutObject
+            | Self::PostObject
             | Self::CopyObject
             | Self::CreateMultipartUpload
             | Self::UploadPart
@@ -377,6 +390,7 @@ mod tests {
         assert_eq!(id(Method::GET, "/b?list-type=2"), Operation::ListObjectsV2);
         assert_eq!(id(Method::GET, "/b"), Operation::ListObjects);
         assert_eq!(id(Method::POST, "/b?delete"), Operation::DeleteObjects);
+        assert_eq!(id(Method::POST, "/b"), Operation::PostObject);
         assert_eq!(
             id(Method::POST, "/b/k?uploads"),
             Operation::CreateMultipartUpload
@@ -393,6 +407,9 @@ mod tests {
             id(Method::GET, "/b?policy"),
             Operation::UnconfiguredBucketSubresource("policy")
         );
+        assert_eq!(id(Method::GET, "/b?cors"), Operation::GetBucketCors);
+        assert_eq!(id(Method::PUT, "/b?cors"), Operation::PutBucketCors);
+        assert_eq!(id(Method::DELETE, "/b?cors"), Operation::DeleteBucketCors);
         let mut copy = HeaderMap::new();
         copy.insert("x-amz-copy-source", "/a/b".parse().unwrap());
         assert_eq!(

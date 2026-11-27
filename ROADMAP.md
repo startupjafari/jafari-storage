@@ -11,7 +11,7 @@ Section numbers (§) refer to the product specification. Status:
 | Storage Core entities & invariants (§9) | 🟡 | Tenant, user, access key, bucket, object, version, blob, segment, upload, part, outbox. Not yet: storage node, replica, intent policy, relation, variant, lifecycle rule, background job, audit event, health report |
 | Storage Engine: streaming, atomic writes, crash recovery, orphan cleanup, disk-full guard (§10) | ✅ | Journalled two-phase write, fsync policy, verify-on-read |
 | Metadata: SQLite WAL, controlled write queue, migrations, backup (§5.2, §25) | ✅ | PostgreSQL ⬜ |
-| S3 API core set (§11) | 🟡 | See [compatibility table](docs/api/s3-compatibility.md). Missing: bucket policies, CORS, lifecycle config, UploadPartCopy, virtual-hosted style |
+| S3 API core set (§11) | 🟡 | See [compatibility table](docs/api/s3-compatibility.md). Missing: bucket policies, lifecycle config, UploadPartCopy, virtual-hosted style |
 | SigV4 incl. presigned and streaming (§11, §28) | ✅ | |
 | Secrets sealed at rest, roles, bucket scopes, separate admin plane (§28) | ✅ | OIDC, RBAC tables, audit log ⬜ |
 | Resource governor — transfer admission & load shedding (§17) | 🟡 | Adaptive modes ⬜ |
@@ -26,7 +26,8 @@ Section numbers (§) refer to the product specification. Status:
 
 - Native TLS 1.3 via rustls (today: terminate TLS at Caddy or Nginx).
 - Audit log (`audit_events`) for key, policy and admin actions, and authentication failures (§28).
-- Bucket policies with explicit deny; CORS configuration and preflight; presigned POST.
+- ✅ CORS configuration (`?cors`), preflight and response headers; presigned POST (HTML form uploads with POST policies).
+- Bucket policies with explicit deny.
 - Lifecycle rules (expiration, noncurrent version cleanup) with dry run and Legal Hold precedence (§29).
 - Periodic integrity scrubber throttled by the governor; `quarantine/` handling; object health states (§21).
 - Group commit in the SQLite writer (batching `pending` journal inserts).

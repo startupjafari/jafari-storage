@@ -21,6 +21,8 @@ pub enum S3Action {
     GetBucketLocation,
     GetBucketVersioning,
     PutBucketVersioning,
+    GetBucketCors,
+    PutBucketCors,
     GetObject,
     GetObjectVersion,
     PutObject,
@@ -45,6 +47,8 @@ impl S3Action {
             Self::GetBucketLocation => "s3:GetBucketLocation",
             Self::GetBucketVersioning => "s3:GetBucketVersioning",
             Self::PutBucketVersioning => "s3:PutBucketVersioning",
+            Self::GetBucketCors => "s3:GetBucketCORS",
+            Self::PutBucketCors => "s3:PutBucketCORS",
             Self::GetObject => "s3:GetObject",
             Self::GetObjectVersion => "s3:GetObjectVersion",
             Self::PutObject => "s3:PutObject",
@@ -68,6 +72,7 @@ impl S3Action {
                 | Self::ListBucketMultipartUploads
                 | Self::GetBucketLocation
                 | Self::GetBucketVersioning
+                | Self::GetBucketCors
                 | Self::GetObject
                 | Self::GetObjectVersion
                 | Self::GetObjectTagging
@@ -79,7 +84,10 @@ impl S3Action {
     pub fn is_bucket_admin(self) -> bool {
         matches!(
             self,
-            Self::CreateBucket | Self::DeleteBucket | Self::PutBucketVersioning
+            Self::CreateBucket
+                | Self::DeleteBucket
+                | Self::PutBucketVersioning
+                | Self::PutBucketCors
         )
     }
 }

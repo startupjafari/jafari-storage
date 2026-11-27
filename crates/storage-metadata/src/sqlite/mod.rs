@@ -14,8 +14,8 @@ use sqlx::{AssertSqlSafe, Row, Sqlite, Transaction};
 use storage_core::errors::{Result, StorageError};
 use storage_core::events::{OutboxEvent, StorageEvent};
 use storage_core::ports::{
-    AttachPart, CommitVersion, CommittedVersion, DeleteObjectOutcome, DeleteObjectRequest,
-    KeyStart, MetadataStore, NewBlob, SegmentSource, StoreStats, VersionStart,
+    AttachPart, BucketConfigKind, CommitVersion, CommittedVersion, DeleteObjectOutcome,
+    DeleteObjectRequest, KeyStart, MetadataStore, NewBlob, SegmentSource, StoreStats, VersionStart,
 };
 use storage_core::types::ids::{NULL_VERSION_ID, new_version_id};
 use storage_core::types::{
@@ -611,6 +611,11 @@ impl MetadataStore for SqliteMetadataStore {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
+        sqlx::query("DELETE FROM bucket_configs WHERE bucket_id = ?")
+            .bind(bucket.id.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
         sqlx::query("DELETE FROM buckets WHERE id = ?")
             .bind(bucket.id.as_str())
             .execute(&mut *tx)
@@ -639,6 +644,66 @@ impl MetadataStore for SqliteMetadataStore {
             .await
             .map_err(db)?;
         Ok(())
+    }
+
+    // ---- bucket configuration ---------------------------------------------
+
+    async fn get_bucket_config(
+        &self,
+        bucket_id: &BucketId,
+        kind: BucketConfigKind,
+    ) -> Result<Option<String>> {
+        sqlx::query_scalar("SELECT document FROM bucket_configs WHERE bucket_id = ? AND kind = ?")
+            .bind(bucket_id.as_str())
+            .bind(kind.as_str())
+            .fetch_optional(&self.reader)
+            .await
+            .map_err(db)
+    }
+
+    async fn put_bucket_config(
+        &self,
+        bucket_id: &BucketId,
+        kind: BucketConfigKind,
+        document: &str,
+    ) -> Result<()> {
+        // Inserting through SELECT turns a concurrently deleted bucket into a
+        // no-op instead of a foreign-key failure.
+        let n = sqlx::query(
+            "INSERT INTO bucket_configs (bucket_id, kind, document, updated_at)
+             SELECT id, ?, ?, ? FROM buckets WHERE id = ?
+             ON CONFLICT (bucket_id, kind)
+             DO UPDATE SET document = excluded.document, updated_at = excluded.updated_at",
+        )
+        .bind(kind.as_str())
+        .bind(document)
+        .bind(now_ms())
+        .bind(bucket_id.as_str())
+        .execute(&self.writer)
+        .await
+        .map_err(db)?
+        .rows_affected();
+        if n == 0 {
+            return Err(StorageError::internal(format!(
+                "bucket {bucket_id} disappeared while storing its configuration"
+            )));
+        }
+        Ok(())
+    }
+
+    async fn delete_bucket_config(
+        &self,
+        bucket_id: &BucketId,
+        kind: BucketConfigKind,
+    ) -> Result<bool> {
+        let n = sqlx::query("DELETE FROM bucket_configs WHERE bucket_id = ? AND kind = ?")
+            .bind(bucket_id.as_str())
+            .bind(kind.as_str())
+            .execute(&self.writer)
+            .await
+            .map_err(db)?
+            .rows_affected();
+        Ok(n > 0)
     }
 
     // ---- blobs ------------------------------------------------------------

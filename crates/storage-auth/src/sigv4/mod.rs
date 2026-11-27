@@ -6,6 +6,7 @@
 
 mod canonical;
 mod chunked;
+mod post;
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use hmac::{Hmac, KeyInit, Mac};
@@ -16,6 +17,10 @@ use thiserror::Error;
 
 pub use canonical::{canonical_request, uri_encode};
 pub use chunked::{AwsChunkedDecoder, ChunkSigner, TrailerSpec};
+pub use post::{
+    MAX_POST_POLICY_LIFETIME_SECS, PostSignature, parse_post_signature, sign_post_policy,
+    verify_post_signature,
+};
 
 pub const ALGORITHM: &str = "AWS4-HMAC-SHA256";
 pub const UNSIGNED_PAYLOAD: &str = "UNSIGNED-PAYLOAD";

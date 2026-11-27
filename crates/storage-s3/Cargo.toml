@@ -22,11 +22,15 @@ hex.workspace = true
 http.workspace = true
 httpdate.workspace = true
 metrics.workspace = true
+multer.workspace = true
 percent-encoding.workspace = true
 quick-xml.workspace = true
 serde.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
 
 [lints]
 workspace = true

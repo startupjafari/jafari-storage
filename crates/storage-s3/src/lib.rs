@@ -14,6 +14,7 @@
 //! error document and status codes.
 
 mod auth;
+mod cors;
 mod error;
 mod handlers;
 mod headers;
@@ -82,9 +83,19 @@ pub async fn handle(State(state): State<Arc<S3State>>, request: Request<Body>) -
     let is_head = request.method() == Method::HEAD;
     let (parts, body) = request.into_parts();
 
+    let mut cors_bucket = None;
     let (operation, result) = match request::Target::parse(&parts.uri) {
-        Ok(target) => {
+        Ok(target) if parts.method == Method::OPTIONS => {
             let resource = target.resource();
+            let result = cors::preflight(&state.core, &target, &parts).await;
+            (
+                "PreflightRequest",
+                result.map_err(|e| e.with_resource(resource)),
+            )
+        }
+        Ok(target) => {
+            let path = target.resource();
+            cors_bucket = target.bucket.clone();
             match Operation::identify(&parts.method, &target, &parts.headers) {
                 Ok(operation) => {
                     let ctx = handlers::Ctx {
@@ -94,12 +105,9 @@ pub async fn handle(State(state): State<Arc<S3State>>, request: Request<Body>) -
                         request_id: &request_id,
                     };
                     let result = handlers::dispatch(ctx, operation, body).await;
-                    (
-                        operation.name(),
-                        result.map_err(|e| e.with_resource(resource)),
-                    )
+                    (operation.name(), result.map_err(|e| e.with_resource(path)))
                 }
-                Err(err) => ("Unknown", Err(err.with_resource(resource))),
+                Err(err) => ("Unknown", Err(err.with_resource(path))),
             }
         }
         Err(err) => ("Unknown", Err(err)),
@@ -116,6 +124,16 @@ pub async fn handle(State(state): State<Arc<S3State>>, request: Request<Body>) -
             err.into_response(&request_id, is_head)
         }
     };
+    if let Some(bucket) = &cors_bucket {
+        cors::decorate(
+            &state.core,
+            bucket,
+            &parts.method,
+            &parts.headers,
+            &mut response,
+        )
+        .await;
+    }
     let headers = response.headers_mut();
     if let Ok(value) = HeaderValue::from_str(&request_id) {
         headers.insert("x-amz-request-id", value.clone());

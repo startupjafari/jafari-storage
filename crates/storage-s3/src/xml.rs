@@ -175,6 +175,30 @@ pub struct TagXml {
     pub value: String,
 }
 
+/// `PutBucketCors` body. Repeated elements may interleave (S3 accepts any
+/// order), hence the `overlapped-lists` feature of quick-xml.
+#[derive(Debug, serde::Deserialize)]
+pub struct CorsConfigurationXml {
+    #[serde(rename = "CORSRule", default)]
+    pub rules: Vec<CorsRuleXml>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct CorsRuleXml {
+    #[serde(rename = "ID")]
+    pub id: Option<String>,
+    #[serde(rename = "AllowedOrigin", default)]
+    pub allowed_origins: Vec<String>,
+    #[serde(rename = "AllowedMethod", default)]
+    pub allowed_methods: Vec<String>,
+    #[serde(rename = "AllowedHeader", default)]
+    pub allowed_headers: Vec<String>,
+    #[serde(rename = "ExposeHeader", default)]
+    pub expose_headers: Vec<String>,
+    #[serde(rename = "MaxAgeSeconds")]
+    pub max_age_seconds: Option<u32>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,6 +231,30 @@ mod tests {
             br#"<?xml version="1.0"?><!DOCTYPE x [<!ENTITY e SYSTEM "file:///etc/passwd">]><Delete><Object><Key>&e;</Key></Object></Delete>"#,
         );
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn parses_cors_with_interleaved_elements() {
+        let doc: CorsConfigurationXml = parse(
+            br#"<CORSConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+                <CORSRule><ID>web</ID><AllowedOrigin>https://a.example</AllowedOrigin>
+                  <AllowedMethod>GET</AllowedMethod><AllowedOrigin>https://b.example</AllowedOrigin>
+                  <AllowedMethod>PUT</AllowedMethod><AllowedHeader>*</AllowedHeader>
+                  <ExposeHeader>ETag</ExposeHeader><MaxAgeSeconds>3000</MaxAgeSeconds></CORSRule>
+                <CORSRule><AllowedOrigin>*</AllowedOrigin><AllowedMethod>HEAD</AllowedMethod></CORSRule>
+              </CORSConfiguration>"#,
+        )
+        .unwrap();
+        assert_eq!(doc.rules.len(), 2);
+        let rule = &doc.rules[0];
+        assert_eq!(rule.id.as_deref(), Some("web"));
+        assert_eq!(
+            rule.allowed_origins,
+            ["https://a.example", "https://b.example"]
+        );
+        assert_eq!(rule.allowed_methods, ["GET", "PUT"]);
+        assert_eq!(rule.max_age_seconds, Some(3000));
+        assert!(doc.rules[1].allowed_headers.is_empty());
     }
 
     #[test]

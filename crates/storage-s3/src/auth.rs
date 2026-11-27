@@ -81,7 +81,7 @@ pub struct Payload {
     pub integrity: PayloadIntegrity,
 }
 
-fn checksum_spec(
+pub(crate) fn checksum_spec(
     headers: &HeaderMap,
 ) -> Result<(Option<ChecksumSpec>, Option<TrailerSpec>), S3Error> {
     let mut values = ChecksumAlgorithm::ALL

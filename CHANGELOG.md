@@ -6,7 +6,26 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Bucket CORS: `GetBucketCors`, `PutBucketCors`, `DeleteBucketCors` (owner role
+  to change, `s3:GetBucketCORS` / `s3:PutBucketCORS`), unauthenticated
+  `OPTIONS` preflight, and `Access-Control-*` headers on actual and error
+  responses. Configurations live in the new `bucket_configs` table
+  (migration `0002`) and are removed with their bucket.
+- Browser form uploads (`PostObject`, presigned POST): SigV4 policy
+  signatures, `eq` / `starts-with` / `content-length-range` conditions,
+  field coverage, `${filename}`, `success_action_status` and
+  `success_action_redirect`. The file streams into the core with the size
+  range enforced on the way.
+- `storage_auth::post_policy` and `sigv4::{parse,verify}_post_signature`,
+  `sigv4::sign_post_policy`.
+
 ### Changed
+
+- quick-xml is built with `overlapped-lists`, so request documents may
+  interleave repeated elements (as S3 accepts).
+- New dependency: `multer` 3.1 (streaming `multipart/form-data` parser).
 
 - License confirmed by the owner: Apache-2.0. Added `NOTICE`; the container image
   ships `LICENSE` and `NOTICE` in `/usr/share/doc/jafari-storage/`.
