@@ -133,6 +133,21 @@ Preview before trusting a rule: `jafari-storage lifecycle <bucket> [--at
 Verified with StudentHub's provisioning code (`minio` 8.0.7
 `setBucketLifecycle` / `getBucketLifecycle`, stories TTL).
 
+## Quotas
+
+Quotas are set by operators (admin API or CLI), not through S3. A write that
+would take a bucket or tenant over its quota fails with `403 QuotaExceeded`
+(the code Ceph RGW uses). When the request carries `Content-Length` and
+cannot fit, it is refused before the body is read; otherwise (an overwrite
+might shrink usage, or a copy or multipart completion) the check runs in the
+commit transaction. Deletes are always allowed. All versions count; delete
+markers do not.
+
+| Error | Status | When |
+|---|---|---|
+| `QuotaExceeded` | 403 | the write would exceed `maxBytes` or `maxObjects` |
+| `InternalError` | 500 | the object uses a blob the integrity scrubber found damaged |
+
 ## Error format
 
 Errors use the S3 XML document (`Code`, `Message`, `Resource`, `RequestId`)

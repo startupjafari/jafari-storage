@@ -15,7 +15,7 @@ mod data;
 mod metrics_exporter;
 mod serve;
 
-pub use admin::{AdminState, admin_router, audit_record_json};
+pub use admin::{AdminState, admin_router, audit_record_json, usage_json};
 pub use data::{NodeInfo, data_router};
 pub use metrics_exporter::{install_metrics, metrics_handle};
 pub use serve::{ServeOptions, serve};

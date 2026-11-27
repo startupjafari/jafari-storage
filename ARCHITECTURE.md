@@ -192,6 +192,25 @@ next scan position. All scans use composite or partial indexes, never
   PostgreSQL implementation can enforce the same invariants.
 * Online backup: `jafari-storage backup <file>` (`VACUUM INTO`).
 
+### Usage counters and quotas
+
+`bucket_usage`, `tenant_usage` (objects, bytes, delete markers; every
+version counts) and `store_counters` (blobs, blob bytes) are maintained by
+**triggers** on `object_versions`, `buckets` and `blobs`, so they change in
+the same transaction as the rows they count and cannot drift; migration
+`0005` backfills them. Reading usage is O(1), and the metrics gauges no
+longer scan whole tables.
+
+`quotas` holds optional `max_bytes` / `max_objects` per tenant or bucket
+(by id, so a re-created bucket starts without one). `commit_version` reads
+the applicable quotas at the start of its transaction and again after its
+changes; a dimension that ends above its limit **and grew** rolls the
+transaction back with `QuotaExceeded`. So a smaller overwrite still works
+when a lowered quota is already exceeded, and deletes always work. Before
+streaming, the core refuses writes that certainly cannot fit (known
+`Content-Length`; for unversioned buckets only if the object alone is too
+large, since the size of a replaced version is unknown there).
+
 ## 7. Security model
 
 * **Authentication:** AWS SigV4 only (header, presigned, and all three

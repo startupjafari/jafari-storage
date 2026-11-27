@@ -135,6 +135,13 @@ pub enum StorageError {
     #[error("the storage backend does not have enough free space")]
     InsufficientStorage,
 
+    #[error("the {scope} quota does not allow this write ({detail})")]
+    QuotaExceeded {
+        /// `bucket` or `tenant`.
+        scope: &'static str,
+        detail: String,
+    },
+
     #[error("the server is overloaded; reduce your request rate")]
     SlowDown,
 

@@ -284,8 +284,8 @@ pub fn spawn(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cancellatio
         ));
     }
 
-    // Store statistics use aggregate queries (O(n) in SQLite), so they are
-    // sampled sparingly; incremental counters are on the roadmap.
+    // Store statistics come from incremental counters; the remaining
+    // aggregates (pending, garbage, uploads, outbox) are index-bounded.
     let rt = runtime;
     tracker.spawn(every(
         Duration::from_secs(60),
@@ -303,6 +303,14 @@ pub fn spawn(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cancellatio
             metrics::gauge!("jafari_garbage_blobs").set(stats.garbage_blobs as f64);
             metrics::gauge!("jafari_multipart_uploads").set(stats.multipart_uploads as f64);
             metrics::gauge!("jafari_outbox_backlog").set(stats.outbox_backlog as f64);
+            for entry in rt.metadata.list_usage().await? {
+                if let Some(name) = entry.name {
+                    metrics::gauge!("jafari_bucket_objects", "bucket" => name.clone())
+                        .set(entry.usage.objects as f64);
+                    metrics::gauge!("jafari_bucket_bytes", "bucket" => name)
+                        .set(entry.usage.bytes as f64);
+                }
+            }
             let health = rt.metadata.blob_health_summary().await?;
             for (state, count) in [
                 ("unverified", health.unverified),

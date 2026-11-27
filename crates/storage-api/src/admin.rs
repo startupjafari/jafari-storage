@@ -25,6 +25,7 @@ use storage_core::audit::{
 };
 use storage_core::governor::{TransferClass, TransferGovernor};
 use storage_core::integrity::reference_json;
+use storage_core::ports::{Quota, QuotaScope, ScopeUsage};
 use storage_core::types::{BlobId, KeyStatus, Role, TenantId, UserId};
 use storage_s3::{ClientAddr, RequestLimits};
 use subtle::ConstantTimeEq;
@@ -61,6 +62,15 @@ pub fn admin_router(state: Shared) -> Router {
         .route("/admin/v1/buckets", get(buckets))
         .route("/admin/v1/audit", get(audit_events))
         .route("/admin/v1/integrity", get(integrity))
+        .route("/admin/v1/usage", get(usage))
+        .route(
+            "/admin/v1/buckets/{bucket}/quota",
+            axum::routing::put(put_bucket_quota).delete(delete_bucket_quota),
+        )
+        .route(
+            "/admin/v1/tenants/{tenant}/quota",
+            axum::routing::put(put_tenant_quota).delete(delete_tenant_quota),
+        )
         .route(
             "/admin/v1/buckets/{bucket}/lifecycle/run",
             axum::routing::post(run_lifecycle),
@@ -647,4 +657,216 @@ async fn run_lifecycle(
             e.to_string(),
         ),
     }
+}
+
+fn internal(e: impl std::fmt::Display) -> Response {
+    error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "InternalError",
+        e.to_string(),
+    )
+}
+
+/// JSON form of a usage row (admin API and CLI).
+pub fn usage_json(entry: &ScopeUsage) -> serde_json::Value {
+    let mut value = json!({
+        "scope": entry.scope.kind(),
+        "id": entry.scope.id(),
+        "objects": entry.usage.objects,
+        "bytes": entry.usage.bytes,
+        "deleteMarkers": entry.usage.delete_markers,
+        "quota": entry.quota,
+    });
+    if let Some(name) = &entry.name {
+        value["name"] = json!(name);
+    }
+    if let Some(tenant) = &entry.tenant_id {
+        value["tenantId"] = json!(tenant.as_str());
+    }
+    value
+}
+
+/// Logical usage per tenant and bucket, from incremental counters.
+async fn usage(State(state): State<Shared>) -> Response {
+    match state.core.metadata().list_usage().await {
+        Ok(all) => {
+            let (tenants, buckets): (Vec<_>, Vec<_>) = all
+                .iter()
+                .partition(|u| matches!(u.scope, QuotaScope::Tenant(_)));
+            Json(json!({
+                "tenants": tenants.into_iter().map(usage_json).collect::<Vec<_>>(),
+                "buckets": buckets.into_iter().map(usage_json).collect::<Vec<_>>(),
+            }))
+            .into_response()
+        }
+        Err(e) => internal(e),
+    }
+}
+
+async fn bucket_scope(
+    state: &AdminState,
+    bucket: &str,
+) -> Result<(QuotaScope, TenantId), Box<Response>> {
+    match state.core.metadata().get_bucket(bucket).await {
+        Ok(Some(found)) => Ok((QuotaScope::Bucket(found.id), found.tenant_id)),
+        Ok(None) => Err(Box::new(error(
+            StatusCode::NOT_FOUND,
+            "NoSuchBucket",
+            "bucket not found",
+        ))),
+        Err(e) => Err(Box::new(internal(e))),
+    }
+}
+
+async fn change_quota(
+    state: &AdminState,
+    caller: &Caller,
+    scope: QuotaScope,
+    tenant: TenantId,
+    resource: String,
+    quota: Option<Quota>,
+) -> Response {
+    if let Err(e) = state.core.metadata().set_quota(&scope, quota).await {
+        return internal(e);
+    }
+    let action = if quota.is_some() {
+        actions::QUOTA_PUT
+    } else {
+        actions::QUOTA_DELETE
+    };
+    let mut event = AuditEvent::success(caller.actor(), action, resource).tenant(&tenant);
+    if let Some(quota) = quota {
+        event = event.detail(serde_json::to_value(quota).unwrap_or_default());
+    }
+    state.audit.record(event).await;
+    match state.core.metadata().scope_usage(&scope).await {
+        Ok(entry) if quota.is_some() => Json(usage_json(&entry)).into_response(),
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+fn valid_quota(quota: Quota) -> Result<Quota, Box<Response>> {
+    if quota.is_unlimited() {
+        return Err(Box::new(error(
+            StatusCode::BAD_REQUEST,
+            "InvalidArgument",
+            "set maxBytes and/or maxObjects (DELETE removes the quota)",
+        )));
+    }
+    Ok(quota)
+}
+
+async fn put_bucket_quota(
+    State(state): State<Shared>,
+    caller: Caller,
+    Path(bucket): Path<String>,
+    Json(quota): Json<Quota>,
+) -> Response {
+    let quota = match valid_quota(quota) {
+        Ok(quota) => quota,
+        Err(response) => return *response,
+    };
+    match bucket_scope(&state, &bucket).await {
+        Ok((scope, tenant)) => {
+            change_quota(
+                &state,
+                &caller,
+                scope,
+                tenant,
+                format!("bucket:{bucket}"),
+                Some(quota),
+            )
+            .await
+        }
+        Err(response) => *response,
+    }
+}
+
+async fn delete_bucket_quota(
+    State(state): State<Shared>,
+    caller: Caller,
+    Path(bucket): Path<String>,
+) -> Response {
+    match bucket_scope(&state, &bucket).await {
+        Ok((scope, tenant)) => {
+            change_quota(
+                &state,
+                &caller,
+                scope,
+                tenant,
+                format!("bucket:{bucket}"),
+                None,
+            )
+            .await
+        }
+        Err(response) => *response,
+    }
+}
+
+async fn tenant_exists(state: &AdminState, tenant: &TenantId) -> Result<(), Box<Response>> {
+    let known = state
+        .core
+        .metadata()
+        .list_usage()
+        .await
+        .map_err(|e| Box::new(internal(e)))?
+        .iter()
+        .any(|u| u.scope == QuotaScope::Tenant(tenant.clone()));
+    if known {
+        Ok(())
+    } else {
+        Err(Box::new(error(
+            StatusCode::NOT_FOUND,
+            "NoSuchTenant",
+            "tenant not found",
+        )))
+    }
+}
+
+async fn put_tenant_quota(
+    State(state): State<Shared>,
+    caller: Caller,
+    Path(tenant): Path<String>,
+    Json(quota): Json<Quota>,
+) -> Response {
+    let quota = match valid_quota(quota) {
+        Ok(quota) => quota,
+        Err(response) => return *response,
+    };
+    let tenant = TenantId::from_raw(tenant);
+    if let Err(response) = tenant_exists(&state, &tenant).await {
+        return *response;
+    }
+    let resource = format!("tenant:{tenant}");
+    change_quota(
+        &state,
+        &caller,
+        QuotaScope::Tenant(tenant.clone()),
+        tenant,
+        resource,
+        Some(quota),
+    )
+    .await
+}
+
+async fn delete_tenant_quota(
+    State(state): State<Shared>,
+    caller: Caller,
+    Path(tenant): Path<String>,
+) -> Response {
+    let tenant = TenantId::from_raw(tenant);
+    if let Err(response) = tenant_exists(&state, &tenant).await {
+        return *response;
+    }
+    let resource = format!("tenant:{tenant}");
+    change_quota(
+        &state,
+        &caller,
+        QuotaScope::Tenant(tenant.clone()),
+        tenant,
+        resource,
+        None,
+    )
+    .await
 }

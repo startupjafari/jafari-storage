@@ -754,3 +754,94 @@ async fn journal_inserts_are_group_committed_and_isolated() {
     assert_eq!(failures, 1);
     assert_eq!(store.scan_blobs(None, 1000).await.unwrap().len(), 200);
 }
+
+/// Trigger-maintained counters must equal the aggregates they replace.
+async fn assert_counters_consistent(store: &SqliteMetadataStore) {
+    let drift: i64 = sqlx::query_scalar(
+        "SELECT
+            (SELECT COUNT(*) FROM buckets b
+             LEFT JOIN bucket_usage u ON u.bucket_id = b.id
+             WHERE COALESCE(u.objects, -1) != (SELECT COUNT(*) FROM object_versions v
+                                               WHERE v.bucket_id = b.id AND v.is_delete_marker = 0)
+                OR COALESCE(u.bytes, -1) != (SELECT COALESCE(SUM(size), 0) FROM object_versions v
+                                             WHERE v.bucket_id = b.id AND v.is_delete_marker = 0)
+                OR COALESCE(u.delete_markers, -1) != (SELECT COUNT(*) FROM object_versions v
+                                                      WHERE v.bucket_id = b.id AND v.is_delete_marker = 1))
+          + (SELECT COUNT(*) FROM tenant_usage u
+             WHERE u.objects != (SELECT COUNT(*) FROM object_versions v
+                                 WHERE v.tenant_id = u.tenant_id AND v.is_delete_marker = 0)
+                OR u.bytes != (SELECT COALESCE(SUM(size), 0) FROM object_versions v
+                               WHERE v.tenant_id = u.tenant_id AND v.is_delete_marker = 0))
+          + (SELECT value FROM store_counters WHERE name = 'blobs') - (SELECT COUNT(*) FROM blobs)
+          + (SELECT value FROM store_counters WHERE name = 'blob_bytes')
+            - (SELECT COALESCE(SUM(size), 0) FROM blobs)",
+    )
+    .fetch_one(&store.reader)
+    .await
+    .unwrap();
+    assert_eq!(drift, 0, "usage counters drifted from the data");
+}
+
+#[tokio::test]
+async fn usage_counters_never_drift() {
+    let f = fixture().await;
+    assert_counters_consistent(&f.store).await;
+    for key in ["a", "b", "a"] {
+        let blob = f.pending_blob().await;
+        f.store
+            .commit_version(f.commit(key, vec![SegmentSource::Pending(blob)]))
+            .await
+            .unwrap();
+    }
+    assert_counters_consistent(&f.store).await;
+    f.store
+        .set_bucket_versioning(&f.bucket.id, VersioningState::Enabled)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let blob = f.pending_blob().await;
+        f.store
+            .commit_version(f.commit("v", vec![SegmentSource::Pending(blob)]))
+            .await
+            .unwrap();
+    }
+    for key in ["v", "a"] {
+        f.store
+            .delete_object(DeleteObjectRequest {
+                tenant_id: f.tenant.clone(),
+                bucket_id: f.bucket.id.clone(),
+                bucket_name: f.bucket.name.clone(),
+                key: key.into(),
+                version_id: None,
+                precondition: Default::default(),
+            })
+            .await
+            .unwrap();
+    }
+    assert_counters_consistent(&f.store).await;
+    let usage = f
+        .store
+        .scope_usage(&storage_core::ports::QuotaScope::Bucket(
+            f.bucket.id.clone(),
+        ))
+        .await
+        .unwrap()
+        .usage;
+    assert_eq!(
+        (usage.objects, usage.bytes, usage.delete_markers),
+        (4, 40, 2)
+    );
+
+    // GC purges blobs: physical counters follow.
+    let garbage = f
+        .store
+        .claim_garbage_blobs(Utc::now() + Duration::hours(1), 100)
+        .await
+        .unwrap();
+    assert_eq!(garbage.len(), 1, "only the overwritten null version of `a`");
+    f.store
+        .purge_blobs(&garbage.iter().map(|b| b.id.clone()).collect::<Vec<_>>())
+        .await
+        .unwrap();
+    assert_counters_consistent(&f.store).await;
+}

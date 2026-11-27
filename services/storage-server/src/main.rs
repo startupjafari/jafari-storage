@@ -9,7 +9,8 @@ use storage_auth::credentials::{IssuedKey, NewKeyRequest};
 use storage_core::audit::{Actor, AuditEvent, AuditOutcome, AuditQuery, actions};
 use storage_core::integrity::ScrubOptions;
 use storage_core::ports::{BlobHealth, MetadataStore};
-use storage_core::types::BlobReference;
+use storage_core::ports::{Quota, QuotaScope};
+use storage_core::types::{BlobReference, TenantId};
 use storage_core::types::{KeyStatus, Role};
 use storage_server::{Config, Runtime, maintenance};
 use tracing_subscriber::EnvFilter;
@@ -75,6 +76,17 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Show logical usage (objects, bytes) and quotas per tenant and bucket.
+    Usage {
+        /// Print JSON lines instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Set or remove a quota (safe while the server runs).
+    Quota {
+        #[command(subcommand)]
+        command: QuotaCommand,
+    },
     /// Show the security audit log, newest first.
     Audit {
         /// Exact action, or an area such as `access-key.` or `bucket.*`.
@@ -94,6 +106,36 @@ enum Command {
         /// Print JSON lines instead of a table.
         #[arg(long)]
         json: bool,
+    },
+}
+
+#[derive(clap::Args)]
+#[group(required = true, multiple = false)]
+struct QuotaTarget {
+    /// Bucket name.
+    #[arg(long)]
+    bucket: Option<String>,
+    /// Tenant id (standalone mode has one: ten_default).
+    #[arg(long)]
+    tenant: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum QuotaCommand {
+    /// Limit logical bytes and/or object versions.
+    Set {
+        #[command(flatten)]
+        target: QuotaTarget,
+        /// e.g. 500000, 10GiB, 1.5TB
+        #[arg(long, value_parser = parse_size)]
+        max_bytes: Option<u64>,
+        #[arg(long)]
+        max_objects: Option<u64>,
+    },
+    /// Remove the quota.
+    Clear {
+        #[command(flatten)]
+        target: QuotaTarget,
     },
 }
 
@@ -430,6 +472,112 @@ async fn execute(command: Command, config: Config) -> anyhow::Result<ExitCode> {
                 },
             )
         }
+        Command::Usage { json } => {
+            let rt = Runtime::open(config, false).await?;
+            let all = rt.metadata.list_usage().await?;
+            if !json {
+                println!(
+                    "{:<7} {:<28} {:>12} {:>16} {:>8}  quota",
+                    "SCOPE", "NAME", "OBJECTS", "BYTES", "MARKERS"
+                );
+            }
+            for entry in &all {
+                if json {
+                    println!("{}", storage_api::usage_json(entry));
+                    continue;
+                }
+                let quota = entry.quota.map_or_else(
+                    || "-".to_owned(),
+                    |q| {
+                        format!(
+                            "{} bytes, {} objects",
+                            q.max_bytes.map_or("∞".into(), |v| v.to_string()),
+                            q.max_objects.map_or("∞".into(), |v| v.to_string())
+                        )
+                    },
+                );
+                println!(
+                    "{:<7} {:<28} {:>12} {:>16} {:>8}  {quota}",
+                    entry.scope.kind(),
+                    entry.name.as_deref().unwrap_or(entry.scope.id()),
+                    entry.usage.objects,
+                    entry.usage.bytes,
+                    entry.usage.delete_markers,
+                );
+            }
+            rt.close().await;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Quota { command } => {
+            let rt = Runtime::open(config, false).await?;
+            let (target, quota) = match command {
+                QuotaCommand::Set {
+                    target,
+                    max_bytes,
+                    max_objects,
+                } => {
+                    if max_bytes.is_none() && max_objects.is_none() {
+                        anyhow::bail!(
+                            "give --max-bytes and/or --max-objects (or use `quota clear`)"
+                        );
+                    }
+                    (
+                        target,
+                        Some(Quota {
+                            max_bytes,
+                            max_objects,
+                        }),
+                    )
+                }
+                QuotaCommand::Clear { target } => (target, None),
+            };
+            let (scope, tenant, resource) = match (target.bucket, target.tenant) {
+                (Some(bucket), _) => {
+                    let found = rt
+                        .metadata
+                        .get_bucket(&bucket)
+                        .await?
+                        .with_context(|| format!("bucket {bucket} does not exist"))?;
+                    (
+                        QuotaScope::Bucket(found.id),
+                        found.tenant_id,
+                        format!("bucket:{bucket}"),
+                    )
+                }
+                (None, Some(tenant)) => {
+                    let tenant = TenantId::from_raw(tenant);
+                    let known = rt
+                        .metadata
+                        .list_usage()
+                        .await?
+                        .iter()
+                        .any(|u| u.scope == QuotaScope::Tenant(tenant.clone()));
+                    anyhow::ensure!(known, "tenant {tenant} does not exist");
+                    let resource = format!("tenant:{tenant}");
+                    (QuotaScope::Tenant(tenant.clone()), tenant, resource)
+                }
+                (None, None) => unreachable!("clap requires a target"),
+            };
+            rt.metadata.set_quota(&scope, quota).await?;
+            let mut event = AuditEvent::success(
+                cli_actor(),
+                if quota.is_some() {
+                    actions::QUOTA_PUT
+                } else {
+                    actions::QUOTA_DELETE
+                },
+                &resource,
+            )
+            .tenant(&tenant);
+            if let Some(quota) = quota {
+                event = event.detail(serde_json::to_value(quota)?);
+            }
+            rt.audit.record(event).await;
+            let entry = rt.metadata.scope_usage(&scope).await?;
+            println!("{}", storage_api::usage_json(&entry));
+            rt.close().await;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Gc => {
             let rt = Runtime::open(config, true).await?;
             rt.recover().await?;
@@ -566,5 +714,48 @@ fn describe_reference(reference: &BlobReference) -> String {
             upload_id,
             part_number,
         } => format!("{bucket}/{key} upload {upload_id} part {part_number}"),
+    }
+}
+
+/// Byte sizes for the CLI: plain numbers or K/M/G/T with B (decimal) or iB
+/// (binary) suffixes, e.g. `10GiB`, `1.5TB`.
+fn parse_size(raw: &str) -> Result<u64, String> {
+    let raw = raw.trim();
+    let split = raw
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(raw.len());
+    let (number, unit) = raw.split_at(split);
+    let number: f64 = number.parse().map_err(|_| format!("invalid size: {raw}"))?;
+    let factor: f64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1.0,
+        "k" | "kb" => 1e3,
+        "m" | "mb" => 1e6,
+        "g" | "gb" => 1e9,
+        "t" | "tb" => 1e12,
+        "ki" | "kib" => 1024.0,
+        "mi" | "mib" => 1024f64.powi(2),
+        "gi" | "gib" => 1024f64.powi(3),
+        "ti" | "tib" => 1024f64.powi(4),
+        other => return Err(format!("unknown size unit: {other}")),
+    };
+    let bytes = number * factor;
+    if !bytes.is_finite() || bytes < 0.0 || bytes > u64::MAX as f64 {
+        return Err(format!("size out of range: {raw}"));
+    }
+    Ok(bytes.round() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_size;
+
+    #[test]
+    fn sizes() {
+        assert_eq!(parse_size("123"), Ok(123));
+        assert_eq!(parse_size("10GiB"), Ok(10 * 1024 * 1024 * 1024));
+        assert_eq!(parse_size("1.5TB"), Ok(1_500_000_000_000));
+        assert_eq!(parse_size("2 mb"), Ok(2_000_000));
+        assert!(parse_size("ten").is_err());
+        assert!(parse_size("5XB").is_err());
     }
 }

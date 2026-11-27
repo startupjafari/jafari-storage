@@ -158,6 +158,9 @@ pub mod actions {
     /// The scrubber found a blob damaged (once per transition, with the
     /// affected objects).
     pub const INTEGRITY_DAMAGE: &str = "integrity.damage";
+    /// Quota set or changed (resource `bucket:<name>` / `tenant:<id>`).
+    pub const QUOTA_PUT: &str = "quota.put";
+    pub const QUOTA_DELETE: &str = "quota.delete";
     /// S3 request authentication (header, presigned URL or POST policy).
     pub const S3_AUTH: &str = "s3.auth";
     /// An S3 request that authenticated but was not allowed.

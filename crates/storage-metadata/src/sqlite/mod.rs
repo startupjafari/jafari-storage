@@ -18,7 +18,7 @@ use storage_core::events::{OutboxEvent, StorageEvent};
 use storage_core::ports::{
     AttachPart, BlobHealthSummary, BucketConfigKind, CommitVersion, CommittedVersion,
     DeleteObjectOutcome, DeleteObjectRequest, DeletePrecondition, KeyStart, MetadataStore, NewBlob,
-    SegmentSource, StoreStats, VersionStart,
+    Quota, QuotaScope, QuotaState, ScopeUsage, SegmentSource, StoreStats, Usage, VersionStart,
 };
 use storage_core::types::ids::{NULL_VERSION_ID, new_version_id};
 use storage_core::types::{
@@ -182,6 +182,163 @@ async fn bucket_versioning(
         bucket: bucket_name.to_owned(),
     })?;
     VersioningState::parse(&raw).ok_or_else(|| StorageError::internal("invalid versioning state"))
+}
+
+/// Quota and current usage of the scopes a write in `bucket_id` counts
+/// against. Empty when neither has a quota.
+async fn quota_states<'c, E>(
+    executor: E,
+    tenant_id: &TenantId,
+    bucket_id: &BucketId,
+) -> Result<Vec<QuotaState>>
+where
+    E: sqlx::Executor<'c, Database = Sqlite>,
+{
+    let rows = sqlx::query(
+        "SELECT q.scope, q.max_bytes, q.max_objects,
+                COALESCE(bu.objects, tu.objects, 0), COALESCE(bu.bytes, tu.bytes, 0)
+         FROM quotas q
+         LEFT JOIN bucket_usage bu ON q.scope = 'bucket' AND bu.bucket_id = q.scope_id
+         LEFT JOIN tenant_usage tu ON q.scope = 'tenant' AND tu.tenant_id = q.scope_id
+         WHERE (q.scope = 'bucket' AND q.scope_id = ?) OR (q.scope = 'tenant' AND q.scope_id = ?)
+         ORDER BY q.scope",
+    )
+    .bind(bucket_id.as_str())
+    .bind(tenant_id.as_str())
+    .fetch_all(executor)
+    .await
+    .map_err(db)?;
+    rows.iter()
+        .map(|row| {
+            let scope = match row.try_get::<String, _>(0).map_err(db)?.as_str() {
+                "bucket" => "bucket",
+                _ => "tenant",
+            };
+            let quota = Quota {
+                max_bytes: row
+                    .try_get::<Option<i64>, _>(1)
+                    .map_err(db)?
+                    .map(|v| v as u64),
+                max_objects: row
+                    .try_get::<Option<i64>, _>(2)
+                    .map_err(db)?
+                    .map(|v| v as u64),
+            };
+            let usage = Usage {
+                objects: row.try_get::<i64, _>(3).map_err(db)?.max(0) as u64,
+                bytes: row.try_get::<i64, _>(4).map_err(db)?.max(0) as u64,
+                delete_markers: 0,
+            };
+            Ok(QuotaState {
+                scope,
+                quota,
+                usage,
+            })
+        })
+        .collect()
+}
+
+/// A dimension may end above its limit only if the write did not grow it
+/// (e.g. a smaller overwrite while a lowered quota is still exceeded).
+fn enforce_quotas(before: &[QuotaState], after: &[QuotaState]) -> Result<()> {
+    for QuotaState {
+        scope,
+        quota,
+        usage: now,
+    } in after
+    {
+        let scope = *scope;
+        let was = before
+            .iter()
+            .find(|b| b.scope == scope)
+            .map(|b| b.usage)
+            .unwrap_or_default();
+        if let Some(max) = quota.max_bytes
+            && now.bytes > max
+            && now.bytes > was.bytes
+        {
+            return Err(StorageError::QuotaExceeded {
+                scope,
+                detail: format!("{} of {max} bytes", now.bytes),
+            });
+        }
+        if let Some(max) = quota.max_objects
+            && now.objects > max
+            && now.objects > was.objects
+        {
+            return Err(StorageError::QuotaExceeded {
+                scope,
+                detail: format!("{} of {max} objects", now.objects),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn usage_from(row: &sqlx::sqlite::SqliteRow, first: usize) -> Result<Usage> {
+    let get = |i: usize| -> Result<u64> { Ok(row.try_get::<i64, _>(i).map_err(db)?.max(0) as u64) };
+    Ok(Usage {
+        objects: get(first)?,
+        bytes: get(first + 1)?,
+        delete_markers: get(first + 2)?,
+    })
+}
+
+fn quota_from(row: &sqlx::sqlite::SqliteRow, first: usize) -> Result<Option<Quota>> {
+    let present: Option<i64> = row.try_get(first).map_err(db)?;
+    if present.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(Quota {
+        max_bytes: row
+            .try_get::<Option<i64>, _>(first + 1)
+            .map_err(db)?
+            .map(|v| v as u64),
+        max_objects: row
+            .try_get::<Option<i64>, _>(first + 2)
+            .map_err(db)?
+            .map(|v| v as u64),
+    }))
+}
+
+const TENANT_USAGE_SQL: &str = "SELECT t.id, u.objects, u.bytes, u.delete_markers,
+            q.updated_at, q.max_bytes, q.max_objects
+     FROM tenants t
+     LEFT JOIN tenant_usage u ON u.tenant_id = t.id
+     LEFT JOIN quotas q ON q.scope = 'tenant' AND q.scope_id = t.id";
+const BUCKET_USAGE_SQL: &str =
+    "SELECT b.id, b.name, b.tenant_id, u.objects, u.bytes, u.delete_markers,
+            q.updated_at, q.max_bytes, q.max_objects
+     FROM buckets b
+     LEFT JOIN bucket_usage u ON u.bucket_id = b.id
+     LEFT JOIN quotas q ON q.scope = 'bucket' AND q.scope_id = b.id";
+
+fn tenant_usage_from(row: &sqlx::sqlite::SqliteRow) -> Result<ScopeUsage> {
+    Ok(ScopeUsage {
+        scope: QuotaScope::Tenant(TenantId::from_raw(row.try_get::<String, _>(0).map_err(db)?)),
+        name: None,
+        tenant_id: None,
+        usage: nullable_usage(row, 1)?,
+        quota: quota_from(row, 4)?,
+    })
+}
+
+fn bucket_usage_from(row: &sqlx::sqlite::SqliteRow) -> Result<ScopeUsage> {
+    Ok(ScopeUsage {
+        scope: QuotaScope::Bucket(BucketId::from_raw(row.try_get::<String, _>(0).map_err(db)?)),
+        name: Some(row.try_get(1).map_err(db)?),
+        tenant_id: Some(TenantId::from_raw(row.try_get::<String, _>(2).map_err(db)?)),
+        usage: nullable_usage(row, 3)?,
+        quota: quota_from(row, 6)?,
+    })
+}
+
+/// Usage columns from a LEFT JOIN (NULL = nothing stored yet).
+fn nullable_usage(row: &sqlx::sqlite::SqliteRow, first: usize) -> Result<Usage> {
+    if row.try_get::<Option<i64>, _>(first).map_err(db)?.is_none() {
+        return Ok(Usage::default());
+    }
+    usage_from(row, first)
 }
 
 /// Delete one version row, releasing its blob references.
@@ -389,9 +546,9 @@ impl MetadataStore for SqliteMetadataStore {
         let row = sqlx::query(
             "SELECT
                 (SELECT COUNT(*) FROM buckets),
-                (SELECT COUNT(*) FROM object_versions),
-                (SELECT COUNT(*) FROM blobs),
-                (SELECT COALESCE(SUM(size), 0) FROM blobs),
+                (SELECT COALESCE(SUM(objects + delete_markers), 0) FROM bucket_usage),
+                (SELECT value FROM store_counters WHERE name = 'blobs'),
+                (SELECT value FROM store_counters WHERE name = 'blob_bytes'),
                 (SELECT COUNT(*) FROM blobs WHERE state = 'pending'),
                 (SELECT COUNT(*) FROM blobs WHERE state != 'pending' AND ref_count = 0),
                 (SELECT COUNT(*) FROM multipart_uploads),
@@ -953,12 +1110,104 @@ impl MetadataStore for SqliteMetadataStore {
         Ok(summary)
     }
 
+    // ---- usage & quotas ---------------------------------------------------
+
+    async fn scope_usage(&self, scope: &QuotaScope) -> Result<ScopeUsage> {
+        let (sql, convert): (String, fn(&sqlx::sqlite::SqliteRow) -> Result<ScopeUsage>) =
+            match scope {
+                QuotaScope::Tenant(_) => (
+                    format!("{TENANT_USAGE_SQL} WHERE t.id = ?"),
+                    tenant_usage_from,
+                ),
+                QuotaScope::Bucket(_) => (
+                    format!("{BUCKET_USAGE_SQL} WHERE b.id = ?"),
+                    bucket_usage_from,
+                ),
+            };
+        let row = sqlx::query(AssertSqlSafe(sql))
+            .bind(scope.id())
+            .fetch_optional(&self.reader)
+            .await
+            .map_err(db)?;
+        match row {
+            Some(row) => convert(&row),
+            None => Ok(ScopeUsage {
+                scope: scope.clone(),
+                name: None,
+                tenant_id: None,
+                usage: Usage::default(),
+                quota: None,
+            }),
+        }
+    }
+
+    async fn list_usage(&self) -> Result<Vec<ScopeUsage>> {
+        let mut all = Vec::new();
+        for row in sqlx::query(AssertSqlSafe(format!("{TENANT_USAGE_SQL} ORDER BY t.id")))
+            .fetch_all(&self.reader)
+            .await
+            .map_err(db)?
+        {
+            all.push(tenant_usage_from(&row)?);
+        }
+        for row in sqlx::query(AssertSqlSafe(format!("{BUCKET_USAGE_SQL} ORDER BY b.name")))
+            .fetch_all(&self.reader)
+            .await
+            .map_err(db)?
+        {
+            all.push(bucket_usage_from(&row)?);
+        }
+        Ok(all)
+    }
+
+    async fn quotas_for_write(
+        &self,
+        tenant_id: &TenantId,
+        bucket_id: &BucketId,
+    ) -> Result<Vec<QuotaState>> {
+        quota_states(&self.reader, tenant_id, bucket_id).await
+    }
+
+    async fn set_quota(&self, scope: &QuotaScope, quota: Option<Quota>) -> Result<()> {
+        match quota.filter(|q| !q.is_unlimited()) {
+            Some(quota) => {
+                let as_i64 = |v: Option<u64>| v.map(|v| v.min(i64::MAX as u64) as i64);
+                sqlx::query(
+                    "INSERT INTO quotas (scope, scope_id, max_bytes, max_objects, updated_at)
+                     VALUES (?, ?, ?, ?, ?)
+                     ON CONFLICT (scope, scope_id) DO UPDATE SET
+                         max_bytes = excluded.max_bytes,
+                         max_objects = excluded.max_objects,
+                         updated_at = excluded.updated_at",
+                )
+                .bind(scope.kind())
+                .bind(scope.id())
+                .bind(as_i64(quota.max_bytes))
+                .bind(as_i64(quota.max_objects))
+                .bind(now_ms())
+                .execute(&self.writer)
+                .await
+                .map_err(db)?;
+            }
+            None => {
+                sqlx::query("DELETE FROM quotas WHERE scope = ? AND scope_id = ?")
+                    .bind(scope.kind())
+                    .bind(scope.id())
+                    .execute(&self.writer)
+                    .await
+                    .map_err(db)?;
+            }
+        }
+        Ok(())
+    }
+
     // ---- objects ----------------------------------------------------------
 
     async fn commit_version(&self, commit: CommitVersion) -> Result<CommittedVersion> {
         let now = now_ms();
         let mut tx = self.begin().await?;
         let versioning = bucket_versioning(&mut tx, &commit.bucket_id, &commit.bucket_name).await?;
+        let quotas_before = quota_states(&mut *tx, &commit.tenant_id, &commit.bucket_id).await?;
 
         if let Some(upload_id) = &commit.completes_upload {
             let found: Option<i64> = sqlx::query_scalar(
@@ -1093,6 +1342,13 @@ impl MetadataStore for SqliteMetadataStore {
 
         if let Some(upload_id) = &commit.completes_upload {
             release_upload(&mut tx, upload_id, now).await?;
+        }
+
+        // Counters were updated by triggers; a write that leaves a scope
+        // over its quota (and grew it) rolls back.
+        if !quotas_before.is_empty() {
+            let after = quota_states(&mut *tx, &commit.tenant_id, &commit.bucket_id).await?;
+            enforce_quotas(&quotas_before, &after)?;
         }
 
         push_event(

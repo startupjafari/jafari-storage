@@ -107,6 +107,9 @@ jafari-storage gc                         one garbage-collection pass (server st
 jafari-storage backup <file>              consistent metadata backup (safe while running)
 jafari-storage lifecycle <bucket> [--at time] [--json]
                                           preview what lifecycle rules would change
+jafari-storage usage [--json]             objects and bytes per tenant and bucket, with quotas
+jafari-storage quota set (--bucket b | --tenant t) [--max-bytes 10GiB] [--max-objects n]
+jafari-storage quota clear (--bucket b | --tenant t)
 jafari-storage audit [--action a] [--actor id] [--outcome o] [--hours n] [--json]
                                           security audit log, newest first
 jafari-storage config                     print effective configuration (secrets redacted)

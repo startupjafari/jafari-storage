@@ -162,6 +162,12 @@ impl StorageCore {
         validate_attributes(&input.attributes)?;
         validate_tags(&input.tags)?;
         let bucket = self.bucket_for(ctx, &input.bucket).await?;
+        self.precheck_quota(
+            &bucket,
+            input.content_length,
+            bucket.versioning != crate::types::VersioningState::Enabled,
+        )
+        .await?;
 
         let ingested = self
             .ingest(

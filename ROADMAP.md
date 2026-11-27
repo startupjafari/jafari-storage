@@ -31,7 +31,7 @@ Section numbers (§) refer to the product specification. Status:
 - ✅ Lifecycle rules (expiration, noncurrent version cleanup, expired delete markers, abandoned uploads) with dry run (§29). Legal Hold precedence follows once Object Lock exists.
 - ✅ Periodic integrity scrubber throttled by the governor; `quarantine/` handling; blob health passports (§21).
 - ✅ Group commit in the SQLite writer (batching `pending` journal inserts).
-- Incremental store counters (objects, bytes per bucket/tenant) instead of periodic aggregate queries; per-tenant quotas.
+- ✅ Incremental store counters (objects, bytes per bucket/tenant) instead of periodic aggregate queries; per-tenant quotas (and per-bucket quotas).
 - ✅ Rate limiting per access key; failed-auth throttling per client address.
 - `cargo-fuzz` targets: SigV4 parser, `aws-chunked` decoder, XML bodies, range and header parsing.
 - Criterion and k6 benchmarks (upload, download, multipart, mixed workload).

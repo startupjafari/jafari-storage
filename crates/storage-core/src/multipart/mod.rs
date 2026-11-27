@@ -168,6 +168,10 @@ impl StorageCore {
         let bucket = self.bucket_for(ctx, &input.bucket).await?;
         self.upload_for(ctx, &bucket, &input.key, &input.upload_id)
             .await?;
+        // Parts count once the upload completes; only a part that can
+        // never fit is refused here.
+        self.precheck_quota(&bucket, input.content_length, true)
+            .await?;
 
         let ingested = self
             .ingest(

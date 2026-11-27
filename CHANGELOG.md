@@ -67,8 +67,21 @@ All notable changes are documented here. The format follows
   `GET /admin/v1/integrity` lists them; metrics `jafari_scrub_bytes_total`,
   `jafari_scrub_blobs_total{health}`, `jafari_blobs_by_health{health}`.
 
+- Usage counters (migration `0005`): objects, bytes and delete markers per
+  bucket and tenant, plus blob counters, maintained by triggers in the
+  writing transaction. `GET /admin/v1/usage`, `jafari-storage usage`,
+  gauges `jafari_bucket_objects{bucket}` / `jafari_bucket_bytes{bucket}`.
+- Quotas per bucket and per tenant (`maxBytes`, `maxObjects`):
+  `PUT/DELETE /admin/v1/buckets/{bucket}/quota` and
+  `/admin/v1/tenants/{tenant}/quota`, `jafari-storage quota set|clear`
+  (sizes like `10GiB`), audited as `quota.put` / `quota.delete`. Writes over
+  quota fail with `403 QuotaExceeded`, early when `Content-Length` shows they
+  cannot fit, otherwise atomically at commit (copy, multipart completion).
+
 ### Changed
 
+- Store statistics (`jafari_object_versions`, `jafari_blobs`,
+  `jafari_blob_bytes`) read the counters instead of aggregate queries.
 - Group commit in the SQLite writer: concurrent write-journal (`pending`
   blob) inserts share one transaction and one fsync, up to
   `metadata.journal_batch` (64) per commit, without added latency. Metric

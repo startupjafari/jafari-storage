@@ -166,6 +166,73 @@ pub struct StoreStats {
     pub outbox_backlog: u64,
 }
 
+/// Logical usage of a bucket or tenant (all versions count).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    /// Versions that are not delete markers.
+    pub objects: u64,
+    pub bytes: u64,
+    pub delete_markers: u64,
+}
+
+/// Limits; `None` = unlimited in that dimension.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Quota {
+    pub max_bytes: Option<u64>,
+    pub max_objects: Option<u64>,
+}
+
+impl Quota {
+    pub fn is_unlimited(&self) -> bool {
+        self.max_bytes.is_none() && self.max_objects.is_none()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuotaScope {
+    Tenant(TenantId),
+    Bucket(BucketId),
+}
+
+impl QuotaScope {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Tenant(_) => "tenant",
+            Self::Bucket(_) => "bucket",
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Tenant(id) => id.as_str(),
+            Self::Bucket(id) => id.as_str(),
+        }
+    }
+}
+
+/// A quota that applies to a write, with the scope's current usage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuotaState {
+    /// `bucket` or `tenant`.
+    pub scope: &'static str,
+    pub quota: Quota,
+    pub usage: Usage,
+}
+
+/// Usage and quota of one scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeUsage {
+    pub scope: QuotaScope,
+    /// Bucket name for bucket scopes.
+    pub name: Option<String>,
+    /// Owning tenant for bucket scopes.
+    pub tenant_id: Option<TenantId>,
+    pub usage: Usage,
+    pub quota: Option<Quota>,
+}
+
 /// Active blobs per health state (integrity overview).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -275,6 +342,21 @@ pub trait MetadataStore: Send + Sync + 'static {
     /// Object versions and multipart parts that use the blob.
     async fn blob_references(&self, id: &BlobId, limit: u32) -> Result<Vec<BlobReference>>;
     async fn blob_health_summary(&self) -> Result<BlobHealthSummary>;
+
+    // ---- usage & quotas ---------------------------------------------------
+    /// Usage and quota of one tenant or bucket (zero usage if unknown).
+    async fn scope_usage(&self, scope: &QuotaScope) -> Result<ScopeUsage>;
+    /// Every tenant and bucket, tenants first.
+    async fn list_usage(&self) -> Result<Vec<ScopeUsage>>;
+    /// Quotas (with usage) that a write into `bucket_id` counts against;
+    /// usually empty, and then cheap.
+    async fn quotas_for_write(
+        &self,
+        tenant_id: &TenantId,
+        bucket_id: &BucketId,
+    ) -> Result<Vec<QuotaState>>;
+    /// Set (`Some`) or remove (`None`) a quota.
+    async fn set_quota(&self, scope: &QuotaScope, quota: Option<Quota>) -> Result<()>;
 
     // ---- objects ----------------------------------------------------------
     async fn commit_version(&self, commit: CommitVersion) -> Result<CommittedVersion>;
