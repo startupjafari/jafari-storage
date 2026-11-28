@@ -2,6 +2,7 @@
 
 mod journal;
 mod placement;
+mod rbac;
 mod rows;
 mod search;
 
@@ -687,12 +688,23 @@ impl MetadataStore for SqliteMetadataStore {
     }
 
     async fn delete_access_key(&self, access_key_id: &str) -> Result<bool> {
+        // The key's role bindings go with it (a later key with the same id
+        // must not inherit them).
+        let mut tx = self.begin().await?;
         let n = sqlx::query("DELETE FROM access_keys WHERE access_key_id = ?")
             .bind(access_key_id)
-            .execute(&self.writer)
+            .execute(&mut *tx)
             .await
             .map_err(db)?
             .rows_affected();
+        sqlx::query(
+            "DELETE FROM rbac_bindings WHERE principal_kind = 'access-key' AND principal_id = ?",
+        )
+        .bind(access_key_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
         Ok(n > 0)
     }
 

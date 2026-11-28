@@ -164,6 +164,7 @@ macro_rules! write_tx {
 }
 
 mod placement;
+mod rbac;
 mod search;
 
 impl PgMetadataStore {
@@ -806,6 +807,14 @@ impl MetadataStore for PgMetadataStore {
                 .execute(&mut *tx)
                 .await?
                 .rows_affected();
+            // The key's role bindings go with it (a later key with the same
+            // id must not inherit them).
+            sqlx::query(
+                "DELETE FROM rbac_bindings WHERE principal_kind = 'access-key' AND principal_id = $1",
+            )
+            .bind(access_key_id)
+            .execute(&mut *tx)
+            .await?;
             Ok(n > 0)
         })
     }

@@ -33,8 +33,10 @@ pub const MAX_FAILURE_GROUPS: usize = 10_000;
 pub enum ActorKind {
     /// An S3 access key.
     AccessKey,
-    /// The admin API bearer token.
+    /// The admin API bearer token (break-glass).
     AdminToken,
+    /// A person signed in to the admin plane through OpenID Connect.
+    OidcUser,
     /// The local `jafari-storage` CLI.
     Cli,
     /// The server itself (bootstrap, maintenance).
@@ -48,6 +50,7 @@ impl ActorKind {
         match self {
             Self::AccessKey => "access-key",
             Self::AdminToken => "admin-token",
+            Self::OidcUser => "oidc-user",
             Self::Cli => "cli",
             Self::System => "system",
             Self::Anonymous => "anonymous",
@@ -58,6 +61,7 @@ impl ActorKind {
         Some(match raw {
             "access-key" => Self::AccessKey,
             "admin-token" => Self::AdminToken,
+            "oidc-user" => Self::OidcUser,
             "cli" => Self::Cli,
             "system" => Self::System,
             "anonymous" => Self::Anonymous,
@@ -117,6 +121,15 @@ impl Actor {
         Self {
             kind: ActorKind::AdminToken,
             id: None,
+            source_ip,
+        }
+    }
+
+    /// An OpenID Connect user (id: the user claim, e.g. the subject).
+    pub fn oidc_user(id: impl Into<String>, source_ip: Option<String>) -> Self {
+        Self {
+            kind: ActorKind::OidcUser,
+            id: Some(id.into()),
             source_ip,
         }
     }
@@ -184,6 +197,14 @@ pub mod actions {
     /// An S3 request that authenticated but was not allowed.
     pub const S3_ACCESS: &str = "s3.access";
     pub const ADMIN_AUTH: &str = "admin.auth";
+    /// An admin session opened through OpenID Connect (resource: subject).
+    pub const ADMIN_SESSION_CREATE: &str = "admin.session.create";
+    /// RBAC roles (resource: role name) and bindings (resource: binding id).
+    pub const ROLE_CREATE: &str = "rbac.role.create";
+    pub const ROLE_UPDATE: &str = "rbac.role.update";
+    pub const ROLE_DELETE: &str = "rbac.role.delete";
+    pub const BINDING_CREATE: &str = "rbac.binding.create";
+    pub const BINDING_DELETE: &str = "rbac.binding.delete";
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -390,6 +411,7 @@ mod tests {
         for kind in [
             ActorKind::AccessKey,
             ActorKind::AdminToken,
+            ActorKind::OidcUser,
             ActorKind::Cli,
             ActorKind::System,
             ActorKind::Anonymous,

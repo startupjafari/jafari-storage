@@ -393,7 +393,232 @@ contract_tests!(
     leases_have_one_holder_under_contention,
     full_text_and_vectors,
     variants_keep_their_own_format,
+    rbac_roles_bindings_and_lookups,
 );
+
+async fn rbac_roles_bindings_and_lookups(backend: Backend) {
+    use storage_core::audit::{Actor, ActorKind, AuditEvent, AuditQuery};
+    use storage_core::rbac::{
+        BindingCreated, BindingFilter, Permission, PrincipalKind, PrincipalRef, RoleChange,
+    };
+    use storage_core::types::{AccessKey, KeyStatus, Role};
+
+    let f = fixture(&backend).await;
+    let store = &f.store;
+    let names = |roles: &[storage_core::rbac::RoleRecord]| {
+        roles.iter().map(|r| r.name.clone()).collect::<Vec<_>>()
+    };
+
+    // Built-in roles are seeded, listed in byte order and paginated.
+    let all = store.list_roles(None, 100).await.unwrap();
+    assert_eq!(
+        names(&all),
+        [
+            "admin",
+            "auditor",
+            "operator",
+            "owner",
+            "read-only",
+            "read-write",
+            "viewer"
+        ]
+    );
+    assert!(all.iter().all(|r| r.builtin));
+    let first = store.list_roles(None, 3).await.unwrap();
+    assert_eq!(names(&first), ["admin", "auditor", "operator"]);
+    let second = store.list_roles(Some("operator"), 3).await.unwrap();
+    assert_eq!(names(&second), ["owner", "read-only", "read-write"]);
+    let owner = store.get_role("owner").await.unwrap().unwrap();
+    assert_eq!(owner.permissions, vec![Permission::action("s3:*")]);
+    let read_write = store.get_role("read-write").await.unwrap().unwrap();
+    assert_eq!(read_write.permissions.len(), 8);
+    assert_eq!(read_write.permissions[0].action, "s3:Get*");
+
+    // Built-in roles are immutable.
+    assert_eq!(
+        store.update_role("admin", None, &[]).await.unwrap(),
+        RoleChange::Builtin
+    );
+    assert_eq!(
+        store.delete_role("viewer").await.unwrap(),
+        RoleChange::Builtin
+    );
+
+    // Custom roles keep their permissions in order.
+    let scoped = Permission {
+        action: "s3:GetObject".into(),
+        bucket: Some("media".into()),
+        prefix: Some("public/".into()),
+    };
+    assert!(
+        store
+            .create_role(
+                "media",
+                Some("media team"),
+                &[scoped.clone(), Permission::action("admin:Read")]
+            )
+            .await
+            .unwrap()
+    );
+    assert!(!store.create_role("media", None, &[]).await.unwrap());
+    let media = store.get_role("media").await.unwrap().unwrap();
+    assert!(!media.builtin);
+    assert_eq!(media.description.as_deref(), Some("media team"));
+    assert_eq!(
+        media.permissions,
+        vec![scoped, Permission::action("admin:Read")]
+    );
+    assert_eq!(
+        store
+            .update_role("media", None, &[Permission::action("s3:PutObject")])
+            .await
+            .unwrap(),
+        RoleChange::Done
+    );
+    let media = store.get_role("media").await.unwrap().unwrap();
+    assert_eq!(media.description, None);
+    assert_eq!(media.permissions, vec![Permission::action("s3:PutObject")]);
+    assert_eq!(
+        store.update_role("missing", None, &[]).await.unwrap(),
+        RoleChange::NotFound
+    );
+    assert_eq!(
+        store.delete_role("missing").await.unwrap(),
+        RoleChange::NotFound
+    );
+
+    // Bindings.
+    let key = PrincipalRef::new(PrincipalKind::AccessKey, "JSRBACKEY0000000001");
+    let group = PrincipalRef::new(PrincipalKind::OidcGroup, "ops");
+    let created = |outcome: BindingCreated| match outcome {
+        BindingCreated::Created(binding) => binding,
+        other => panic!("expected a binding, got {other:?}"),
+    };
+    let b1 = created(
+        store
+            .create_binding("media", &key, Some("admin-token"))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(b1.created_by.as_deref(), Some("admin-token"));
+    assert_eq!(
+        store.create_binding("media", &key, None).await.unwrap(),
+        BindingCreated::Exists
+    );
+    assert_eq!(
+        store.create_binding("nope", &key, None).await.unwrap(),
+        BindingCreated::NoSuchRole
+    );
+    let b2 = created(store.create_binding("viewer", &group, None).await.unwrap());
+    let b3 = created(store.create_binding("media", &group, None).await.unwrap());
+    assert!(b1.id < b2.id && b2.id < b3.id);
+    assert_eq!(
+        store.delete_role("media").await.unwrap(),
+        RoleChange::InUse(2)
+    );
+
+    let by_role = store
+        .list_bindings(&BindingFilter {
+            role: Some("media".into()),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(by_role, vec![b1.clone(), b3.clone()]);
+    let page = store
+        .list_bindings(&BindingFilter {
+            limit: 1,
+            after_id: b1.id,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(page, vec![b2.clone()]);
+    let of_group = store
+        .list_bindings(&BindingFilter {
+            principal_kind: Some(PrincipalKind::OidcGroup),
+            principal_id: Some("ops".into()),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(of_group, vec![b2.clone(), b3.clone()]);
+
+    // Lookups: each role's permissions once, however many principals hold it.
+    let granted = store
+        .permissions_for(&[key.clone(), group.clone()])
+        .await
+        .unwrap();
+    assert_eq!(
+        granted,
+        vec![
+            ("media".to_owned(), Permission::action("s3:PutObject")),
+            ("viewer".to_owned(), Permission::action("admin:Read")),
+        ]
+    );
+    assert!(store.permissions_for(&[]).await.unwrap().is_empty());
+    let configured = store
+        .role_permissions(&["auditor".to_owned(), "unknown".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!(
+        configured,
+        vec![
+            ("auditor".to_owned(), Permission::action("admin:Read")),
+            ("auditor".to_owned(), Permission::action("admin:ReadAudit")),
+        ]
+    );
+
+    assert_eq!(store.delete_binding(b1.id).await.unwrap(), Some(b1.clone()));
+    assert_eq!(store.delete_binding(b1.id).await.unwrap(), None);
+    assert_eq!(store.delete_binding(b3.id).await.unwrap(), Some(b3));
+    assert_eq!(store.delete_role("media").await.unwrap(), RoleChange::Done);
+    assert!(store.get_role("media").await.unwrap().is_none());
+
+    // Deleting an access key removes its bindings in the same transaction.
+    let access_key = AccessKey {
+        access_key_id: "JSRBACKEY0000000002".into(),
+        tenant_id: f.tenant.clone(),
+        user_id: storage_core::types::UserId::from_raw("usr_test"),
+        sealed_secret: vec![1, 2, 3],
+        role: Role::ReadOnly,
+        status: KeyStatus::Active,
+        bucket_scope: None,
+        description: None,
+        created_at: Utc::now(),
+    };
+    store.insert_access_key(&access_key).await.unwrap();
+    let bound = PrincipalRef::new(PrincipalKind::AccessKey, &access_key.access_key_id);
+    created(store.create_binding("auditor", &bound, None).await.unwrap());
+    assert!(
+        store
+            .delete_access_key(&access_key.access_key_id)
+            .await
+            .unwrap()
+    );
+    assert!(store.permissions_for(&[bound]).await.unwrap().is_empty());
+
+    // People signed in through OIDC can be audit actors.
+    store
+        .insert_audit_events(&[AuditEvent::success(
+            Actor::oidc_user("alice", Some("127.0.0.1".into())),
+            "rbac.role.create",
+            "media",
+        )])
+        .await
+        .unwrap();
+    let events = store
+        .list_audit_events(&AuditQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(events[0].event.actor.kind, ActorKind::OidcUser);
+    assert_eq!(events[0].event.actor.id.as_deref(), Some("alice"));
+}
 
 async fn variants_keep_their_own_format(backend: Backend) {
     let f = fixture(&backend).await;
