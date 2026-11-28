@@ -1,5 +1,8 @@
 //! Admin API for RBAC: the action vocabulary, roles and role bindings.
 
+// Handlers return early with a ready response.
+#![allow(clippy::result_large_err)]
+
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};

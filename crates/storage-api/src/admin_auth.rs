@@ -25,6 +25,9 @@
 //! Sessions live in memory on the node that issued them (a restart signs
 //! everybody out); `POST /admin/v1/auth/logout` ends one early.
 
+// Handlers return early with a ready response.
+#![allow(clippy::result_large_err)]
+
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
