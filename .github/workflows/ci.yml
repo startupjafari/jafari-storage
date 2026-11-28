@@ -160,3 +160,33 @@ jobs:
           tags: jafari-storage:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  helm:
+    name: Helm chart (lint + template)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        helm: [v3.22.1, v4.3.2]
+    env:
+      KUBECONFORM_VERSION: v0.8.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ matrix.helm }}
+      - name: Install kubeconform (checksum verified)
+        working-directory: ${{ runner.temp }}
+        run: |
+          base="https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}"
+          curl -sSfLO "$base/kubeconform-linux-amd64.tar.gz"
+          curl -sSfLO "$base/CHECKSUMS"
+          grep ' kubeconform-linux-amd64.tar.gz$' CHECKSUMS | sha256sum -c -
+          mkdir -p bin && tar -xzf kubeconform-linux-amd64.tar.gz -C bin kubeconform
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+      # helm lint --strict + helm template for the defaults and every
+      # deployments/helm/jafari-storage/ci/*-values.yaml, kubeconform -strict
+      # (ServiceMonitor via the CRDs catalog), the intended render failures,
+      # and kubectl kustomize deployments/kubernetes.
+      - name: Lint, render and validate
+        run: scripts/helm-check.sh
