@@ -166,6 +166,7 @@ macro_rules! write_tx {
 mod erasure;
 mod placement;
 mod rbac;
+mod restore;
 mod search;
 mod sts;
 

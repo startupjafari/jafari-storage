@@ -42,7 +42,7 @@ processes later without changing the core.
 | `storage-cache` | Smart Cache: L1 (memory, frequency admission) and L2 (disk copies of remote blobs, single-flight, pinned LRU) | core, engine |
 | `storage-telemetry` | OpenTelemetry tracing: OTLP exporter (HTTP/protobuf, gRPC), parent-based sampling, W3C trace context in and out, background-job spans | — |
 | `storage-backends` | S3-compatible client for external backends (AWS S3, R2, MinIO, another Jafari node) | core, telemetry |
-| `storage-cluster` | Placement: rendezvous placement across zones, the signed internal API, `TieredBlobStore`, replication and erasure coding, rebalancing, self-healing, orphan sweeps, residency, migrations, storage-class tiering | core, engine, cache, backends, auth |
+| `storage-cluster` | Placement: rendezvous placement across zones, the signed internal API, `TieredBlobStore`, replication and erasure coding, rebalancing, self-healing, orphan sweeps, residency, migrations, storage-class tiering, restores of archived objects | core, engine, cache, backends, auth |
 | `storage-metadata` | `SqliteMetadataStore` and `PgMetadataStore`: schema, paired migrations, transactional operations, full-text index | core |
 | `storage-auth` | SigV4 (header, presigned, `aws-chunked`), sealed secrets, credential cache (access keys and STS sessions), policies, RBAC evaluation, OpenID Connect (JWKS, ID tokens), STS (`AssumeRoleWithWebIdentity`) | core |
 | `storage-s3` | S3 routing, operation handlers, XML, error mapping | core, auth, checksum |
@@ -255,6 +255,7 @@ tenants ─┬─ users ── access_keys (sealed secret, role, bucket scope)
             blob_erasure (K, M, cell size) · blob_shards (shard per node)
             backends · migrations · search_documents (+ full-text index)
             tier_moves (queued storage-class data moves, per version)
+            object_restores (RestoreObject state, per version)
 ```
 
 * **Objects reference blobs through ordered segments.** A simple PUT has one
@@ -566,7 +567,31 @@ copies of blobs used only by versions of classes on that backend
 (`blob_tier_refs`; shared blobs, renditions and parts keep them), respects
 residency rules per blob, and deletes the row; failures retry with
 exponential back-off. Reads of tiered blobs go through the
-`TieredBlobStore` like migrated data, so no restore step exists.
+`TieredBlobStore` like migrated data.
+
+**Restores** (`storage_core::restore`, S3 `RestoreObject`) apply to the
+archive classes `GLACIER` and `DEEP_ARCHIVE`. By default they read
+instantly like every class, and a restore request is recorded as completed
+at once (so `x-amz-restore` and `RestoreStatus` look as in S3). Classes
+listed in `[restore] required_classes` behave like S3's archive tiers: the
+data of a version (GET, CopyObject/UploadPartCopy source, JTP chunk and
+original delivery) is refused with `InvalidObjectState` unless a restore is
+valid; HEAD and listings keep working. State lives in `object_restores`
+(one row per version, cascading with it): a request atomically starts a
+restore (`ongoing`), extends a completed one, or finds one running (409).
+The restore worker (`storage-cluster::restore`, under a lease, bounded per
+pass, not throttled by the maintenance slot because a client waits) takes
+running restores in tier order (Expedited, Standard, Bulk — the tier only
+orders the queue), recalls every blob without a node copy from the class's
+backend with the Portable Objects recall path (`heal_local`: fetched
+through L2, verified, imported, recorded), and marks the restore done with
+an expiry of `Days` after completion rounded up to midnight UTC; failures
+retry with back-off. Locally kept data only flips state. Expiry is checked
+on every read, so a version is unreadable from its expiry on; the next
+pass deletes the row (compare-and-delete, so a concurrent extension wins)
+and drops the temporary node copies with the tiering rule. While a row
+exists, `blob_tier_refs` reports the blob as `restored`, so tier moves keep
+its node copies; GC never sees it (the blob is referenced).
 
 ### Integrity scrubbing
 
@@ -717,8 +742,16 @@ integration point for the Intent engine, the media workers and indexing.
 * Data at rest and transfer: `jafari_stored_bytes` (on disk, after
   compression), `jafari_keys_rewrapped_total`, `jafari_kms_requests_total`
   (`provider` = vault/aws/gcp, `operation`, `outcome`),
-  `jafari_kms_request_duration_seconds`, `jafari_kms_retries_total`, `jafari_delta_chunks_total` (`outcome` = stored/existing),
-  `jafari_delta_commits_total`.
+  `jafari_kms_request_duration_seconds`, `jafari_kms_retries_total`, `jafari_delta_chunks_total` (`outcome` = stored/existing).
+* Delta-transfer reuse, per commit, for re-tuning the CDC profile
+  (`family` = text/document/image/video/audio/archive/database/other,
+  derived from the Content-Type; see `docs/benchmarks.md`):
+  `jafari_delta_commits_total` (`family`, `update` = true when the key had
+  a current version), `jafari_delta_bytes_total` and
+  `jafari_delta_commit_chunks_total` (`kind` = reused/uploaded, `family`,
+  `update`),
+  the histograms `jafari_delta_reuse_ratio` (`family`, `update`; reused
+  share of the object's bytes) and `jafari_delta_object_bytes` (`family`).
 * Stage 5: `jafari_cache_requests_total` (`tier` = l1/l2, `outcome`),
   `jafari_remote_reads_total` / `jafari_remote_fetches_total` (`source` =
   node/backend), `jafari_replication_copies_total`,
@@ -732,7 +765,9 @@ integration point for the Intent engine, the media workers and indexing.
 * Storage-class tiers: `jafari_lifecycle_transitions_total`,
   `jafari_tier_moves_total` (`outcome` = moved/retried),
   `jafari_tier_bytes_total`, `jafari_tier_residency_skips_total`,
-  `jafari_tier_backlog`.
+  `jafari_tier_backlog`; restores `jafari_restores_requested_total`
+  (`tier`), `jafari_restores_total` (`outcome` = restored/retried/expired),
+  `jafari_restore_bytes_total`, `jafari_restore_backlog`.
 * Transcoding (durability policy changes):
   `jafari_transcode_blobs_total` (`from`, `to` of the step),
   `jafari_transcode_bytes_total`, `jafari_transcode_errors_total`,
@@ -875,7 +910,7 @@ cluster secret (5-minute window):
   after a grace period; copies of live blobs that need them are adopted
   instead. Backend objects without a record are removed after they were
   seen in two consecutive sweeps.
-* **Singletons.** Work only one node may do (migrations, tier moves, backend sweeps)
+* **Singletons.** Work only one node may do (migrations, tier moves, restores, backend sweeps)
   takes a lease (`leases`). GC, jobs and outbox delivery were already
   safe with several workers (atomic claims, idempotent handlers); GC
   deletes every copy of a collected blob. Start-up recovery only rolls

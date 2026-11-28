@@ -181,6 +181,15 @@ impl From<StorageError> for S3Error {
                 "InvalidStorageClass",
                 "The storage class you specified is not valid",
             ),
+            E::InvalidObjectState { storage_class, .. } => {
+                Self::new(StatusCode::FORBIDDEN, "InvalidObjectState", msg)
+                    .field("StorageClass", storage_class)
+            }
+            E::RestoreAlreadyInProgress => Self::new(
+                StatusCode::CONFLICT,
+                "RestoreAlreadyInProgress",
+                "Object restore is already in progress",
+            ),
             E::EntityTooLarge { max } => Self::new(StatusCode::BAD_REQUEST, "EntityTooLarge", msg)
                 .field("MaxSizeAllowed", max.to_string()),
             E::EntityTooSmall => Self::new(StatusCode::BAD_REQUEST, "EntityTooSmall", msg),

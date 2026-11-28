@@ -403,6 +403,9 @@ contract_tests!(
     rbac_roles_bindings_and_lookups,
 );
 
+// Further suites in their own files (they use the macro above).
+mod restore;
+
 async fn tier_moves_follow_storage_classes(backend: Backend) {
     use storage_core::ports::TransitionVersion;
     let f = fixture(&backend).await;
@@ -593,7 +596,11 @@ async fn rbac_roles_bindings_and_lookups(backend: Backend) {
     let owner = store.get_role("owner").await.unwrap().unwrap();
     assert_eq!(owner.permissions, vec![Permission::action("s3:*")]);
     let read_write = store.get_role("read-write").await.unwrap().unwrap();
-    assert_eq!(read_write.permissions.len(), 8);
+    assert_eq!(
+        read_write.permissions.len(),
+        9,
+        "0013 seeds 8, 0018 adds s3:RestoreObject"
+    );
     assert_eq!(read_write.permissions[0].action, "s3:Get*");
 
     // Built-in roles are immutable.

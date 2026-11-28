@@ -65,13 +65,14 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 | DeleteObject | ✅ | Delete markers in versioned buckets |
 | DeleteObjects | ✅ | Up to 1000 keys, quiet mode, per-key errors |
 | CopyObject | ✅ | Zero-copy (shared, reference-counted blobs); `COPY`/`REPLACE` directives; `x-amz-copy-source-if-*`; `x-amz-storage-class` (the copy is `STANDARD` without it, as in S3; changing only the class makes a copy onto itself legal) |
-| ListObjects (V1) | ✅ | `marker`, `delimiter`, `encoding-type=url` |
-| ListObjectsV2 | ✅ | `continuation-token`, `start-after`, `fetch-owner`, `encoding-type=url` |
+| ListObjects (V1) | ✅ | `marker`, `delimiter`, `encoding-type=url`, `x-amz-optional-object-attributes: RestoreStatus` |
+| ListObjectsV2 | ✅ | `continuation-token`, `start-after`, `fetch-owner`, `encoding-type=url`, `x-amz-optional-object-attributes: RestoreStatus` |
+| RestoreObject | ✅ | `POST /{bucket}/{key}?restore[&versionId]` for `GLACIER` / `DEEP_ARCHIVE`: `Days` 1–36500, `GlacierJobParameters/Tier` `Expedited` / `Standard` (default) / `Bulk`. `202` for a new restore, `200` when already restored (the expiry is extended), `409 RestoreAlreadyInProgress`, `403 InvalidObjectState` for other classes (also `GLACIER_IR`). `x-amz-restore` on HEAD/GET. Instant by default; AWS archive semantics per class with `[restore] required_classes` (see [Restores](#restores)). `Type=SELECT` ⛔. Action `s3:RestoreObject` |
 | Get/Put/DeleteObjectTagging | ✅ | Up to 10 tags |
 | Object checksums (`x-amz-checksum-mode`) | 🟡 | CRC32, CRC32C, CRC64NVME, SHA1, SHA256 stored and returned for single-part objects; multipart objects get the S3 composite checksum (`ChecksumType: COMPOSITE`) except CRC64NVME, which S3 defines as full-object only |
 | Server-side encryption headers (SSE-S3/KMS/C) | ⛔ | Rejected rather than ignored, so nothing claims encryption that does not exist |
 | Object Lock / Legal Hold / Retention | ⛔ | |
-| SelectObjectContent, RestoreObject, GetObjectAttributes, ACLs | ⛔ | |
+| SelectObjectContent, GetObjectAttributes, ACLs | ⛔ | |
 
 ## Multipart uploads
 
@@ -93,7 +94,7 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 | Unversioned / Enabled / Suspended semantics (`null` version) | ✅ |
 | GET/HEAD/DELETE by `versionId` | ✅ |
 | Delete markers, `x-amz-delete-marker` | ✅ |
-| ListObjectVersions with markers and delimiter | ✅ |
+| ListObjectVersions with markers and delimiter (and `RestoreStatus` on request) | ✅ |
 
 ## Bucket policies
 
@@ -211,15 +212,76 @@ backend, then drops the node copies of blobs that nothing else needs
 them; residency rules can keep a blob here). Moves are idempotent and
 retried with back-off until they succeed.
 
-Differences from S3: every class is *instant retrieval* — `GLACIER` and
-`DEEP_ARCHIVE` objects are read directly (through the Smart Cache), so
-RestoreObject is neither needed nor implemented and no `x-amz-restore`
-header is returned. There is no 128 KiB minimum object size for
-transitions (use `ObjectSizeGreaterThan` to get one) and no minimum
-storage duration charge. Copying a tiered object to `STANDARD` does not
-bring its data back; use a Portable Objects `recall` migration for that.
-Changing a class's backend later leaves already-moved data where it is
-(still readable).
+Differences from S3: by default every class is *instant retrieval* —
+`GLACIER` and `DEEP_ARCHIVE` objects are read directly (through the Smart
+Cache); RestoreObject is accepted and completes at once (see
+[Restores](#restores), which also describes the opt-in AWS behaviour).
+There is no 128 KiB minimum object size for transitions (use
+`ObjectSizeGreaterThan` to get one) and no minimum storage duration
+charge. Copying a tiered object to `STANDARD` does not bring its data
+back; use a Portable Objects `recall` migration for that. Changing a
+class's backend later leaves already-moved data where it is (still
+readable).
+
+## Restores
+
+`RestoreObject` applies to the archive classes `GLACIER` and
+`DEEP_ARCHIVE` (other classes, including `STANDARD` and the instant
+`GLACIER_IR`, answer `403 InvalidObjectState`, as in S3). Each class
+behaves in one of two ways:
+
+```toml
+[restore]
+required_classes = []                 # default: every class reads instantly
+# required_classes = ["GLACIER", "DEEP_ARCHIVE"]   # AWS archive semantics
+```
+
+* **Instant (default).** Archived objects are read like any other. A
+  restore request is accepted with `202 Accepted` and completes at once:
+  HEAD/GET return `x-amz-restore: ongoing-request="false",
+  expiry-date="…"` until the expiry, so clients written for S3 (restore,
+  poll HEAD, then GET) work unchanged.
+* **Restore required** (the class is listed in `required_classes`). GET,
+  the source of CopyObject and UploadPartCopy, and JTP chunk downloads and
+  original deliveries of an object that is not restored answer
+  `403 InvalidObjectState`; HEAD and the listings keep working (HEAD
+  returns `x-amz-storage-class` and no `x-amz-restore`). RestoreObject
+  starts a restore job (`x-amz-restore: ongoing-request="true"`): the
+  restore worker (`[restore] interval_secs`) brings data that the class
+  keeps on a backend back as a temporary copy on the nodes (verified, like
+  a Portable Objects recall); data kept locally only changes state. The
+  object is then readable until the expiry, after which a maintenance pass
+  removes the temporary copy (the data stays on the backend) and the
+  object is unreadable again until the next restore. The rule applies to
+  every version in the class: objects already stored in it, and objects a
+  lifecycle transition moves into it, become unreadable (until restored)
+  as soon as the class is listed or the transition is applied.
+
+Both modes share the request rules: `Days` is required and 1–36500;
+`GlacierJobParameters/Tier` is `Expedited`, `Standard` (default) or
+`Bulk` (anything else is `MalformedXML`); the expiry is `Days` after
+completion, rounded up to the next midnight UTC. A new restore answers
+`202`, a request for a version that is restored answers `200` and moves
+the expiry to `Days` from now, a request while a restore runs answers
+`409 RestoreAlreadyInProgress`. `versionId` restores a specific version;
+missing keys, versions and buckets answer the usual 404s, a delete marker
+addressed by `versionId` `405 MethodNotAllowed`. Restores of the `SELECT` type (`Type`, `SelectParameters`,
+`OutputLocation`) answer `501 NotImplemented`. The action is
+`s3:RestoreObject` (granted to `owner` and `read-write` keys and to the
+built-in `read-write` role, not to `read-only`; usable in bucket
+policies).
+
+ListObjects, ListObjectsV2 and ListObjectVersions return `RestoreStatus`
+(`IsRestoreInProgress`, `RestoreExpiryDate`) for objects with a running or
+valid restore when the request carries
+`x-amz-optional-object-attributes: RestoreStatus` (any other attribute is
+`InvalidArgument`).
+
+Differences from S3: the tier does not change how long a restore takes;
+it only orders the queue (Expedited first, Bulk last), and a restore
+takes as long as copying the data from the backend (local data: one worker
+pass). Deleting a version (or a lifecycle expiration) drops its restore.
+There are no restore notification events and no restore charges.
 
 ## Quotas
 

@@ -83,6 +83,19 @@ pub enum StorageError {
     #[error("the storage class you specified is not valid: {0}")]
     InvalidStorageClass(String),
 
+    /// The operation does not apply to the object in its storage class: an
+    /// archived object that is not restored is read, or a restore is asked
+    /// for an object that is not archived.
+    #[error("{reason}")]
+    InvalidObjectState {
+        storage_class: String,
+        reason: &'static str,
+    },
+
+    /// A RestoreObject request while the object's restore is running.
+    #[error("object restore is already in progress")]
+    RestoreAlreadyInProgress,
+
     // ---- payload ----------------------------------------------------------
     #[error("your proposed upload exceeds the maximum allowed size")]
     EntityTooLarge { max: u64 },

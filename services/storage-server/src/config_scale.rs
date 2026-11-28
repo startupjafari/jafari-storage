@@ -297,6 +297,35 @@ impl Default for PortableConfig {
     }
 }
 
+/// S3 RestoreObject: archive behaviour per class and the restore worker.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RestoreConfig {
+    /// Archive classes (`GLACIER`, `DEEP_ARCHIVE`) whose objects can be
+    /// read only while a RestoreObject restore is valid, as in Amazon S3.
+    /// Empty (default): every class reads instantly and restores complete
+    /// at once.
+    pub required_classes: Vec<String>,
+    /// How often running restores are worked on and expired ones cleaned
+    /// up (0 = never).
+    pub interval_secs: u64,
+    /// Restores looked at (and expired ones cleaned up) per pass.
+    pub batch: u32,
+    /// Bytes one pass may recall from backends before it yields.
+    pub bytes_per_pass: u64,
+}
+
+impl Default for RestoreConfig {
+    fn default() -> Self {
+        Self {
+            required_classes: Vec::new(),
+            interval_secs: 60,
+            batch: 100,
+            bytes_per_pass: 1024 * 1024 * 1024,
+        }
+    }
+}
+
 /// Every storage class Jafari knows, local: classes stay labels until an
 /// operator points them at a backend.
 pub(super) fn default_storage_classes() -> std::collections::BTreeMap<String, String> {
@@ -315,7 +344,9 @@ impl super::Config {
                 .iter()
                 .map(|(k, v)| (k.as_str(), v.as_str())),
         )
-        .map_err(|e| anyhow::anyhow!("storage_classes: {e}"))
+        .map_err(|e| anyhow::anyhow!("storage_classes: {e}"))?
+        .with_restore_required(self.restore.required_classes.iter().map(String::as_str))
+        .map_err(|e| anyhow::anyhow!("restore.required_classes: {e}"))
     }
 }
 

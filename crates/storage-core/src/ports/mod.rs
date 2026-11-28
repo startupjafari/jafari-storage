@@ -7,6 +7,7 @@ mod blob;
 mod metadata;
 mod placement;
 mod rbac;
+mod restore;
 mod search;
 mod sts;
 
@@ -14,5 +15,6 @@ pub use blob::*;
 pub use metadata::*;
 pub use placement::*;
 pub use rbac::*;
+pub use restore::*;
 pub use search::*;
 pub use sts::*;

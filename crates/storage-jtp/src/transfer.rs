@@ -266,6 +266,8 @@ pub async fn get_chunk(
                 target.version_id.as_deref(),
             )
             .await?;
+        // Archived data that needs a restore first, as for S3 GetObject.
+        state.core.ensure_readable(&version).await?;
         let permit = state.governor.admit(TransferClass::Download).await?;
         let (size, stream) = state.core.open_chunk(&version, &hash)?;
         let body = Body::from_stream(stream.map(move |chunk| {

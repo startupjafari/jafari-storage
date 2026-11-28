@@ -1,5 +1,7 @@
 //! Listing operations: ListObjects (V1/V2), ListObjectVersions, ListMultipartUploads.
 
+use std::collections::HashMap;
+
 use axum::response::Response;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -7,12 +9,45 @@ use http::StatusCode;
 use storage_core::multipart::ListUploadsQuery;
 use storage_core::object::{ListObjectsQuery, ListVersionsQuery, MAX_LIST_KEYS};
 use storage_core::ports::KeyStart;
+use storage_core::restore::RestoreState;
 use storage_core::types::{Bucket, ObjectSummary};
 
 use super::{Call, encode_if, url_encoding, xml_response};
 use crate::error::S3Error;
 use crate::request::Query;
 use crate::xml::{XmlWriter, iso8601, quoted_etag};
+
+fn write_restore_status(out: &mut XmlWriter, restore: Option<&RestoreState>) {
+    let Some(restore) = restore else {
+        return;
+    };
+    out.open("RestoreStatus");
+    out.element(
+        "IsRestoreInProgress",
+        if restore.ongoing { "true" } else { "false" },
+    );
+    if let Some(expiry) = restore.expires_at.filter(|_| !restore.ongoing) {
+        out.element("RestoreExpiryDate", &iso8601(expiry));
+    }
+    out.close("RestoreStatus");
+}
+
+/// Restore states of the page's archived objects, when asked for.
+async fn object_restores(
+    call: &Call<'_>,
+    wanted: bool,
+    bucket: &Bucket,
+    objects: &[ObjectSummary],
+) -> Result<HashMap<String, RestoreState>, S3Error> {
+    if !wanted {
+        return Ok(HashMap::new());
+    }
+    Ok(call
+        .ctx
+        .core()
+        .restore_states_of_objects(bucket, objects)
+        .await?)
+}
 
 fn max_keys(query: &Query, name: &str) -> Result<u32, S3Error> {
     match query.get(name) {
@@ -63,7 +98,13 @@ fn write_owner(out: &mut XmlWriter, bucket: &Bucket) {
     out.close("Owner");
 }
 
-fn write_contents(out: &mut XmlWriter, object: &ObjectSummary, url: bool, owner: Option<&Bucket>) {
+fn write_contents(
+    out: &mut XmlWriter,
+    object: &ObjectSummary,
+    url: bool,
+    owner: Option<&Bucket>,
+    restore: Option<&RestoreState>,
+) {
     out.open("Contents");
     out.element("Key", &encode_if(&object.key, url));
     out.element("LastModified", &iso8601(object.last_modified));
@@ -73,6 +114,7 @@ fn write_contents(out: &mut XmlWriter, object: &ObjectSummary, url: bool, owner:
     if let Some(bucket) = owner {
         write_owner(out, bucket);
     }
+    write_restore_status(out, restore);
     out.close("Contents");
 }
 
@@ -98,6 +140,7 @@ pub async fn list_objects_v2(call: Call<'_>) -> Result<Response, S3Error> {
         .map(decode_token)
         .transpose()?;
     let fetch_owner = q.get("fetch-owner") == Some("true");
+    let restore_status = crate::headers::wants_restore_status(call.ctx.headers())?;
 
     let (bucket, page) = call
         .ctx
@@ -141,8 +184,15 @@ pub async fn list_objects_v2(call: Call<'_>) -> Result<Response, S3Error> {
     if let Some(after) = start_after {
         out.element("StartAfter", &encode_if(after, url));
     }
+    let restores = object_restores(&call, restore_status, &bucket, &page.objects).await?;
     for object in &page.objects {
-        write_contents(&mut out, object, url, fetch_owner.then_some(&bucket));
+        write_contents(
+            &mut out,
+            object,
+            url,
+            fetch_owner.then_some(&bucket),
+            restores.get(&object.key),
+        );
     }
     write_prefixes(&mut out, &page.common_prefixes, url);
     out.close("ListBucketResult");
@@ -156,6 +206,7 @@ pub async fn list_objects_v1(call: Call<'_>) -> Result<Response, S3Error> {
     let prefix = q.get("prefix").unwrap_or("").to_owned();
     let delimiter = delimiter(q);
     let marker = q.get("marker").unwrap_or("");
+    let restore_status = crate::headers::wants_restore_status(call.ctx.headers())?;
 
     let (bucket, page) = call
         .ctx
@@ -196,8 +247,15 @@ pub async fn list_objects_v1(call: Call<'_>) -> Result<Response, S3Error> {
     {
         out.element("NextMarker", &encode_if(last, url));
     }
+    let restores = object_restores(&call, restore_status, &bucket, &page.objects).await?;
     for object in &page.objects {
-        write_contents(&mut out, object, url, Some(&bucket));
+        write_contents(
+            &mut out,
+            object,
+            url,
+            Some(&bucket),
+            restores.get(&object.key),
+        );
     }
     write_prefixes(&mut out, &page.common_prefixes, url);
     out.close("ListBucketResult");
@@ -217,6 +275,7 @@ pub async fn list_object_versions(call: Call<'_>) -> Result<Response, S3Error> {
             "A version-id marker cannot be specified without a key marker.",
         ));
     }
+    let restore_status = crate::headers::wants_restore_status(call.ctx.headers())?;
 
     let (bucket, page) = call
         .ctx
@@ -258,6 +317,14 @@ pub async fn list_object_versions(call: Call<'_>) -> Result<Response, S3Error> {
         "IsTruncated",
         if page.is_truncated { "true" } else { "false" },
     );
+    let restores = if restore_status {
+        call.ctx
+            .core()
+            .restore_states_of_versions(&page.versions)
+            .await?
+    } else {
+        HashMap::new()
+    };
     for version in &page.versions {
         let element = if version.is_delete_marker {
             "DeleteMarker"
@@ -275,6 +342,7 @@ pub async fn list_object_versions(call: Call<'_>) -> Result<Response, S3Error> {
             out.element("StorageClass", &version.storage_class);
         }
         write_owner(&mut out, &bucket);
+        write_restore_status(&mut out, restores.get(&version.seq));
         out.close(element);
     }
     write_prefixes(&mut out, &page.common_prefixes, url);
