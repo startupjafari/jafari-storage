@@ -47,8 +47,8 @@ delivery, delta transfer), within the limits of the hardware it runs on
   budgets that follow the node's load, and deduplication of identical
   content within a tenant.
 * **Data at rest:** Zstandard compression for compressible types and
-  envelope encryption (AES-256-GCM, local keyring or HashiCorp Vault
-  Transit, KEK rotation without rewriting data) — both keep range reads
+  envelope encryption (AES-256-GCM; local keyring, HashiCorp Vault
+  Transit, AWS KMS or Google Cloud KMS; KEK rotation without rewriting data) — both keep range reads
   cheap.
 * **Scale-out:** SQLite for a single node or PostgreSQL for a cluster;
   nodes replicate blobs across zones, rebalance, drain, and heal damaged or
@@ -191,7 +191,9 @@ JAFARI_SERVER__TLS__KEY_FILE=/etc/letsencrypt/live/s3.example.com/privkey.pem
 
 ```bash
 JAFARI_ENCRYPTION__ENABLED=true
-JAFARI_ENCRYPTION__PROVIDER=local          # or vault (see [encryption.vault])
+JAFARI_ENCRYPTION__PROVIDER=local          # or vault, aws, gcp (see [encryption.*])
+JAFARI_ENCRYPTION__AWS__KEY_ID=alias/jafari-storage   # provider = aws: role credentials
+JAFARI_ENCRYPTION__GCP__KEY=projects/p/locations/l/keyRings/r/cryptoKeys/k   # provider = gcp
 ```
 
 **PostgreSQL and clusters.** One node can keep its metadata in SQLite
@@ -215,7 +217,8 @@ JAFARI_SECURITY__MASTER_KEY=…              # same on every node (seals shared 
 
 **Back up the master key.** It seals access-key secrets and, with the local
 key provider, the KEKs: encrypted objects are unreadable without it. With
-Vault, back up the Transit key instead.
+Vault, back up the Transit key instead; with AWS or Google Cloud KMS, never
+delete (or schedule deletion of) the key or its older versions.
 
 ## Repository layout
 
@@ -230,7 +233,7 @@ crates/
   storage-api        gateway: data/admin routers, connection handling, metrics
   storage-jtp        JTP resources (intents, manifests, delivery, graph, delta, uploads)
   storage-media      sandboxed Media Engine (libvips, FFmpeg)
-  storage-kms        key providers for encryption at rest (local keyring, Vault Transit)
+  storage-kms        key providers for encryption at rest (local keyring, Vault Transit, AWS KMS, GCP KMS)
   storage-cache      Smart Cache (L1 memory, L2 disk)
   storage-backends   S3-compatible client for external backends
   storage-cluster    placement, cluster, replication, self-healing, migrations

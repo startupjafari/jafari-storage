@@ -1,6 +1,6 @@
 [package]
 name = "storage-kms"
-description = "Jafari Storage key management: local KEK keyring and HashiCorp Vault Transit for envelope encryption"
+description = "Jafari Storage key management: local KEK keyring, HashiCorp Vault Transit, AWS KMS and Google Cloud KMS for envelope encryption"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,17 +13,28 @@ publish.workspace = true
 storage-core.workspace = true
 aes-gcm.workspace = true
 async-trait.workspace = true
+aws-credential-types.workspace = true
+aws-sigv4.workspace = true
 base64.workspace = true
+chrono.workspace = true
+crc32c.workspace = true
 getrandom.workspace = true
+metrics.workspace = true
+percent-encoding.workspace = true
+quick-xml.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] }
+ring.workspace = true
 rustls.workspace = true
 rustls-native-certs = "0.8"
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
 tempfile.workspace = true
 
 [lints]

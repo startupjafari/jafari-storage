@@ -3784,17 +3784,28 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "async-trait",
+ "aws-credential-types",
+ "aws-sigv4",
+ "axum",
  "base64 0.23.1",
+ "chrono",
+ "crc32c",
  "getrandom 0.4.3",
+ "metrics",
+ "percent-encoding",
+ "quick-xml",
  "reqwest",
+ "ring",
  "rustls 0.23.46",
  "rustls-native-certs",
+ "serde",
  "serde_json",
  "sha2",
  "storage-core",
  "tempfile",
  "tokio",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]

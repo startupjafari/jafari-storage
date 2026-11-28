@@ -235,16 +235,30 @@ async fn live() -> Json<serde_json::Value> {
 async fn ready(State(state): State<Shared>) -> Response {
     let metadata = state.core.metadata().ping().await;
     let capacity = state.core.blob_store().capacity().await;
-    let ok = metadata.is_ok() && capacity.is_ok();
+    // The KEK provider gates readiness only while new blobs are encrypted
+    // (without it, every write fails); otherwise it is reported.
+    let kms = match &state.keys {
+        Some(keys) => Some((keys.name(), keys.health().await)),
+        None => None,
+    };
+    let kms_ok = !state.encrypt || kms.as_ref().is_none_or(|(_, r)| r.is_ok());
+    let ok = metadata.is_ok() && capacity.is_ok() && kms_ok;
+    let mut checks = json!({
+        "metadata": metadata.map(|_| "ok".to_owned()).unwrap_or_else(|e| e.to_string()),
+        "storage": match capacity {
+            Ok(c) => json!({ "availableBytes": c.available_bytes, "totalBytes": c.total_bytes }),
+            Err(e) => json!(e.to_string()),
+        },
+    });
+    if let Some((provider, result)) = kms {
+        checks["kms"] = json!({
+            "provider": provider,
+            "status": result.map(|_| "ok".to_owned()).unwrap_or_else(|e| e.to_string()),
+        });
+    }
     let body = json!({
         "status": if ok { "ready" } else { "unavailable" },
-        "checks": {
-            "metadata": metadata.map(|_| "ok".to_owned()).unwrap_or_else(|e| e.to_string()),
-            "storage": match capacity {
-                Ok(c) => json!({ "availableBytes": c.available_bytes, "totalBytes": c.total_bytes }),
-                Err(e) => json!(e.to_string()),
-            },
-        }
+        "checks": checks,
     });
     let status = if ok {
         StatusCode::OK

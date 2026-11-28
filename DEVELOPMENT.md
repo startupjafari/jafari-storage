@@ -34,6 +34,19 @@ docker exec -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN=dev-root-token ja
 JAFARI_TEST_VAULT_ADDR=http://127.0.0.1:18200 JAFARI_TEST_VAULT_TOKEN=dev-root-token cargo test --workspace
 ```
 
+The AWS KMS and Google Cloud KMS providers are tested against in-process
+emulations of their APIs (and of STS, the container endpoint, IMDSv2, the
+OAuth token endpoint and the metadata server), so `cargo test -p
+storage-kms` needs nothing else. The AWS provider is also tested against
+LocalStack (provider unit test and the end-to-end test in `at_rest.rs`) when
+`JAFARI_TEST_AWS_KMS_ENDPOINT` is set:
+
+```bash
+docker run -d --name jafari-localstack -p 14566:4566 -e SERVICES=kms localstack/localstack:4.9
+JAFARI_TEST_AWS_KMS_ENDPOINT=http://127.0.0.1:14566 cargo test -p storage-kms against_localstack
+JAFARI_TEST_AWS_KMS_ENDPOINT=http://127.0.0.1:14566 cargo test -p s3-compatibility-tests --test at_rest aws_kms
+```
+
 ### PostgreSQL and clusters
 
 The metadata invariant tests, the whole S3 suite and the multi-node cluster
