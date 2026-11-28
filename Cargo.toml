@@ -74,6 +74,8 @@ figment = { version = "0.10.19", features = ["toml", "env"] }
 # Storage
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "postgres", "migrate", "macros"] }
 fs4 = { version = "1.1", features = ["sync"] }
+# Reed–Solomon erasure coding (GF(2^16), runtime SIMD detection, no unsafe in our code)
+reed-solomon-simd = "3.1"
 
 # Observability
 tracing = "0.1.44"

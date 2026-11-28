@@ -8,7 +8,8 @@
 //! <root>/
 //! ├── blobs/ab/cd/abcd…   immutable placed blobs, sharded by id (65 536 dirs max)
 //! ├── staging/<id>.tmp    in-flight writes (wiped on start-up recovery)
-//! └── quarantine/         blobs that failed verification
+//! ├── shards/ab/cd/<id>.<n>  shards of erasure-coded blobs (see [`shards`])
+//! └── quarantine/         blobs and shards that failed verification
 //! ```
 //!
 //! User-controlled strings (bucket names, object keys) **never** reach the
@@ -29,5 +30,6 @@ mod store;
 mod writer;
 
 pub mod framed;
+pub mod shards;
 pub use layout::Layout;
 pub use store::{Durability, FsBlobStore, FsBlobStoreConfig};

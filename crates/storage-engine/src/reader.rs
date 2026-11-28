@@ -169,66 +169,161 @@ fn integrity(blob_id: &BlobId, detail: impl Into<String>) -> StorageError {
 /// hands them over a small bounded channel (back-pressure; a dropped
 /// consumer stops the thread).
 pub(crate) async fn open_framed(request: FramedOpen) -> Result<ByteStream> {
+    let file = match std::fs::File::open(&request.path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(integrity(&request.blob_id, "blob file is missing"));
+        }
+        Err(err) => return Err(map_io(err)),
+    };
+    let len = file.metadata().map_err(map_io)?.len();
+    Ok(spawn_reader(move |tx| serve_framed(file, len, request, tx)))
+}
+
+type Sender = tokio::sync::mpsc::Sender<Result<Bytes, StorageError>>;
+
+/// Run `serve` on a blocking thread feeding a small bounded channel.
+fn spawn_reader<F>(serve: F) -> ByteStream
+where
+    F: FnOnce(&Sender) + Send + 'static,
+{
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Bytes, StorageError>>(4);
+    tokio::task::spawn_blocking(move || serve(&tx));
+    Box::pin(futures::stream::poll_fn(move |cx| rx.poll_recv(cx)))
+}
+
+/// The plaintext range a request reads, or an error sent to `tx`.
+fn requested(range: Option<ReadRange>, blob_size: u64, tx: &Sender) -> Option<(u64, u64)> {
+    match range {
+        Some(r) if r.offset.saturating_add(r.length) <= blob_size => Some((r.offset, r.length)),
+        Some(_) => {
+            let _ = tx.blocking_send(Err(StorageError::internal("read range exceeds blob size")));
+            None
+        }
+        None => Some((0, blob_size)),
+    }
+}
+
+/// Decode the requested range of the framed blob in `source` (`len`
+/// stored bytes) into `tx`, verifying the content digest on whole reads.
+fn serve_framed<R: std::io::Read + std::io::Seek>(
+    source: R,
+    len: u64,
+    request: FramedOpen,
+    tx: &Sender,
+) {
     let FramedOpen {
         blob_id,
-        path,
         blob_size,
         range,
         verify_blake3,
         key,
+        ..
     } = request;
-    let file = match std::fs::File::open(&path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(integrity(&blob_id, "blob file is missing"));
-        }
-        Err(err) => return Err(map_io(err)),
+    let fail = |detail: String| {
+        let _ = tx.blocking_send(Err(integrity(&blob_id, detail)));
     };
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Bytes, StorageError>>(4);
-    tokio::task::spawn_blocking(move || {
-        let fail = |detail: String| {
-            let _ = tx.blocking_send(Err(integrity(&blob_id, detail)));
-        };
-        let cipher = key.map(|k| crate::framed::Cipher::new(&k, blob_id.clone()));
-        let mut reader = match crate::framed::FramedReader::open(file, cipher) {
-            Ok(reader) => reader,
-            Err(err) => return fail(err.to_string()),
-        };
-        if reader.plaintext_size != blob_size {
-            return fail(format!(
-                "blob holds {} bytes, expected {blob_size}",
-                reader.plaintext_size
-            ));
+    let cipher = key.map(|k| crate::framed::Cipher::new(&k, blob_id.clone()));
+    let mut reader = match crate::framed::FramedReader::from_reader(source, len, cipher) {
+        Ok(reader) => reader,
+        Err(err) => return fail(err.to_string()),
+    };
+    if reader.plaintext_size != blob_size {
+        return fail(format!(
+            "blob holds {} bytes, expected {blob_size}",
+            reader.plaintext_size
+        ));
+    }
+    let Some((offset, length)) = requested(range, blob_size, tx) else {
+        return;
+    };
+    let mut hasher = verify_blake3
+        .filter(|_| range.is_none())
+        .map(|expected| (Blake3Hasher::new(), expected));
+    let result = reader.read_range(offset, length, |piece| {
+        if let Some((h, _)) = hasher.as_mut() {
+            h.update(&piece);
         }
-        let (offset, length) = match range {
-            Some(r) if r.offset.saturating_add(r.length) <= blob_size => (r.offset, r.length),
-            Some(_) => {
-                let _ =
-                    tx.blocking_send(Err(StorageError::internal("read range exceeds blob size")));
-                return;
-            }
-            None => (0, blob_size),
-        };
-        let mut hasher = verify_blake3
-            .filter(|_| range.is_none())
-            .map(|expected| (Blake3Hasher::new(), expected));
-        let result = reader.read_range(offset, length, |piece| {
-            if let Some((h, _)) = hasher.as_mut() {
-                h.update(&piece);
-            }
-            tx.blocking_send(Ok(Bytes::from(piece))).is_ok()
-        });
-        if let Err(err) = result {
+        tx.blocking_send(Ok(Bytes::from(piece))).is_ok()
+    });
+    if let Err(err) = result {
+        return fail(err.to_string());
+    }
+    if let Some((h, expected)) = hasher
+        && h.finalize().to_hex().to_string() != expected
+    {
+        fail("content hash mismatch".into());
+    }
+}
+
+/// Stream a blob whose stored bytes come from `source` (`len` bytes)
+/// instead of a local file: framed blobs are decoded block by block, raw
+/// blobs are read in `buffer_size` pieces. Only what the range needs is
+/// read from the source.
+pub(crate) fn open_source<R>(
+    source: R,
+    len: u64,
+    framed: bool,
+    request: FramedOpen,
+    buffer_size: usize,
+) -> ByteStream
+where
+    R: std::io::Read + std::io::Seek + Send + 'static,
+{
+    if framed {
+        return spawn_reader(move |tx| serve_framed(source, len, request, tx));
+    }
+    spawn_reader(move |tx| serve_raw(source, len, request, buffer_size, tx))
+}
+
+fn serve_raw<R: std::io::Read + std::io::Seek>(
+    mut source: R,
+    len: u64,
+    request: FramedOpen,
+    buffer_size: usize,
+    tx: &Sender,
+) {
+    let FramedOpen {
+        blob_id,
+        blob_size,
+        range,
+        verify_blake3,
+        ..
+    } = request;
+    let fail = |detail: String| {
+        let _ = tx.blocking_send(Err(integrity(&blob_id, detail)));
+    };
+    if len != blob_size {
+        return fail(format!("blob has {len} stored bytes, expected {blob_size}"));
+    }
+    let Some((offset, length)) = requested(range, blob_size, tx) else {
+        return;
+    };
+    let mut hasher = verify_blake3
+        .filter(|_| range.is_none())
+        .map(|expected| (Blake3Hasher::new(), expected));
+    if let Err(err) = source.seek(SeekFrom::Start(offset)) {
+        return fail(err.to_string());
+    }
+    let mut left = length;
+    while left > 0 {
+        let mut buf = vec![0u8; left.min(buffer_size.max(1) as u64) as usize];
+        if let Err(err) = source.read_exact(&mut buf) {
             return fail(err.to_string());
         }
-        if let Some((h, expected)) = hasher
-            && h.finalize().to_hex().to_string() != expected
-        {
-            fail("content hash mismatch".into());
+        left -= buf.len() as u64;
+        if let Some((h, _)) = hasher.as_mut() {
+            h.update(&buf);
         }
-    });
-    let stream = futures::stream::poll_fn(move |cx| rx.poll_recv(cx));
-    Ok(Box::pin(stream))
+        if tx.blocking_send(Ok(Bytes::from(buf))).is_err() {
+            return;
+        }
+    }
+    if let Some((h, expected)) = hasher
+        && h.finalize().to_hex().to_string() != expected
+    {
+        fail("content hash mismatch".into());
+    }
 }
 
 /// Decode a framed blob end to end; returns (size, BLAKE3) or the reason

@@ -187,9 +187,10 @@ impl<W: Write> FramedWriter<W> {
     }
 }
 
-/// Random access to a framed blob.
-pub struct FramedReader {
-    file: File,
+/// Random access to a framed blob, from a file or any other seekable
+/// source of the stored bytes (e.g. shards of an erasure-coded blob).
+pub struct FramedReader<R = File> {
+    file: R,
     cipher: Option<Cipher>,
     pub plaintext_size: u64,
     pub block_size: u64,
@@ -197,13 +198,21 @@ pub struct FramedReader {
     offsets: Vec<u64>,
 }
 
-impl FramedReader {
-    pub fn open(mut file: File, cipher: Option<Cipher>) -> io::Result<Self> {
+impl FramedReader<File> {
+    pub fn open(file: File, cipher: Option<Cipher>) -> io::Result<Self> {
         let len = file.metadata()?.len();
+        Self::from_reader(file, len, cipher)
+    }
+}
+
+impl<R: Read + Seek> FramedReader<R> {
+    /// Open the framed blob held by `file`, whose stored length is `len`.
+    pub fn from_reader(mut file: R, len: u64, cipher: Option<Cipher>) -> io::Result<Self> {
         if len < HEADER_LEN + FOOTER_LEN {
             return Err(corrupt("framed blob is truncated"));
         }
         let mut header = [0u8; HEADER_LEN as usize];
+        file.seek(SeekFrom::Start(0))?;
         file.read_exact(&mut header)?;
         if &header[..4] != MAGIC || header[4] != 1 {
             return Err(corrupt("not a JSB1 blob"));

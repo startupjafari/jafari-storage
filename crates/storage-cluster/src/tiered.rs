@@ -11,6 +11,7 @@
 //! also hands copies to other nodes before the write is acknowledged.
 //! Every copy is recorded in the placement registry.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -19,14 +20,15 @@ use futures::{StreamExt, TryStreamExt};
 use storage_cache::{L1Cache, L2Cache, L2Entry};
 use storage_core::errors::{Result, StorageError};
 use storage_core::ports::{
-    BlobHealth, BlobLocation, BlobStore, CapacityReport, Location, LocationState, MetadataStore,
-    NodeInfo, NodeState, ReadRange, StagedBlob, WriteOptions,
+    BlobHealth, BlobLocation, BlobStore, CapacityReport, ErasureLayout, Location, LocationState,
+    MetadataStore, NodeInfo, NodeState, ReadRange, StagedBlob, WriteOptions,
 };
 use storage_core::types::{BlobFormat, BlobHealthState, BlobId, ByteStream, Segment};
 use storage_engine::FsBlobStore;
 
 use crate::backends::BackendRegistry;
 use crate::client::PeerClient;
+use crate::erasure::{ErasureSettings, Policy};
 use crate::placement::{self, Candidate};
 use crate::view::{ClusterView, NodeIdentity};
 
@@ -43,6 +45,9 @@ pub struct TieredConfig {
     /// Remote blobs up to this size are read through L2 (larger ones are
     /// streamed from a node, or ranged from a backend when unframed).
     pub l2_max_item_bytes: u64,
+    /// Durability policies: full replicas or erasure coding, per storage
+    /// class (cluster mode only).
+    pub erasure: ErasureSettings,
 }
 
 /// A place to read a copy from.
@@ -245,6 +250,9 @@ impl TieredBlobStore {
         verify: bool,
     ) -> Result<ByteStream> {
         let locations = self.meta.blob_locations(&segment.blob_id).await?;
+        if let Some(layout) = self.coded_layout(&segment.blob_id, &locations).await? {
+            return self.open_erasure(segment, &layout, range, verify).await;
+        }
         let sources = self.sources(&segment.blob_id, &locations);
         if sources.is_empty() {
             return Err(if locations.iter().any(|l| l.location != self.me) {
@@ -334,6 +342,9 @@ impl TieredBlobStore {
             return Ok(found);
         }
         let locations = self.meta.blob_locations(&segment.blob_id).await?;
+        if let Some(layout) = self.coded_layout(&segment.blob_id, &locations).await? {
+            return self.erasure_stored(segment, &layout).await;
+        }
         let sources = self.sources(&segment.blob_id, &locations);
         let entry = self.l2_copy(segment, &sources).await?;
         let file = tokio::fs::File::open(&entry.path)
@@ -381,6 +392,22 @@ impl TieredBlobStore {
             )
             .await?;
         Ok(len)
+    }
+
+    /// The layout of an erasure-coded blob that has no healthy full copy
+    /// on a node (shards are read before backend copies).
+    pub async fn coded_layout(
+        &self,
+        blob: &BlobId,
+        locations: &[BlobLocation],
+    ) -> Result<Option<ErasureLayout>> {
+        if locations
+            .iter()
+            .any(|l| l.location.is_node() && l.state == LocationState::Ok)
+        {
+            return Ok(None);
+        }
+        self.meta.erasure_layout(blob).await
     }
 
     /// Replace a missing or damaged local copy from another copy. True when
@@ -493,6 +520,13 @@ impl BlobStore for TieredBlobStore {
     }
 
     async fn place(&self, staged: &StagedBlob) -> Result<()> {
+        if self.config.cluster
+            && let Policy::Erasure { data, parity } =
+                self.config.erasure.policy(staged.storage_class.as_deref())
+            && staged.stored_size >= self.config.erasure.min_bytes
+        {
+            return self.place_erasure(staged, data, parity).await;
+        }
         self.local.place(staged).await?;
         self.meta
             .put_location(&staged.blob_id, &self.me, LocationState::Ok)
@@ -543,6 +577,7 @@ impl BlobStore for TieredBlobStore {
         self.l1.remove(blob_id);
         self.l2.remove(blob_id);
         self.local.delete(blob_id).await?;
+        self.delete_shards(blob_id).await;
         let locations = match self.meta.blob_locations(blob_id).await {
             Ok(l) => l,
             Err(err) => {
@@ -577,6 +612,23 @@ impl BlobStore for TieredBlobStore {
 
     async fn verify(&self, segment: &Segment) -> Result<BlobHealth> {
         let locations = self.meta.blob_locations(&segment.blob_id).await?;
+        if let Some(layout) = self.coded_layout(&segment.blob_id, &locations).await? {
+            // Each node verifies its own shards; the blob is readable while
+            // enough shards are healthy.
+            let healthy: HashSet<u16> = self
+                .meta
+                .blob_shards(&segment.blob_id)
+                .await?
+                .iter()
+                .filter(|s| s.state == LocationState::Ok)
+                .map(|s| s.shard)
+                .collect();
+            return Ok(if healthy.len() >= usize::from(layout.data_shards) {
+                BlobHealth::Healthy
+            } else {
+                BlobHealth::Missing
+            });
+        }
         let local_expected =
             locations.is_empty() || locations.iter().any(|l| l.location == self.me);
         if !local_expected {

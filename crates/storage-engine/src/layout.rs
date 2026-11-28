@@ -32,6 +32,11 @@ impl Layout {
         self.root.join("quarantine")
     }
 
+    /// Shards of erasure-coded blobs (`shards/ab/cd/<id>.<n>`).
+    pub fn shards_dir(&self) -> PathBuf {
+        self.root.join("shards")
+    }
+
     /// `blobs/ab/cd/abcd…` — two levels of 256-way sharding keep directories small.
     pub fn blob_path(&self, id: &BlobId) -> PathBuf {
         let id = id.as_str();
@@ -48,7 +53,12 @@ impl Layout {
 
     /// Create the directory skeleton, including the 256 first-level shards.
     pub fn initialize(&self) -> io::Result<()> {
-        for dir in [self.blobs_dir(), self.staging_dir(), self.quarantine_dir()] {
+        for dir in [
+            self.blobs_dir(),
+            self.staging_dir(),
+            self.quarantine_dir(),
+            self.shards_dir(),
+        ] {
             fs::create_dir_all(&dir)?;
         }
         let blobs = self.blobs_dir();

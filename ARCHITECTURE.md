@@ -41,7 +41,7 @@ processes later without changing the core.
 | `storage-kms` | Key providers for envelope encryption: local keyring (KEKs sealed by the master key), HashiCorp Vault Transit, AWS KMS, Google Cloud KMS | core |
 | `storage-cache` | Smart Cache: L1 (memory, frequency admission) and L2 (disk copies of remote blobs, single-flight, pinned LRU) | core, engine |
 | `storage-backends` | S3-compatible client for external backends (AWS S3, R2, MinIO, another Jafari node) | core |
-| `storage-cluster` | Placement: rendezvous placement across zones, the signed internal API, `TieredBlobStore`, replication, rebalancing, self-healing, orphan sweeps, residency, migrations | core, engine, cache, backends, auth |
+| `storage-cluster` | Placement: rendezvous placement across zones, the signed internal API, `TieredBlobStore`, replication and erasure coding, rebalancing, self-healing, orphan sweeps, residency, migrations | core, engine, cache, backends, auth |
 | `storage-metadata` | `SqliteMetadataStore` and `PgMetadataStore`: schema, paired migrations, transactional operations, full-text index | core |
 | `storage-auth` | SigV4 (header, presigned, `aws-chunked`), sealed secrets, credential cache, policies | core |
 | `storage-s3` | S3 routing, operation handlers, XML, error mapping | core, auth, checksum |
@@ -130,6 +130,7 @@ blob rolled back by a stale-pending sweep can never be committed later.
 <data_dir>/
 ├── blobs/ab/cd/<32-hex blob id>   immutable blobs, 2-level sharding
 ├── staging/<blob id>.tmp          in-flight writes only
+├── shards/ab/cd/<blob id>.<n>     shards of erasure-coded blobs (cluster)
 ├── quarantine/<blob id>[.<ms>]    corrupted blobs moved aside by the scrubber
 ├── cache/ab/<blob id>             L2: stored copies of remote blobs (disposable)
 ├── metadata/jafari.db             SQLite (WAL; not used with PostgreSQL)
@@ -250,6 +251,7 @@ tenants ─┬─ users ── access_keys (sealed secret, role, bucket scope)
             intent_policies (versions) · jobs (idempotent intent work)
             outbox_events (transactional outbox)
             nodes · blob_locations (copies per node/backend) · leases
+            blob_erasure (K, M, cell size) · blob_shards (shard per node)
             backends · migrations · search_documents (+ full-text index)
 ```
 
@@ -684,6 +686,9 @@ cluster secret (5-minute window):
 | `GET /internal/v1/blobs/{id}?offset&length&verify` | plaintext of the local copy |
 | `PUT /internal/v1/blobs/{id}` | receive a copy: staged, verified, placed, recorded |
 | `DELETE /internal/v1/blobs/{id}` | drop the local copy (record first, then file) |
+| `GET /internal/v1/shards/{id}/{n}?from&count` | records (cell + tag) of a local shard, checked first; whole shard without a range |
+| `PUT /internal/v1/shards/{id}/{n}` | receive a shard: staged, every cell verified, placed, recorded |
+| `DELETE /internal/v1/shards/{id}/{n}` | drop a local shard (record first, then file) |
 
 * **Placement.** The nodes that should hold a blob are the top
   `cluster.replicas` of a weighted rendezvous hash over the eligible nodes
@@ -718,6 +723,111 @@ cluster secret (5-minute window):
   (same jurisdiction first) before the write is acknowledged; with 1 the
   local copy is durable on acknowledgement and replicas follow within a
   pass.
+
+### Erasure coding
+
+Full replicas are the default. A storage class can instead be
+**erasure-coded** with Reed–Solomon (`ec:K+M`, codec `reed-solomon-simd`):
+
+```toml
+[cluster]
+durability = "replicas"          # classes not listed below
+erasure_min_bytes = 1048576      # smaller blobs stay replicated
+erasure_cell_kib = 256
+erasure_write_extra = 1          # write quorum = K + 1 shards
+
+[cluster.storage_classes]
+STANDARD_IA = "ec:4+2"           # chosen per object with x-amz-storage-class
+```
+
+The policy is chosen per **S3 storage class**, because the class travels
+with every write (PutObject, UploadPart; `WriteOptions.storage_class`) at
+no extra lookup, and it is how S3 clients already pick cost against
+durability. The layout is a property of the blob, fixed when it is first
+written: a deduplicated reference or a CopyObject to another class shares
+the existing blob as it is, and changing the configuration affects new
+blobs only (no transcoding of existing ones).
+
+**Layout.** Erasure coding works on the **stored bytes** — after
+compression and encryption — so compression, encryption and dedup are
+unchanged and no node ever holds plaintext of an encrypted blob. The
+stored bytes are cut into stripes of `K` cells of `erasure_cell_kib`
+(the last stripe zero-padded); each stripe gets `M` parity cells. Shard
+`i` holds cell `i` of every stripe, each cell followed by a 32-byte
+BLAKE3 tag (derive-key mode) over blob id, shard index, stripe and cell:
+
+```text
+stored bytes   │ stripe 0: c0 c1 c2 c3 │ stripe 1: c0 c1 c2 c3 │ …
+shard i file   │ cell(i,0) tag │ cell(i,1) tag │ …     shards/ab/cd/<id>.<i>
+               shards 0..K = data (read without decoding), K..K+M = parity
+```
+
+`blob_erasure` (migration 0014) records `K`, `M`, the cell size and the
+stored size; `blob_shards` records where each shard lives (node, state,
+last verification), like `blob_locations` does for copies. A coded blob
+has no `blob_locations` rows on nodes (a backend copy made by a
+migration is fine).
+
+**Failure tolerance.** Any `K` of the `K + M` shards rebuild the blob, so
+it survives the loss of any `M` shard holders, at a storage cost of
+`(K + M) / K` (4+2: 1.5×, 8+3: 1.375×) against `R`× for `R` replicas
+surviving `R − 1` losses. Shards always go to **distinct nodes**; zones
+take turns (ordered by their best node's rendezvous rank), so they hold
+`⌈(K+M)/Z⌉` or `⌊(K+M)/Z⌋` shards each over `Z` zones. Losing a whole
+zone is survivable when no zone holds more than `M` shards, i.e. when
+`⌈(K+M)/Z⌉ ≤ M` — 4+2 needs 3 zones, 8+3 needs 4. With fewer than `K + M`
+eligible nodes a write stores what it can (at least the quorum) and the
+blob counts as degraded until nodes join.
+
+**Write.** `place()` reads the staged file one stripe at a time, encodes
+it and streams each shard's records to its node concurrently (one
+bounded channel per shard; memory ≈ a few stripes whatever the blob
+size). Each receiver writes to staging, verifies every tag and the size,
+renames into place and records the shard. The write is acknowledged once
+`K + erasure_write_extra` shards are stored (capped at `K + M`); fewer
+fail the write with 503 and the stored shards are deleted. The staged
+file is never placed, so no full copy remains.
+
+**Read.** `open()` hands the engine a `Read + Seek` view of the stored
+bytes (`EcSource`), so framed blobs decode and decrypt block by block
+exactly as from a file. A stripe is fetched when the read reaches it:
+the `K` data cells first (no decoding when they are healthy), parity
+cells only for cells that are missing, unreachable or fail their tag —
+a corrupt cell is never decoded. Range reads fetch only the stripes they
+cover; whole reads are verified against the blob's BLAKE3 as usual. A
+holder that finds a bad cell on its disk answers 422, quarantines the
+shard and marks it damaged; the reader takes another shard.
+
+**Repair and rebalancing** (`erasure_pass`, in the replication loop and
+under its byte budget). For each coded blob the live shard holder ranked
+first coordinates. A shard without a healthy holder on an eligible node
+(lost with a dead node, damaged, or on a draining or disallowed node)
+gets a new node that holds no shard of the blob yet, in the least loaded
+zone (avoiding nodes that just damaged a shard): a healthy shard is
+copied as it is, a lost one is rebuilt from any `K` others and streamed
+to its node. Once every shard has its holder, the other records are
+dropped (draining, dead, damaged, doubles). Fewer than `K` healthy
+shards cannot be repaired and are reported as unavailable.
+
+**Self-healing** (`verify_shards_pass`, in the verify loop). Each node
+re-reads its own shards (least recently verified first); a damaged or
+missing shard is quarantined, marked damaged and rebuilt in place from
+the others. Only when fewer than `K` healthy shards remain does the blob
+itself become damaged.
+
+**Orphans and GC.** Deleting a blob deletes every shard (records go with
+the blob). The local orphan sweep removes shard files of blobs that are
+gone or not coded, and files of shards held elsewhere; an unrecorded
+shard nobody else holds is adopted if it verifies.
+
+**Trade-offs.** Coding saves space and tolerates more failures per byte
+than replicas, but a read touches `K` nodes instead of one, a degraded
+read decodes, and a repair reads `K` shards to rebuild one. Small blobs
+stay replicated (`erasure_min_bytes`): below a few stripes the padding
+and per-shard overhead outweigh the savings. Not done yet: transcoding
+existing blobs when a class's policy changes, and Portable Objects
+`move` keeps the shards of coded blobs (they are copied to the backend;
+recall leaves readable shards in place).
 
 ### Portable Objects
 

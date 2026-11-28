@@ -61,7 +61,10 @@ JAFARI_TEST_POSTGRES_URL=postgres://postgres:jafari@127.0.0.1:15432/postgres car
 
 `crates/storage-cluster/tests/cluster.rs` exercises replication,
 self-healing, failover and draining with three in-process nodes and needs
-no PostgreSQL.
+no PostgreSQL. `crates/storage-cluster/tests/erasure.rs` does the same for
+erasure coding (`ec:4+2` over eight nodes in four zones: degraded and
+range reads, corrupt shards, repair, draining, write quorum) on SQLite,
+and again on PostgreSQL when `JAFARI_TEST_POSTGRES_URL` is set.
 
 ### Console
 

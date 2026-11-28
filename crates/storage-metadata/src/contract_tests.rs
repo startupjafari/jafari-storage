@@ -391,6 +391,7 @@ contract_tests!(
     listing_uses_byte_order,
     concurrent_writers_keep_invariants,
     placement_registry,
+    erasure_registry,
     leases_have_one_holder_under_contention,
     full_text_and_vectors,
     variants_keep_their_own_format,
@@ -1736,6 +1737,124 @@ async fn placement_registry(backend: Backend) {
     raw.set_blob_state(&a, "deleting").await;
     store.purge_blobs(std::slice::from_ref(&a)).await.unwrap();
     assert!(store.blob_locations(&a).await.unwrap().is_empty());
+}
+
+/// Erasure-coded blobs: layout, shard locations, verification order,
+/// paging, adoption and cascade on purge (migration 0014).
+async fn erasure_registry(backend: Backend) {
+    use storage_core::StorageError;
+    use storage_core::ports::{ErasureLayout, Location, LocationState};
+
+    let (store, raw) = open_store(&backend).await;
+    let store = store.as_ref();
+    let coded = active_blob(store, 3000).await;
+    let plain = active_blob(store, 10).await;
+    let layout = ErasureLayout {
+        data_shards: 4,
+        parity_shards: 2,
+        cell_size: 1024,
+        stored_size: 3000,
+    };
+    assert_eq!(layout.stripes(), 1);
+    assert_eq!(store.erasure_layout(&coded).await.unwrap(), None);
+    // A shard needs its layout first.
+    let n1 = Location::Node("n1".into());
+    let n2 = Location::Node("n2".into());
+    let err = store
+        .put_shard(&coded, 0, &n1, LocationState::Ok)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, StorageError::BlobUnavailable { .. }),
+        "{err:?}"
+    );
+    store.put_erasure_layout(&coded, &layout).await.unwrap();
+    store.put_erasure_layout(&coded, &layout).await.unwrap(); // idempotent
+    let other = ErasureLayout {
+        parity_shards: 3,
+        ..layout
+    };
+    assert!(store.put_erasure_layout(&coded, &other).await.is_err());
+    assert_eq!(store.erasure_layout(&coded).await.unwrap(), Some(layout));
+    let err = store
+        .put_erasure_layout(&BlobId::generate(), &layout)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, StorageError::BlobUnavailable { .. }),
+        "{err:?}"
+    );
+
+    for shard in 0..6u16 {
+        let at = if shard % 2 == 0 { &n1 } else { &n2 };
+        store
+            .put_shard(&coded, shard, at, LocationState::Ok)
+            .await
+            .unwrap();
+    }
+    // A shard moving: briefly on two nodes; re-recording keeps one row.
+    store
+        .put_shard(&coded, 0, &n2, LocationState::Ok)
+        .await
+        .unwrap();
+    store
+        .put_shard(&coded, 0, &n2, LocationState::Damaged)
+        .await
+        .unwrap();
+    let shards = store.blob_shards(&coded).await.unwrap();
+    assert_eq!(shards.len(), 7);
+    assert_eq!((shards[0].shard, &shards[0].location), (0, &n1));
+    assert_eq!(shards[1].state, LocationState::Damaged);
+    assert!(store.remove_shard(&coded, 0, &n2).await.unwrap());
+    assert!(!store.remove_shard(&coded, 0, &n2).await.unwrap());
+
+    // Verification order per location: never verified first.
+    store
+        .mark_shard_verified(&coded, 0, &n1, LocationState::Ok, Utc::now())
+        .await
+        .unwrap();
+    let due = store
+        .shard_verify_candidates(&n1, Utc::now() - Duration::hours(1), 10)
+        .await
+        .unwrap();
+    let mut due_shards: Vec<u16> = due.iter().map(|c| c.shard).collect();
+    due_shards.sort();
+    assert_eq!(due_shards, vec![2, 4]);
+    assert_eq!(due[0].layout, layout);
+    assert_eq!(due[0].blob.id, coded);
+    let due = store
+        .shard_verify_candidates(&n1, Utc::now() + Duration::seconds(1), 10)
+        .await
+        .unwrap();
+    assert_eq!(due.len(), 3);
+    assert_eq!(due.last().unwrap().shard, 0, "verified last");
+
+    // Paging over erasure-coded blobs only.
+    let page = store.erasure_blobs(None, 10).await.unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].blob.id, coded);
+    assert_eq!(page[0].shards.len(), 6);
+    assert!(
+        store
+            .erasure_blobs(Some(&coded), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Start-up adoption never gives a coded blob a full copy.
+    assert_eq!(store.adopt_unlocated_blobs(&n1).await.unwrap(), 1);
+    assert!(store.blob_locations(&coded).await.unwrap().is_empty());
+    assert_eq!(store.blob_locations(&plain).await.unwrap().len(), 1);
+
+    // Layout and shards go with their blob.
+    raw.set_blob_state(&coded, "deleting").await;
+    store
+        .purge_blobs(std::slice::from_ref(&coded))
+        .await
+        .unwrap();
+    assert!(store.blob_shards(&coded).await.unwrap().is_empty());
+    assert_eq!(store.erasure_layout(&coded).await.unwrap(), None);
 }
 
 /// Nodes racing for one lease: exactly one holds it.

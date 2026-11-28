@@ -145,6 +145,7 @@ pub(crate) async fn stage(
             format,
             key: wrapped,
             stored_size: d.stored,
+            storage_class: options.storage_class.clone(),
         }),
         Err(err) => {
             remove_quietly(path).await;

@@ -19,6 +19,10 @@ use crate::placement::{self, Candidate};
 use crate::residency::ResidencyIndex;
 use crate::tiered::TieredBlobStore;
 
+pub use crate::ec_workers::{
+    ErasureReport, ShardVerifyReport, erasure_pass, shard_orphan_pass, verify_shards_pass,
+};
+
 /// Register this node (with its free space) and refresh the cluster view.
 pub async fn heartbeat(
     store: &TieredBlobStore,
@@ -312,7 +316,9 @@ pub async fn local_orphan_pass(store: &TieredBlobStore, grace: Duration) -> Resu
             .iter()
             .filter(|l| l.location.is_node() && l.state == LocationState::Ok)
             .count();
-        if healthy_nodes >= replicas {
+        // Erasure-coded blobs live in shards; a full file is never adopted.
+        let coded = healthy_nodes == 0 && meta.erasure_layout(&id).await?.is_some();
+        if healthy_nodes >= replicas || coded {
             store.local().delete(&id).await?;
             report.removed += 1;
         } else if BlobStore::verify(store.local().as_ref(), &blob.segment()).await?
@@ -322,6 +328,10 @@ pub async fn local_orphan_pass(store: &TieredBlobStore, grace: Duration) -> Resu
             report.adopted += 1;
         }
     }
+    let (files, removed, adopted) = shard_orphan_pass(store, grace).await?;
+    report.files += files;
+    report.removed += removed;
+    report.adopted += adopted;
     Ok(report)
 }
 

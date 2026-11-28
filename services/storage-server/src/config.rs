@@ -904,4 +904,39 @@ mod tests {
             assert!(config.validate().is_err(), "{bad}");
         }
     }
+
+    #[test]
+    fn durability_policies_per_storage_class() {
+        use storage_cluster::erasure::Policy;
+        let mut config = Config::default();
+        config
+            .cluster
+            .storage_classes
+            .insert("STANDARD_IA".into(), "ec:4+2".into());
+        config.validate().unwrap();
+        let settings = config.cluster.erasure_settings().unwrap();
+        assert_eq!(settings.default, Policy::Replicas);
+        assert_eq!(
+            settings.policy(Some("STANDARD_IA")),
+            Policy::Erasure { data: 4, parity: 2 }
+        );
+        assert_eq!(settings.cell_size, 256 * 1024);
+        for (class, policy) in [("STANDARD_IA", "ec:0+2"), ("bad class", "ec:4+2")] {
+            let mut config = Config::default();
+            config
+                .cluster
+                .storage_classes
+                .insert(class.into(), policy.into());
+            assert!(config.validate().is_err(), "{class} {policy}");
+        }
+        let mut config = Config::default();
+        config.cluster.durability = "replicas:5".into();
+        assert!(
+            config.validate().is_err(),
+            "replica counts come from replicas"
+        );
+        let mut config = Config::default();
+        config.cluster.erasure_cell_kib = 1;
+        assert!(config.validate().is_err());
+    }
 }

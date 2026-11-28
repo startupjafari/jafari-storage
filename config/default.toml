@@ -277,6 +277,21 @@ verify_batch = 200
 verify_max_age_hours = 168
 orphan_sweep_hours = 6
 orphan_grace_secs = 3600
+# Durability policy: "replicas" (`replicas` full copies) or "ec:K+M"
+# (Reed–Solomon: K data + M parity shards on K+M distinct nodes, spread
+# over zones; survives the loss of any M nodes at (K+M)/K storage).
+# `durability` applies to storage classes not listed in
+# [cluster.storage_classes]. Erasure coding needs at least K + write
+# extra live nodes to accept a write, and K+M to place every shard.
+durability = "replicas"
+erasure_min_bytes = 1048576   # smaller blobs stay replicated
+erasure_cell_kib = 256        # stripe = K cells; memory per write ≈ 2·(K+M) cells
+erasure_write_extra = 1       # shards beyond K stored before a write is acknowledged
+
+[cluster.storage_classes]
+# Per S3 storage class (x-amz-storage-class), e.g.:
+# STANDARD_IA = "ec:4+2"
+# GLACIER_IR = "ec:8+3"
 
 [cluster.tls]
 enabled = false

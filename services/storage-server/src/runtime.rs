@@ -400,6 +400,7 @@ impl Runtime {
                     1
                 },
                 l2_max_item_bytes: config.cache.l2_max_item_bytes,
+                erasure: cluster.erasure_settings()?,
             },
             view,
             peers,
@@ -533,15 +534,26 @@ impl Runtime {
         Ok(report)
     }
 
-    /// A pending blob this node placed (it has a local copy record).
+    /// A pending blob this node placed (it has a local copy or shard
+    /// record). Pending blobs of writes that died before recording
+    /// anything here are removed by the stale-pending sweep.
     async fn pending_is_mine(&self, blob: &storage_core::types::BlobId) -> anyhow::Result<bool> {
         let me = Location::Node(self.config.cluster.node_id.clone());
-        Ok(self
+        let copy = self
             .metadata
             .blob_locations(blob)
             .await?
             .iter()
-            .any(|l| l.location == me && l.state == LocationState::Ok))
+            .any(|l| l.location == me && l.state == LocationState::Ok);
+        if copy {
+            return Ok(true);
+        }
+        Ok(self
+            .metadata
+            .blob_shards(blob)
+            .await?
+            .iter()
+            .any(|s| s.location == me))
     }
 
     /// Provision bootstrap owner credentials from configuration, if set.

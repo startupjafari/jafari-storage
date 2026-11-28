@@ -485,6 +485,7 @@ fn spawn_placement(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cance
         let rt = runtime.clone();
         let stop = shutdown.clone();
         let mut cursor: Option<storage_core::types::BlobId> = None;
+        let mut ec_cursor: Option<storage_core::types::BlobId> = None;
         tracker.spawn(every(
             Duration::from_secs(cluster.replication_interval_secs.max(1)),
             shutdown.clone(),
@@ -523,6 +524,32 @@ fn spawn_placement(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cance
                         break;
                     }
                 }
+                // Erasure-coded blobs: rebuild lost shards, move shards
+                // off draining nodes, trim stale records (same budget).
+                loop {
+                    if budget == 0 || stop.is_cancelled() {
+                        break;
+                    }
+                    let report = workers::erasure_pass(
+                        &rt.placement,
+                        &residency,
+                        ec_cursor.as_ref(),
+                        c.replication_batch.max(1),
+                        budget,
+                    )
+                    .await?;
+                    budget = budget.saturating_sub(report.bytes);
+                    ec_cursor = report.next.clone();
+                    if report.rebuilt + report.moved + report.trimmed > 0
+                        || report.degraded + report.unavailable > 0
+                    {
+                        tracing::info!(?report, "erasure repair pass");
+                    }
+                    metrics::gauge!("jafari_erasure_degraded_blobs").set(report.degraded as f64);
+                    if ec_cursor.is_none() {
+                        break;
+                    }
+                }
                 Ok(())
             },
         ));
@@ -551,6 +578,15 @@ fn spawn_placement(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cance
                 .await?;
                 if report.healed + report.damaged > 0 {
                     tracing::warn!(?report, "verified local copies");
+                }
+                let report = workers::verify_shards_pass(
+                    &rt.placement,
+                    Duration::from_secs(c.verify_max_age_hours * 3600),
+                    c.verify_batch.max(1),
+                )
+                .await?;
+                if report.healed + report.damaged > 0 {
+                    tracing::warn!(?report, "verified local shards");
                 }
                 Ok(())
             },

@@ -82,6 +82,8 @@ pub(crate) struct IngestHints<'a> {
     pub content_type: Option<&'a str>,
     /// Look for an identical blob in the tenant.
     pub dedup: bool,
+    /// S3 storage class (placement maps it to a durability policy).
+    pub storage_class: Option<&'a str>,
 }
 
 /// Whether content of this type is worth compressing. Media and archives
@@ -252,6 +254,7 @@ impl StorageCore {
             compute_sha256: integrity.sha256.is_some(),
             checksum: integrity.checksum.as_ref().map(|c| c.algorithm),
             compressible: compressible_type(hints.content_type),
+            storage_class: hints.storage_class.map(str::to_owned),
         };
         let staged = self.blobs.stage(body, options).await?;
 

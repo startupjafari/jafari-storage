@@ -1,10 +1,12 @@
 //! Stage 5 configuration: cluster, Smart Cache, search, Portable Objects.
 
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
+use storage_cluster::erasure::{ErasureSettings, Policy};
 
 use super::{Secret, TlsConfig};
 
@@ -55,6 +57,48 @@ pub struct ClusterConfig {
     pub orphan_sweep_hours: u64,
     /// Files younger than this are never treated as orphans.
     pub orphan_grace_secs: u64,
+    /// Durability policy of storage classes not in `storage_classes`:
+    /// `replicas` or `ec:K+M`.
+    pub durability: String,
+    /// Durability policy per S3 storage class.
+    pub storage_classes: BTreeMap<String, String>,
+    /// Blobs smaller than this (stored bytes) stay replicated.
+    pub erasure_min_bytes: u64,
+    /// Bytes per erasure-coding cell, in KiB.
+    pub erasure_cell_kib: u32,
+    /// Shards beyond K written before an erasure-coded write is
+    /// acknowledged (capped at M).
+    pub erasure_write_extra: u16,
+}
+
+impl ClusterConfig {
+    /// The durability policies, validated.
+    pub fn erasure_settings(&self) -> anyhow::Result<ErasureSettings> {
+        let parse = |raw: &str| Policy::parse(raw, self.replicas).map_err(anyhow::Error::msg);
+        let mut classes = HashMap::new();
+        for (class, policy) in &self.storage_classes {
+            if class.is_empty()
+                || class.len() > 64
+                || !class.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+            {
+                bail!("cluster.storage_classes: invalid storage class {class:?}");
+            }
+            classes.insert(
+                class.clone(),
+                parse(policy).with_context(|| format!("cluster.storage_classes.{class}"))?,
+            );
+        }
+        if !(4..=4096).contains(&self.erasure_cell_kib) {
+            bail!("cluster.erasure_cell_kib must be between 4 and 4096");
+        }
+        Ok(ErasureSettings {
+            default: parse(&self.durability).context("cluster.durability")?,
+            classes,
+            min_bytes: self.erasure_min_bytes,
+            cell_size: self.erasure_cell_kib * 1024,
+            write_extra: self.erasure_write_extra,
+        })
+    }
 }
 
 impl Default for ClusterConfig {
@@ -82,6 +126,11 @@ impl Default for ClusterConfig {
             verify_max_age_hours: 168,
             orphan_sweep_hours: 6,
             orphan_grace_secs: 3600,
+            durability: "replicas".into(),
+            storage_classes: BTreeMap::new(),
+            erasure_min_bytes: 1024 * 1024,
+            erasure_cell_kib: 256,
+            erasure_write_extra: 1,
         }
     }
 }
@@ -212,6 +261,14 @@ pub(super) fn validate(config: &super::Config) -> anyhow::Result<()> {
                  and keys/kek directory; prefer provider = vault, aws or gcp"
             );
         }
+    }
+    let erasure = c.erasure_settings()?;
+    if !c.enabled
+        && std::iter::once(&erasure.default)
+            .chain(erasure.classes.values())
+            .any(|p| *p != Policy::Replicas)
+    {
+        tracing::warn!("erasure-coding policies only apply in a cluster (cluster.enabled = true)");
     }
     let s = &config.search;
     match s.embedder.as_str() {
