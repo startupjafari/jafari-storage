@@ -357,6 +357,7 @@ export const ru: Messages = {
       'access-key': 'ключ доступа',
       'oidc-user': 'пользователь OIDC',
       'oidc-group': 'группа OIDC',
+      'admin-user': 'пользователь консоли',
     },
     plane: {
       admin: 'плоскость управления',
@@ -950,6 +951,7 @@ export const ru: Messages = {
     principalHintUser:
       'Идентификатор пользователя (subject) в том виде, в каком его передаёт провайдер удостоверений (настроенный claim, по умолчанию «sub»).',
     principalHintGroup: 'Имя группы точно так, как оно приходит в claim групп ID-токена.',
+    principalHintAdminUser: 'Имя входа пользователя консоли (страница «Пользователи»), например ops-alice.',
     errorRole: 'Выберите роль.',
     errorPrincipal: 'Укажите субъекта.',
     bound: 'Роль {role} привязана к {principal}',

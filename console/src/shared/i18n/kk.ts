@@ -274,6 +274,7 @@ export const kk: Messages = {
       'access-key': 'қатынау кілті',
       'oidc-user': 'OIDC пайдаланушысы',
       'oidc-group': 'OIDC тобы',
+      'admin-user': 'консоль пайдаланушысы',
     },
     plane: {
       admin: 'басқару жазықтығы',
@@ -793,6 +794,7 @@ export const kk: Messages = {
     principalHintUser:
       'Пайдаланушының сәйкестендіру провайдері жіберетін subject мәні (бапталған claim, әдепкіде «sub»).',
     principalHintGroup: 'ID-токеннің топтар claim-ында қалай келсе, топ атауы дәл солай.',
+    principalHintAdminUser: 'Консоль пайдаланушысының кіру аты («Пайдаланушылар» беті), мысалы ops-alice.',
     errorRole: 'Рөлді таңдаңыз.',
     errorPrincipal: 'Субъектіні көрсетіңіз.',
     bound: '{role} рөлі {principal} субъектісіне байланыстырылды',

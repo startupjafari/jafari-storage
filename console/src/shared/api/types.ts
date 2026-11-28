@@ -233,12 +233,19 @@ export interface CreatedKey {
 /** How this node lets people sign in (unauthenticated). */
 export interface AuthConfig {
   tokenLogin: boolean
+  /** Username and password accounts (admin users); older nodes do not send it. */
+  passwordLogin?: boolean
   oidc: { displayName: string; loginUrl: string } | null
 }
 
-/** The signed-in identity: the admin token, or a person signed in through OIDC. */
+export type IdentityKind = 'admin-token' | 'oidc' | 'password'
+
+/**
+ * The signed-in identity: the node's admin token, a person signed in through OIDC, or an
+ * admin user signed in with a username and password.
+ */
 export interface WhoAmI {
-  kind: 'admin-token' | 'oidc'
+  kind: IdentityKind
   id: string | null
   name: string | null
   groups: string[]
@@ -262,7 +269,35 @@ export interface RbacAction {
   scopable: boolean
 }
 
-export type PrincipalKind = 'access-key' | 'oidc-user' | 'oidc-group'
+export type PrincipalKind = 'access-key' | 'oidc-user' | 'oidc-group' | 'admin-user'
+
+/** The signed-in account (`GET /admin/v1/account`). */
+export interface Account {
+  kind: IdentityKind
+  username: string | null
+  displayName: string | null
+  createdAt: string | null
+  lastLoginAt: string | null
+  passwordChangedAt: string | null
+  canChangePassword: boolean
+  canEditProfile: boolean
+}
+
+/** A console user who signs in with a username and password. */
+export interface AdminUser {
+  username: string
+  displayName: string | null
+  disabled: boolean
+  createdAt: string
+  lastLoginAt: string | null
+  passwordChangedAt: string | null
+  roles: string[]
+}
+
+export interface UsersPage {
+  users: AdminUser[]
+  next: string | null
+}
 
 export interface RbacVocabulary {
   actions: RbacAction[]

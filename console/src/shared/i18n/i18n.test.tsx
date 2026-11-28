@@ -19,6 +19,7 @@ import { kk } from './kk'
 /** Latin words Russian and Kazakh texts may contain: names, protocols, codes, examples, markup. */
 const ALLOWED_LATIN = [
   'Jafari',
+  'ops-alice',
   'Technologies',
   'Storage',
   'Smart',

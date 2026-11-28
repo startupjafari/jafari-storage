@@ -7,12 +7,15 @@ import { translate } from 'shared/i18n'
 export class ApiError extends Error {
   readonly status: number
   readonly code: string
+  /** Seconds to wait before trying again (429: `retryAfterSecs` or `Retry-After`). */
+  readonly retryAfter: number | undefined
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, retryAfter?: number) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
+    this.retryAfter = retryAfter
   }
 }
 
@@ -72,6 +75,25 @@ export function buildUrl(path: string, query?: Record<string, QueryValue>): stri
   return qs ? `${path}?${qs}` : path
 }
 
+function retryAfterOf(
+  response: Response,
+  body: Record<string, unknown> | null,
+): number | undefined {
+  const fromBody = body?.retryAfterSecs
+  if (typeof fromBody === 'number' && Number.isFinite(fromBody)) return Math.max(0, fromBody)
+  const header = response.headers.get('Retry-After')
+  if (!header) return undefined
+  const secs = Number(header)
+  if (Number.isFinite(secs)) return Math.max(0, secs)
+  const at = Date.parse(header)
+  return Number.isNaN(at) ? undefined : Math.max(0, Math.ceil((at - Date.now()) / 1000))
+}
+
+/**
+ * The admin API's error envelope, in either of its shapes: `{"error":{"code","message"}}`
+ * (most endpoints) or `{"error":"Code","message":…,"retryAfterSecs"?}` (sign-in and
+ * accounts). Anything else becomes `HTTP<status>` with the start of the body.
+ */
 async function parseError(response: Response): Promise<ApiError> {
   let text = ''
   try {
@@ -79,23 +101,38 @@ async function parseError(response: Response): Promise<ApiError> {
   } catch {
     // ignore
   }
+  let body: Record<string, unknown> | null = null
   if (text) {
     try {
-      const body = JSON.parse(text) as { error?: { code?: unknown; message?: unknown } }
-      const err = body?.error
-      if (err && typeof err === 'object') {
-        return new ApiError(
-          response.status,
-          typeof err.code === 'string' ? err.code : `HTTP${response.status}`,
-          typeof err.message === 'string' ? err.message : response.statusText || 'request failed',
-        )
-      }
+      const parsed: unknown = JSON.parse(text)
+      if (parsed && typeof parsed === 'object') body = parsed as Record<string, unknown>
     } catch {
       // not JSON
     }
   }
+  const retryAfter = retryAfterOf(response, body)
+  const fallbackMessage = response.statusText || 'request failed'
+  const err = body?.error
+  if (err && typeof err === 'object') {
+    const e = err as { code?: unknown; message?: unknown; retryAfterSecs?: unknown }
+    return new ApiError(
+      response.status,
+      typeof e.code === 'string' ? e.code : `HTTP${response.status}`,
+      typeof e.message === 'string' ? e.message : fallbackMessage,
+      retryAfter ?? retryAfterOf(response, e as Record<string, unknown>),
+    )
+  }
+  if (typeof err === 'string') {
+    const message = body?.message
+    return new ApiError(
+      response.status,
+      err,
+      typeof message === 'string' ? message : fallbackMessage,
+      retryAfter,
+    )
+  }
   const fallback = text.trim().slice(0, 200) || response.statusText || `HTTP ${response.status}`
-  return new ApiError(response.status, `HTTP${response.status}`, fallback)
+  return new ApiError(response.status, `HTTP${response.status}`, fallback, retryAfter)
 }
 
 /** Relative URLs: the console is served from the same origin as the API. */

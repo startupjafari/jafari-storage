@@ -3,6 +3,9 @@
 import { request } from './client'
 import type {
   AccessKey,
+  Account,
+  AdminUser,
+  UsersPage,
   AuditOutcome,
   AuditPage,
   AuthConfig,
@@ -65,9 +68,42 @@ export const api = {
       json: { code },
       noSignOutOn401: true,
     }),
+  /** Username and password sign-in; a 401 means wrong credentials, never "signed out". */
+  login: (username: string, password: string) =>
+    request<Session>(`${V1}/auth/login`, {
+      method: 'POST',
+      json: { username, password },
+      noSignOutOn401: true,
+    }),
   whoami: () => request<WhoAmI>(`${V1}/auth/whoami`),
   /** Ends an OIDC session on the server; with the admin token it changes nothing. */
   logout: () => request<void>(`${V1}/auth/logout`, { method: 'POST', noSignOutOn401: true }),
+
+  // ---- the signed-in account
+  account: () => request<Account>(`${V1}/account`),
+  updateAccount: (body: { displayName: string }) =>
+    request<Account>(`${V1}/account`, { method: 'PATCH', json: body }),
+  changePassword: (body: { currentPassword: string; newPassword: string }) =>
+    request<void>(`${V1}/account/password`, { method: 'POST', json: body }),
+
+  // ---- admin users
+  users: (params: { after?: string; limit?: number } = {}) =>
+    request<UsersPage>(`${V1}/users`, { query: { ...params } }),
+  createUser: (body: {
+    username: string
+    displayName?: string
+    password: string
+    roles: string[]
+  }) => request<AdminUser>(`${V1}/users`, { method: 'POST', json: body }),
+  updateUser: (username: string, body: { displayName?: string; disabled?: boolean }) =>
+    request<AdminUser>(`${V1}/users/${seg(username)}`, { method: 'PATCH', json: body }),
+  resetUserPassword: (username: string, newPassword: string) =>
+    request<void>(`${V1}/users/${seg(username)}/password`, {
+      method: 'POST',
+      json: { newPassword },
+    }),
+  deleteUser: (username: string) =>
+    request<void>(`${V1}/users/${seg(username)}`, { method: 'DELETE' }),
 
   // ---- overview
   info: (token?: string) =>
@@ -216,6 +252,10 @@ export const api = {
 /** Query keys, grouped so a mutation can invalidate a whole area. */
 export const keys = {
   whoami: ['whoami'] as const,
+  authConfig: ['auth-config'] as const,
+  account: ['account'] as const,
+  users: (params: unknown) => ['users', params] as const,
+  usersAll: ['users'] as const,
   rbacActions: ['rbac-actions'] as const,
   roles: ['roles'] as const,
   bindings: (filters: unknown) => ['bindings', filters] as const,

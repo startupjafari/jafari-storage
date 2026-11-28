@@ -746,6 +746,7 @@ const KIND_HINT: Record<PrincipalKind, Key> = {
   'access-key': 'roles.principalHintKey',
   'oidc-user': 'roles.principalHintUser',
   'oidc-group': 'roles.principalHintGroup',
+  'admin-user': 'roles.principalHintAdminUser',
 }
 
 function BindingDialog({ onClose }: { onClose: () => void }) {

@@ -250,6 +250,7 @@ export const en = {
       'access-key': 'access key',
       'oidc-user': 'OIDC user',
       'oidc-group': 'OIDC group',
+      'admin-user': 'console user',
     },
     plane: {
       admin: 'admin plane',
@@ -791,6 +792,7 @@ export const en = {
     principalHintUser:
       'The user’s subject as the identity provider sends it (the configured user claim, “sub” by default).',
     principalHintGroup: 'The group name exactly as it appears in the groups claim of the ID token.',
+    principalHintAdminUser: 'The username of a console user (Users page), for example ops-alice.',
     errorRole: 'Choose a role.',
     errorPrincipal: 'Enter the principal.',
     bound: 'Role {role} bound to {principal}',
