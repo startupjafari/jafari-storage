@@ -255,7 +255,8 @@ export function ClusterPage() {
                   <NodesTable nodes={c.nodes} selfId={c.node.id} />
                 )}
               </SectionPanel>
-              <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-3">
+              {/* The last row takes the free height of the page from `lg`. */}
+              <div className="grid grid-cols-1 items-start gap-4 lg:flex-1 lg:grid-cols-3 lg:items-stretch">
                 <SectionPanel
                   title={t('cluster.thisNode')}
                   subtitle={t('cluster.thisNodeSubtitle')}
@@ -275,7 +276,7 @@ export function ClusterPage() {
                   className="lg:col-span-2"
                   title={t('cluster.locations')}
                   subtitle={t('cluster.locationsSubtitle')}
-                  bodyClassName={c.locations.length === 0 ? 'flex flex-col p-4' : 'p-0'}
+                  bodyClassName={c.locations.length === 0 ? 'flex flex-1 flex-col p-4' : 'p-0'}
                 >
                   {c.locations.length === 0 ? (
                     <EmptyState

@@ -85,7 +85,8 @@ export function CachePage() {
       </Hint>
       <QueryView query={cache} feature={t('cache.title')} skeleton={<TiersSkeleton />}>
         {(c) => (
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          // The tiers take the free height of the page from `lg`; their content stays on top.
+          <div className="grid grid-cols-1 gap-4 lg:flex-1 lg:grid-cols-2">
             <Tier title={t('cache.l1Title')} subtitle={t('cache.l1Subtitle')} tier={c.l1} />
             <Tier title={t('cache.l2Title')} subtitle={t('cache.l2Subtitle')} tier={c.l2} />
           </div>

@@ -191,12 +191,13 @@ export function EncryptionPage() {
               <Hint title={t('encryption.howTitle')}>
                 {rich('encryption.how', { em: (chunks) => <em>{chunks}</em> })}
               </Hint>
-              <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-3">
+              {/* The last row takes the free height of the page from `lg`. */}
+              <div className="grid grid-cols-1 items-start gap-4 lg:flex-1 lg:grid-cols-3 lg:items-stretch">
                 <SectionPanel
                   className="lg:col-span-2"
                   title={t('encryption.keyUsage')}
                   subtitle={t('encryption.keyUsageSubtitle')}
-                  bodyClassName={s.keys.length === 0 ? 'flex flex-col p-4' : 'p-0'}
+                  bodyClassName={s.keys.length === 0 ? 'flex flex-1 flex-col p-4' : 'p-0'}
                 >
                   {s.keys.length === 0 ? (
                     <EmptyState
