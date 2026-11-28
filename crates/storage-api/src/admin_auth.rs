@@ -1,13 +1,19 @@
 //! Admin-plane authentication and authorization.
 //!
-//! Two kinds of bearer tokens are accepted on `/admin/v1/*`:
+//! Three kinds of bearer tokens are accepted on `/admin/v1/*`:
 //!
 //! * the static **admin token** (`admin.token`), the break-glass credential
-//!   with every permission (unset it to allow OpenID Connect only);
+//!   with every permission (unset it to allow OpenID Connect or admin
+//!   accounts only);
 //! * an **admin session** opened through OpenID Connect. Its permissions
 //!   come from role bindings of the user (`oidc-user`) and of the user's
 //!   groups (`oidc-group`), plus the configured group → role mapping, and
-//!   are resolved again on every request, so role changes apply at once.
+//!   are resolved again on every request, so role changes apply at once;
+//! * an **admin session** of an admin account, opened with a username and
+//!   a password (`POST /admin/v1/auth/login`, see `admin_users.rs`). Its
+//!   permissions are the bindings of `admin-user:<username>`, resolved on
+//!   every request; the account is re-read too, so a disabled or deleted
+//!   account, or a password changed on any node, ends the session.
 //!
 //! # Sign-in flow (authorization code + PKCE, the admin listener is the client)
 //!
@@ -85,12 +91,47 @@ pub struct Session {
     pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 
+/// An admin account's session.
+#[derive(Debug, Clone)]
+pub struct PasswordSession {
+    pub username: String,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+    /// `password_changed_at` (ms) of the account when the session opened:
+    /// a password changed since (on any node) ends the session.
+    pub password_epoch: i64,
+}
+
+/// What a session token stands for.
+#[derive(Debug, Clone)]
+pub enum StoredSession {
+    Oidc(Session),
+    Password(PasswordSession),
+}
+
+impl StoredSession {
+    fn expires_at(&self) -> chrono::DateTime<chrono::Utc> {
+        match self {
+            Self::Oidc(s) => s.expires_at,
+            Self::Password(s) => s.expires_at,
+        }
+    }
+}
+
+/// An admin account signed in with its password (as of this request).
+#[derive(Debug, Clone)]
+pub struct PasswordIdentity {
+    pub username: String,
+    pub display_name: String,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
 /// Who an admin request comes from.
 #[derive(Debug, Clone)]
 pub enum AdminIdentity {
     /// The static admin token (every permission).
     Token,
     Oidc(Session),
+    Password(PasswordIdentity),
 }
 
 struct Pending {
@@ -103,7 +144,7 @@ struct Pending {
 struct SessionsInner {
     pending: HashMap<String, Pending>,
     codes: HashMap<[u8; 32], (Instant, Session)>,
-    sessions: HashMap<[u8; 32], Session>,
+    sessions: HashMap<[u8; 32], StoredSession>,
 }
 
 /// In-memory login state and sessions, all bounded.
@@ -112,12 +153,12 @@ pub struct Sessions {
     inner: Mutex<SessionsInner>,
 }
 
-fn digest(secret: &str) -> [u8; 32] {
+pub(super) fn digest(secret: &str) -> [u8; 32] {
     Sha256::digest(secret.as_bytes()).into()
 }
 
 /// 256 random bits, base64url.
-fn random_token() -> Result<String, Response> {
+pub(super) fn random_token() -> Result<String, Response> {
     let mut buf = [0u8; 32];
     getrandom::fill(&mut buf).map_err(|_| {
         error(
@@ -174,11 +215,11 @@ impl Sessions {
             .map(|(_, session)| session)
     }
 
-    fn add_session(&self, token: &str, session: Session) -> bool {
+    pub(super) fn add_session(&self, token: &str, session: StoredSession) -> bool {
         let mut inner = self.lock();
         if inner.sessions.len() >= MAX_SESSIONS {
             let now = chrono::Utc::now();
-            inner.sessions.retain(|_, s| s.expires_at > now);
+            inner.sessions.retain(|_, s| s.expires_at() > now);
             if inner.sessions.len() >= MAX_SESSIONS {
                 return false;
             }
@@ -187,11 +228,11 @@ impl Sessions {
         true
     }
 
-    pub fn session(&self, token: &str) -> Option<Session> {
+    pub fn session(&self, token: &str) -> Option<StoredSession> {
         let mut inner = self.lock();
         let key = digest(token);
         match inner.sessions.get(&key) {
-            Some(s) if s.expires_at > chrono::Utc::now() => Some(s.clone()),
+            Some(s) if s.expires_at() > chrono::Utc::now() => Some(s.clone()),
             Some(_) => {
                 inner.sessions.remove(&key);
                 None
@@ -200,15 +241,35 @@ impl Sessions {
         }
     }
 
-    fn end(&self, token: &str) -> bool {
+    pub(super) fn end(&self, token: &str) -> bool {
         self.lock().sessions.remove(&digest(token)).is_some()
+    }
+
+    /// End every session of an admin account except the one whose token
+    /// has the digest `keep`. Returns how many ended.
+    pub(super) fn end_account_sessions(&self, username: &str, keep: Option<[u8; 32]>) -> usize {
+        let mut inner = self.lock();
+        let before = inner.sessions.len();
+        inner.sessions.retain(|key, s| match s {
+            StoredSession::Password(p) => p.username != username || Some(*key) == keep,
+            StoredSession::Oidc(_) => true,
+        });
+        before - inner.sessions.len()
+    }
+
+    /// Move an account's session to a new password epoch (it changed the
+    /// password itself and stays signed in).
+    pub(super) fn renew_epoch(&self, token: &str, epoch: i64) {
+        if let Some(StoredSession::Password(p)) = self.lock().sessions.get_mut(&digest(token)) {
+            p.password_epoch = epoch;
+        }
     }
 }
 
 /// The admin caller: address and identity (set by the middleware). Never fails.
 pub(super) struct Caller {
-    ip: Option<IpAddr>,
-    identity: Option<AdminIdentity>,
+    pub(super) ip: Option<IpAddr>,
+    pub(super) identity: Option<AdminIdentity>,
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for Caller {
@@ -227,6 +288,7 @@ impl Caller {
         let ip = self.ip.map(|ip| ip.to_string());
         match &self.identity {
             Some(AdminIdentity::Oidc(session)) => Actor::oidc_user(&session.user, ip),
+            Some(AdminIdentity::Password(account)) => Actor::admin_user(&account.username, ip),
             _ => Actor::admin_token(ip),
         }
     }
@@ -235,7 +297,16 @@ impl Caller {
     pub(super) fn name(&self) -> String {
         match &self.identity {
             Some(AdminIdentity::Oidc(session)) => format!("oidc-user:{}", session.user),
+            Some(AdminIdentity::Password(account)) => format!("admin-user:{}", account.username),
             _ => "admin-token".to_owned(),
+        }
+    }
+
+    /// The admin account making the request, if it is one.
+    pub(super) fn username(&self) -> Option<&str> {
+        match &self.identity {
+            Some(AdminIdentity::Password(account)) => Some(&account.username),
+            _ => None,
         }
     }
 }
@@ -243,7 +314,7 @@ impl Caller {
 /// What a route needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Required {
-    /// Any signed-in caller (`whoami`, `logout`).
+    /// Any signed-in caller (`whoami`, `logout`, the own account).
     Authenticated,
     Action(AdminAction),
     /// Routes not listed below: only `*` / `admin:*` (fail closed).
@@ -253,7 +324,13 @@ pub enum Required {
 /// The permission an admin route needs (`route` is the matched pattern).
 pub fn required(method: &Method, route: &str) -> Required {
     use AdminAction as A;
-    if matches!(route, "/admin/v1/auth/whoami" | "/admin/v1/auth/logout") {
+    if matches!(
+        route,
+        "/admin/v1/auth/whoami"
+            | "/admin/v1/auth/logout"
+            | "/admin/v1/account"
+            | "/admin/v1/account/password"
+    ) {
         return Required::Authenticated;
     }
     if method == Method::GET || method == Method::HEAD {
@@ -285,6 +362,8 @@ pub fn required(method: &Method, route: &str) -> Required {
         A::RunMaintenance
     } else if route.starts_with("/admin/v1/sts/") {
         A::ManageStsSessions
+    } else if route == "/admin/v1/users" || route.starts_with("/admin/v1/users/") {
+        A::ManageUsers
     } else {
         return Required::AllAdmin;
     };
@@ -292,7 +371,7 @@ pub fn required(method: &Method, route: &str) -> Required {
 }
 
 impl Required {
-    fn allowed_by(self, grants: &Grants) -> bool {
+    pub(super) fn allowed_by(self, grants: &Grants) -> bool {
         match self {
             Self::Authenticated => true,
             Self::Action(action) => grants.allows_admin(action),
@@ -340,7 +419,7 @@ pub async fn oidc_grants(
     Ok(Grants::from_rows(rows))
 }
 
-fn bearer(headers: &HeaderMap) -> Option<&str> {
+pub(super) fn bearer(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(header::AUTHORIZATION)?
         .to_str()
@@ -362,6 +441,28 @@ fn too_many(wait: Duration) -> Response {
 
 /// Count an authentication failure (audit, per-address block).
 fn auth_failure(state: &AdminState, ip: Option<IpAddr>, reason: &str, resource: Option<String>) {
+    auth_failure_of(
+        state,
+        Actor {
+            kind: ActorKind::Anonymous,
+            id: None,
+            source_ip: ip.map(|ip| ip.to_string()),
+        },
+        ip,
+        reason,
+        resource,
+    );
+}
+
+/// Count an authentication failure of a known actor (an admin account
+/// whose password was wrong).
+pub(super) fn auth_failure_of(
+    state: &AdminState,
+    actor: Actor,
+    ip: Option<IpAddr>,
+    reason: &str,
+    resource: Option<String>,
+) {
     if let Some(ip) = ip {
         state.limits.auth_failures.record_failure(ip);
     }
@@ -369,16 +470,52 @@ fn auth_failure(state: &AdminState, ip: Option<IpAddr>, reason: &str, resource: 
         FailureKey {
             action: actions::ADMIN_AUTH,
             outcome: AuditOutcome::Failure,
-            actor: Actor {
-                kind: ActorKind::Anonymous,
-                id: None,
-                source_ip: ip.map(|ip| ip.to_string()),
-            },
+            actor,
             reason: reason.to_owned(),
         },
         None,
         resource,
     );
+}
+
+/// Permissions of an admin account: the bindings of `admin-user:<name>`.
+pub async fn account_grants(state: &AdminState, username: &str) -> storage_core::Result<Grants> {
+    let rows = state
+        .core
+        .metadata()
+        .permissions_for(&[PrincipalRef::new(PrincipalKind::AdminUser, username)])
+        .await?;
+    Ok(Grants::from_rows(rows))
+}
+
+/// Resolve an account session: the account must still exist, be enabled
+/// and have the password the session was opened with.
+async fn account_identity(
+    state: &AdminState,
+    token: &str,
+    session: &PasswordSession,
+) -> storage_core::Result<Option<PasswordIdentity>> {
+    let account = state
+        .core
+        .metadata()
+        .get_admin_user(&session.username)
+        .await?;
+    match account {
+        Some(account)
+            if !account.disabled
+                && account.password_changed_at.timestamp_millis() == session.password_epoch =>
+        {
+            Ok(Some(PasswordIdentity {
+                username: account.username,
+                display_name: account.display_name,
+                expires_at: session.expires_at,
+            }))
+        }
+        _ => {
+            state.sessions.end(token);
+            Ok(None)
+        }
+    }
 }
 
 /// Authenticate `/admin/v1/*` and check the route's permission.
@@ -391,23 +528,42 @@ pub(super) async fn require_auth(
     if let Some(wait) = ip.and_then(|ip| state.limits.auth_failures.blocked(ip)) {
         return too_many(wait);
     }
-    if state.token_hash.is_none() && state.oidc.is_none() {
-        return error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "AdminApiDisabled",
-            "the admin API is disabled; set JAFARI_ADMIN__TOKEN or configure admin.oidc",
-        );
-    }
     let provided = bearer(request.headers());
     let token_ok = match (provided, state.token_hash) {
         (Some(token), Some(expected)) => bool::from(AdminState::hash_token(token).ct_eq(&expected)),
         _ => false,
     };
-    let identity = if token_ok {
-        AdminIdentity::Token
-    } else if let Some(session) = provided.and_then(|t| state.sessions.session(t)) {
-        AdminIdentity::Oidc(session)
+    let session = if token_ok {
+        None
     } else {
+        provided.and_then(|t| state.sessions.session(t).map(|s| (t, s)))
+    };
+    let identity = match session {
+        _ if token_ok => Some(AdminIdentity::Token),
+        Some((_, StoredSession::Oidc(session))) => Some(AdminIdentity::Oidc(session)),
+        Some((token, StoredSession::Password(session))) => {
+            match account_identity(&state, token, &session).await {
+                Ok(identity) => identity.map(AdminIdentity::Password),
+                Err(e) => return super::internal(e),
+            }
+        }
+        None => None,
+    };
+    let Some(identity) = identity else {
+        if state.token_hash.is_none() && state.oidc.is_none() {
+            match super::users::password_login_available(&state).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    return error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "AdminApiDisabled",
+                        "the admin API is disabled; set JAFARI_ADMIN__TOKEN, configure \
+                         admin.oidc or create an admin account",
+                    );
+                }
+                Err(e) => return super::internal(e),
+            }
+        }
         tracing::warn!(path = %request.uri().path(), "admin API authentication failed");
         auth_failure(
             &state,
@@ -439,15 +595,25 @@ pub(super) async fn require_auth(
                 Err(e) => return super::internal(e),
             }
         }
+        AdminIdentity::Password(account) => match account_grants(&state, &account.username).await {
+            Ok(grants) => Some(grants),
+            Err(e) => return super::internal(e),
+        },
     };
-    if let (Some(grants), AdminIdentity::Oidc(session)) = (&grants, &identity)
+    if let Some(grants) = &grants
         && !needed.allowed_by(grants)
     {
+        let source = ip.map(|ip| ip.to_string());
+        let actor = match &identity {
+            AdminIdentity::Oidc(session) => Actor::oidc_user(&session.user, source),
+            AdminIdentity::Password(account) => Actor::admin_user(&account.username, source),
+            AdminIdentity::Token => Actor::admin_token(source),
+        };
         state.audit.record_failure(
             FailureKey {
                 action: actions::ADMIN_ACCESS,
                 outcome: AuditOutcome::Denied,
-                actor: Actor::oidc_user(&session.user, ip.map(|ip| ip.to_string())),
+                actor,
                 reason: needed.name().to_owned(),
             },
             None,
@@ -468,8 +634,13 @@ pub(super) async fn require_auth(
 
 /// Sign-in options for the console (unauthenticated).
 pub(super) async fn auth_config(State(state): State<Shared>) -> Response {
+    let password_login = match super::users::password_login_available(&state).await {
+        Ok(available) => available,
+        Err(e) => return super::internal(e),
+    };
     Json(json!({
         "tokenLogin": state.token_hash.is_some(),
+        "passwordLogin": password_login,
         "oidc": state.oidc.as_ref().map(|o| json!({
             "displayName": o.display_name,
             "loginUrl": "/admin/v1/auth/oidc/login",
@@ -726,7 +897,10 @@ pub(super) async fn create_session(
         Ok(token) => format!("jas_{token}"),
         Err(response) => return response,
     };
-    if !state.sessions.add_session(&token, session.clone()) {
+    if !state
+        .sessions
+        .add_session(&token, StoredSession::Oidc(session.clone()))
+    {
         return error(
             StatusCode::SERVICE_UNAVAILABLE,
             "TooManySessions",
@@ -746,7 +920,18 @@ pub(super) async fn create_session(
     .into_response()
 }
 
-fn whoami_json(identity: &AdminIdentity, grants: &Grants) -> serde_json::Value {
+fn sorted_permissions(grants: &Grants) -> Vec<&str> {
+    let mut permissions: Vec<&str> = grants
+        .permissions()
+        .iter()
+        .map(|p| p.action.as_str())
+        .collect();
+    permissions.sort_unstable();
+    permissions.dedup();
+    permissions
+}
+
+pub(super) fn whoami_json(identity: &AdminIdentity, grants: &Grants) -> serde_json::Value {
     match identity {
         AdminIdentity::Token => json!({
             "kind": "admin-token",
@@ -757,24 +942,24 @@ fn whoami_json(identity: &AdminIdentity, grants: &Grants) -> serde_json::Value {
             "permissions": ["*"],
             "expiresAt": null,
         }),
-        AdminIdentity::Oidc(session) => {
-            let mut permissions: Vec<&str> = grants
-                .permissions()
-                .iter()
-                .map(|p| p.action.as_str())
-                .collect();
-            permissions.sort_unstable();
-            permissions.dedup();
-            json!({
-                "kind": "oidc",
-                "id": session.user,
-                "name": session.name,
-                "groups": session.groups,
-                "roles": grants.roles(),
-                "permissions": permissions,
-                "expiresAt": session.expires_at.to_rfc3339(),
-            })
-        }
+        AdminIdentity::Oidc(session) => json!({
+            "kind": "oidc",
+            "id": session.user,
+            "name": session.name,
+            "groups": session.groups,
+            "roles": grants.roles(),
+            "permissions": sorted_permissions(grants),
+            "expiresAt": session.expires_at.to_rfc3339(),
+        }),
+        AdminIdentity::Password(account) => json!({
+            "kind": "password",
+            "id": account.username,
+            "name": account.display_name,
+            "groups": [],
+            "roles": grants.roles(),
+            "permissions": sorted_permissions(grants),
+            "expiresAt": account.expires_at.to_rfc3339(),
+        }),
     }
 }
 
@@ -910,6 +1095,26 @@ mod tests {
                 "/admin/v1/sts/sessions/revoke",
                 Required::Action(A::ManageStsSessions),
             ),
+            (&get, "/admin/v1/account", Required::Authenticated),
+            (&Method::PATCH, "/admin/v1/account", Required::Authenticated),
+            (&post, "/admin/v1/account/password", Required::Authenticated),
+            (&get, "/admin/v1/users", Required::Action(A::Read)),
+            (&post, "/admin/v1/users", Required::Action(A::ManageUsers)),
+            (
+                &Method::PATCH,
+                "/admin/v1/users/{username}",
+                Required::Action(A::ManageUsers),
+            ),
+            (
+                &Method::DELETE,
+                "/admin/v1/users/{username}",
+                Required::Action(A::ManageUsers),
+            ),
+            (
+                &post,
+                "/admin/v1/users/{username}/password",
+                Required::Action(A::ManageUsers),
+            ),
             (&post, "/admin/v1/something-new", Required::AllAdmin),
         ];
         for (method, route, expected) in cases {
@@ -930,16 +1135,45 @@ mod tests {
         assert!(sessions.add_code("code", session.clone()));
         assert!(sessions.take_code("code").is_some());
         assert!(sessions.take_code("code").is_none(), "single use");
-        assert!(sessions.add_session("tok", session.clone()));
+        assert!(sessions.add_session("tok", StoredSession::Oidc(session.clone())));
         assert!(sessions.session("tok").is_some());
         assert!(sessions.end("tok"));
         assert!(sessions.session("tok").is_none());
         let expired = Session {
             expires_at: chrono::Utc::now() - chrono::Duration::seconds(1),
-            ..session
+            ..session.clone()
         };
-        assert!(sessions.add_session("old", expired));
+        assert!(sessions.add_session("old", StoredSession::Oidc(expired)));
         assert!(sessions.session("old").is_none());
+
+        // Account sessions end together, except the one kept.
+        let account = |name: &str| {
+            StoredSession::Password(PasswordSession {
+                username: name.into(),
+                expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+                password_epoch: 1,
+            })
+        };
+        assert!(sessions.add_session("a1", account("alice")));
+        assert!(sessions.add_session("a2", account("alice")));
+        assert!(sessions.add_session("a3", account("alice")));
+        assert!(sessions.add_session("b1", account("bob")));
+        assert!(sessions.add_session("o1", StoredSession::Oidc(session)));
+        sessions.renew_epoch("a1", 7);
+        assert!(matches!(
+            sessions.session("a1"),
+            Some(StoredSession::Password(p)) if p.password_epoch == 7
+        ));
+        assert_eq!(
+            sessions.end_account_sessions("alice", Some(digest("a1"))),
+            2
+        );
+        assert!(sessions.session("a1").is_some());
+        assert!(sessions.session("a2").is_none());
+        assert!(sessions.session("b1").is_some());
+        assert!(sessions.session("o1").is_some());
+        assert_eq!(sessions.end_account_sessions("alice", None), 1);
+        assert!(sessions.session("a1").is_none());
     }
 
     #[test]

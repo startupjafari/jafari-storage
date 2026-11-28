@@ -2,8 +2,9 @@
 //!
 //! `/health/*` and `/metrics` are unauthenticated (the listener is meant to be
 //! loopback- or cluster-internal); `/admin/v1/*` requires a bearer token: the
-//! static admin token or an OpenID Connect session, whose roles must grant
-//! the route's permission (see `admin_auth.rs`).
+//! static admin token, or an OpenID Connect or admin account session, whose
+//! roles must grant the route's permission (see `admin_auth.rs` and
+//! `admin_users.rs`).
 
 use std::sync::Arc;
 
@@ -37,6 +38,8 @@ mod rbac;
 mod scale;
 #[path = "admin_sts.rs"]
 mod sts;
+#[path = "admin_users.rs"]
+pub mod users;
 
 use auth::Caller;
 
@@ -56,6 +59,8 @@ pub struct AdminState {
     pub oidc: Option<Arc<auth::OidcLogin>>,
     /// Pending OIDC logins and open admin sessions (in memory).
     pub sessions: auth::Sessions,
+    /// Sign-in of admin accounts with a username and a password.
+    pub passwords: users::PasswordLogin,
     /// Tenant and user that admin-issued keys belong to (standalone mode).
     pub default_tenant: TenantId,
     pub default_user: UserId,
@@ -122,6 +127,7 @@ pub fn admin_router(state: Shared) -> Router {
         .merge(rbac::routes())
         .merge(scale::routes())
         .merge(sts::routes())
+        .merge(users::routes())
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth,
@@ -134,7 +140,8 @@ pub fn admin_router(state: Shared) -> Router {
         .route(
             "/admin/v1/auth/session",
             axum::routing::post(auth::create_session),
-        );
+        )
+        .merge(users::sign_in_routes());
     Router::new()
         .route(
             "/console",
