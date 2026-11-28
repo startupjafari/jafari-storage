@@ -1,8 +1,8 @@
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import {
-  Activity,
+  CircleCheck,
   Boxes,
   ChevronRight,
   Files,
@@ -12,6 +12,7 @@ import {
   TriangleAlert,
   Wrench,
 } from 'lucide-react'
+import { toast } from 'sonner'
 import { api, keys } from 'shared/api/endpoints'
 import { isNotConfigured } from 'shared/api/client'
 import type {
@@ -22,26 +23,45 @@ import type {
   Integrity,
   Usage,
 } from 'shared/api/types'
-import { Page, PageHeader } from 'shared/ui/legacy/page-header'
-import { MetricTile } from 'shared/ui/legacy/metric-tile'
-import { SectionPanel } from 'shared/ui/legacy/section-panel'
-import { Badge, type BadgeVariant } from 'shared/ui/legacy/badge'
-import { Button, buttonVariants } from 'shared/ui/legacy/button'
-import { Progress, usageTone } from 'shared/ui/legacy/progress'
-import { Alert } from 'shared/ui/legacy/alert'
-import { ErrorState, LoadingState, NotConfigured, QueryView } from 'shared/ui/legacy/query-state'
-import { Code, Facts, Hint, RelativeTime, Stat } from 'shared/ui/legacy/legacy-data'
-import { ConfirmDialog } from 'shared/ui/legacy/legacy-dialog'
-import { useToast } from 'shared/ui/legacy/legacy-toast'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Code,
+  ErrorState,
+  Facts,
+  Hint,
+  MetricTile,
+  NotConfigured,
+  PageHeader,
+  Progress,
+  QueryView,
+  RelativeTime,
+  SectionPanel,
+  Skeleton,
+  Stat,
+  buttonVariants,
+  useConfirm,
+  useNow,
+  type BadgeProps,
+} from 'shared/ui'
+import { useErrorToast } from 'shared/lib'
+import { usageTone } from 'features/edit-quota'
+import { useCan } from 'entities/session'
 import {
   formatBytes,
   formatDuration,
   formatNumber,
   formatPercent,
+  formatRelative,
   hitRate,
 } from 'shared/lib/format'
 import { useI18n, type Key } from 'shared/i18n'
 import { cn } from 'shared/lib/utils'
+
+type BadgeVariant = NonNullable<BadgeProps['variant']>
 
 const REFRESH = 10_000
 
@@ -65,7 +85,7 @@ const code = (chunks: ReactNode) => <Code>{chunks}</Code>
 const bold = (chunks: ReactNode) => <strong className="font-medium">{chunks}</strong>
 
 export function OverviewPage() {
-  const { t, rich } = useI18n()
+  const { t, locale } = useI18n()
   const queryClient = useQueryClient()
   const info = useQuery({
     queryKey: keys.info,
@@ -115,9 +135,10 @@ export function OverviewPage() {
     : null
   const quotas = usage.data ? usage.data.buckets.filter((b) => b.quota).length : 0
   const refreshing = [info, usage, governor, integrity].some((q) => q.isFetching)
+  const now = useNow()
 
   return (
-    <Page>
+    <div className="flex w-full flex-1 flex-col gap-4">
       <PageHeader
         title={t('overview.title')}
         subtitle={t('overview.subtitle')}
@@ -134,11 +155,12 @@ export function OverviewPage() {
         }
       />
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4 sh-stagger">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <MetricTile
           icon={Files}
           label={t('overview.objects')}
-          to="/buckets"
+          href="/buckets"
+          index={0}
           loading={usage.isPending}
           value={objects === undefined ? '—' : formatNumber(objects)}
           hint={
@@ -150,6 +172,7 @@ export function OverviewPage() {
         <MetricTile
           icon={HardDrive}
           tone="text-info"
+          index={1}
           label={t('overview.storageUsed')}
           loading={usage.isPending}
           value={logical === undefined ? '—' : formatBytes(logical)}
@@ -168,7 +191,8 @@ export function OverviewPage() {
           icon={Boxes}
           tone="text-chart-3"
           label={t('overview.buckets')}
-          to="/buckets"
+          href="/buckets"
+          index={2}
           loading={info.isPending}
           value={info.data ? formatNumber(info.data.store.buckets) : '—'}
           hint={
@@ -183,6 +207,7 @@ export function OverviewPage() {
           icon={HeartPulse}
           tone={damaged ? 'text-destructive' : 'text-success'}
           label={t('overview.dataHealth')}
+          index={3}
           loading={integrity.isPending}
           value={
             damaged === null
@@ -194,9 +219,9 @@ export function OverviewPage() {
           valueTone={damaged ? 'text-destructive' : undefined}
           hint={
             integrity.data
-              ? rich('overview.blobsVerified', {
+              ? t('overview.blobsVerified', {
                   count: integrity.data.summary.healthy,
-                  time: <RelativeTime iso={integrity.data.summary.oldestVerification} />,
+                  time: formatRelative(integrity.data.summary.oldestVerification, now, locale),
                 })
               : undefined
           }
@@ -219,12 +244,12 @@ export function OverviewPage() {
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <SectionPanel
           className="lg:col-span-2"
-          icon={<Activity aria-hidden />}
+          bodyClassName="flex flex-col gap-3"
           title={t('overview.load')}
           subtitle={t('overview.loadSubtitle')}
           actions={governor.data && <ModeBadge mode={governor.data.mode} />}
         >
-          <QueryView query={governor} skeleton="facts">
+          <QueryView query={governor} skeleton={<FactsSkeleton />}>
             {(g) => (
               <>
                 <p className="text-sm">
@@ -244,8 +269,8 @@ export function OverviewPage() {
                     </span>
                   </div>
                   <Progress
-                    label={t('overview.overallPressure')}
-                    value={g.pressure * 100}
+                    aria-label={t('overview.overallPressure')}
+                    value={clampPct(g.pressure * 100)}
                     indicatorClassName={usageTone(g.pressure * 100)}
                   />
                 </div>
@@ -289,8 +314,12 @@ export function OverviewPage() {
           </QueryView>
         </SectionPanel>
 
-        <SectionPanel title={t('overview.thisNode')} subtitle={t('overview.thisNodeSubtitle')}>
-          <QueryView query={info} skeleton="facts">
+        <SectionPanel
+          title={t('overview.thisNode')}
+          subtitle={t('overview.thisNodeSubtitle')}
+          bodyClassName="flex flex-col gap-3"
+        >
+          <QueryView query={info} skeleton={<FactsSkeleton />}>
             {(i) => <NodeFacts i={i} />}
           </QueryView>
         </SectionPanel>
@@ -301,7 +330,7 @@ export function OverviewPage() {
         <CachePanel query={cache} />
         <ClusterPanel query={cluster} />
       </div>
-    </Page>
+    </div>
   )
 }
 
@@ -327,8 +356,8 @@ function Signal({ label, value }: { label: string; value: number | null }) {
         </span>
       </div>
       <Progress
-        label={label}
-        value={value === null ? null : value * 100}
+        aria-label={label}
+        value={value === null ? 0 : clampPct(value * 100)}
         className="h-1.5"
         indicatorClassName={usageTone(value === null ? null : value * 100)}
       />
@@ -366,8 +395,8 @@ function NodeFacts({ i }: { i: Info }) {
             </span>
           </div>
           <Progress
-            label={t('overview.diskUsed')}
-            value={used}
+            aria-label={t('overview.diskUsed')}
+            value={used === null ? 0 : clampPct(used)}
             indicatorClassName={usageTone(used)}
           />
           <span className="text-[0.6875rem] text-muted-foreground">
@@ -532,17 +561,18 @@ function Attention({
   if (!ready) return null
   if (problems.length === 0) {
     return (
-      <Alert variant="success" title={t('overview.attention.allClear')}>
-        {t('overview.attention.allClearBody')}
+      <Alert variant="success" role="status">
+        <CircleCheck aria-hidden />
+        <AlertTitle>{t('overview.attention.allClear')}</AlertTitle>
+        <AlertDescription>{t('overview.attention.allClearBody')}</AlertDescription>
       </Alert>
     )
   }
   return (
     <SectionPanel
-      icon={<TriangleAlert aria-hidden />}
       title={t('overview.attention.title')}
       subtitle={t('overview.attention.subtitle')}
-      flush
+      bodyClassName="p-0"
     >
       <ul className="divide-y divide-border">
         {problems.map((p) => (
@@ -579,44 +609,54 @@ function Attention({
 
 function IntegrityPanel({ query }: { query: UseQueryResult<Integrity> }) {
   const { t, rich, e } = useI18n()
-  const toast = useToast()
+  const { show } = useErrorToast('reconcile')
+  const confirm = useConfirm()
+  const canRun = useCan('admin:RunMaintenance')
   const queryClient = useQueryClient()
-  const [confirm, setConfirm] = useState(false)
   const reconcile = useMutation({
     mutationFn: api.reconcile,
     onSuccess: (r) => {
-      toast.success(
-        t('overview.integrity.done'),
-        t('overview.integrity.summary', {
+      toast.success(t('overview.integrity.done'), {
+        description: t('overview.integrity.summary', {
           scanned: r.blobsScanned,
           fixed: r.refcountsFixed,
           merged: r.duplicatesMerged,
           bytes: formatBytes(r.bytesReclaimable),
         }),
-      )
+      })
       void queryClient.invalidateQueries({ queryKey: keys.info })
       void queryClient.invalidateQueries({ queryKey: keys.integrity })
     },
-    onError: (error) => toast.error(error, t('overview.integrity.failed')),
-    onSettled: () => setConfirm(false),
+    onError: (error) => show(error, t('overview.integrity.failed')),
   })
+  async function run() {
+    const ok = await confirm({
+      title: t('overview.integrity.confirmTitle'),
+      description: `${t('overview.integrity.confirmBody')} ${t('overview.integrity.confirmNote')}`,
+      confirmLabel: t('overview.integrity.confirm'),
+    })
+    if (ok) reconcile.mutate()
+  }
   return (
     <SectionPanel
       title={t('overview.integrity.title')}
       subtitle={t('overview.integrity.subtitle')}
+      bodyClassName="flex flex-col gap-3"
       actions={
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => setConfirm(true)}
-          loading={reconcile.isPending}
-        >
-          <Wrench aria-hidden />
-          {t('overview.integrity.reconcileNow')}
-        </Button>
+        canRun && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void run()}
+            loading={reconcile.isPending}
+          >
+            <Wrench aria-hidden />
+            {t('overview.integrity.reconcileNow')}
+          </Button>
+        )
       }
     >
-      <QueryView query={query} skeleton="facts">
+      <QueryView query={query} skeleton={<FactsSkeleton />}>
         {(d) => (
           <>
             <div className="grid grid-cols-2 gap-2">
@@ -659,18 +699,6 @@ function IntegrityPanel({ query }: { query: UseQueryResult<Integrity> }) {
           </>
         )}
       </QueryView>
-      {confirm && (
-        <ConfirmDialog
-          title={t('overview.integrity.confirmTitle')}
-          confirmLabel={t('overview.integrity.confirm')}
-          busy={reconcile.isPending}
-          onConfirm={() => reconcile.mutate()}
-          onCancel={() => setConfirm(false)}
-        >
-          <p>{t('overview.integrity.confirmBody')}</p>
-          <p>{t('overview.integrity.confirmNote')}</p>
-        </ConfirmDialog>
-      )}
     </SectionPanel>
   )
 }
@@ -698,8 +726,8 @@ function CacheTierRow({
         </span>
       </div>
       <Progress
-        label={t('overview.cache.hitRate', { tier: name })}
-        value={rate === null ? null : rate * 100}
+        aria-label={t('overview.cache.hitRate', { tier: name })}
+        value={rate === null ? 0 : clampPct(rate * 100)}
         indicatorClassName="bg-info"
       />
       <span className="text-[0.6875rem] text-muted-foreground tabular-nums">
@@ -731,17 +759,14 @@ function CachePanel({
     <SectionPanel
       title={t('nav.cache')}
       subtitle={t('overview.cache.subtitle')}
+      bodyClassName="flex flex-col gap-3"
       actions={<PanelLink to="/cache" label={t('common.details')} />}
     >
       {query.isPending ? (
-        <LoadingState shape="facts" />
+        <FactsSkeleton />
       ) : query.isError ? (
         isNotConfigured(query.error) ? (
-          <NotConfigured
-            feature={t('nav.cache')}
-            compact
-            detail={t('overview.cache.notConfigured')}
-          />
+          <NotConfigured feature={t('nav.cache')} detail={t('overview.cache.notConfigured')} />
         ) : (
           <ErrorState error={query.error} onRetry={() => void query.refetch()} />
         )
@@ -761,17 +786,14 @@ function ClusterPanel({ query }: { query: UseQueryResult<Cluster> }) {
     <SectionPanel
       title={t('nav.cluster')}
       subtitle={t('overview.cluster.subtitle')}
+      bodyClassName="flex flex-col gap-3"
       actions={<PanelLink to="/cluster" label={t('common.details')} />}
     >
       {query.isPending ? (
-        <LoadingState shape="facts" />
+        <FactsSkeleton />
       ) : query.isError ? (
         isNotConfigured(query.error) ? (
-          <NotConfigured
-            feature={t('nav.cluster')}
-            compact
-            detail={t('overview.cluster.notConfigured')}
-          />
+          <NotConfigured feature={t('nav.cluster')} detail={t('overview.cluster.notConfigured')} />
         ) : (
           <ErrorState error={query.error} onRetry={() => void query.refetch()} />
         )
@@ -800,5 +822,21 @@ function ClusterPanel({ query }: { query: UseQueryResult<Cluster> }) {
         </>
       )}
     </SectionPanel>
+  )
+}
+
+const clampPct = (v: number): number => Math.min(100, Math.max(0, v))
+
+/** The skeleton of a facts panel: label/value rows of the coming content. */
+function FactsSkeleton() {
+  return (
+    <div className="flex flex-col gap-2" aria-hidden>
+      {['w-24', 'w-32', 'w-20', 'w-28'].map((w) => (
+        <div key={w} className="flex items-center justify-between gap-4 py-1.5">
+          <Skeleton className="h-3.5 w-20" />
+          <Skeleton className={cn('h-3.5', w)} />
+        </div>
+      ))}
+    </div>
   )
 }

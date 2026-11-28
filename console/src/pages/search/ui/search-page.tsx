@@ -1,29 +1,39 @@
 import { useId, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { DatabaseZap, FileText, RefreshCcw, Search as SearchIcon, SearchX } from 'lucide-react'
+import { FileText, RefreshCcw, Search as SearchIcon, SearchX } from 'lucide-react'
+import { toast } from 'sonner'
 import { api, keys } from 'shared/api/endpoints'
 import type { SearchMode } from 'shared/api/types'
-import { Page, PageHeader } from 'shared/ui/legacy/page-header'
-import { SectionPanel } from 'shared/ui/legacy/section-panel'
-import { Badge } from 'shared/ui/legacy/badge'
-import { Button } from 'shared/ui/legacy/button'
-import { Input } from 'shared/ui/legacy/input'
 import {
+  Badge,
+  Button,
+  Bytes,
+  Card,
+  CardContent,
+  EmptyState,
+  Facts,
+  Hint,
+  Input,
+  Label,
+  None,
+  PageHeader,
+  QueryView,
+  RelativeTime,
+  SectionPanel,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from 'shared/ui/legacy/select'
-import { Field } from 'shared/ui/legacy/field'
-import { EmptyState } from 'shared/ui/legacy/empty-state'
-import { QueryView } from 'shared/ui/legacy/query-state'
-import { Bytes, Facts, Hint, None, RelativeTime } from 'shared/ui/legacy/legacy-data'
-import { useToast } from 'shared/ui/legacy/legacy-toast'
+  Skeleton,
+} from 'shared/ui'
+import { useErrorToast } from 'shared/lib'
+import { useCan } from 'entities/session'
 import { Snippet } from 'shared/lib/snippet'
 import { formatNumber } from 'shared/lib/format'
 import { useI18n } from 'shared/i18n'
+import { cn } from 'shared/lib/utils'
 
 interface Params {
   q: string
@@ -44,7 +54,8 @@ function folderOf(key: string): string | undefined {
 
 export function SearchPage() {
   const { t, rich, e, locale } = useI18n()
-  const toast = useToast()
+  const { show } = useErrorToast('search-reindex')
+  const canReindex = useCan('admin:ManageCluster')
   const queryClient = useQueryClient()
   const status = useQuery({ queryKey: keys.searchStatus, queryFn: api.searchStatus })
   const buckets = useQuery({ queryKey: keys.buckets, queryFn: api.buckets })
@@ -71,7 +82,7 @@ export function SearchPage() {
       toast.success(t('search.reindexStarted'))
       void queryClient.invalidateQueries({ queryKey: keys.searchStatus })
     },
-    onError: (error) => toast.error(error, t('search.reindexFailed')),
+    onError: (error) => show(error, t('search.reindexFailed')),
   })
 
   function submit(event: FormEvent) {
@@ -83,94 +94,100 @@ export function SearchPage() {
   const semanticAvailable = Boolean(status.data?.embedder)
 
   return (
-    <Page>
+    <div className="flex w-full flex-1 flex-col gap-4">
       <PageHeader title={t('search.title')} subtitle={t('search.subtitle')} />
       <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_20rem]">
         <div className="flex min-w-0 flex-col gap-4">
-          <form
-            className="flex flex-col gap-4 rounded-xl bg-card p-4 ring-1 ring-foreground/10"
-            onSubmit={submit}
-            role="search"
-          >
-            <Field id={ids.q} label={t('search.query')}>
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <div className="relative min-w-0 flex-1">
-                  <SearchIcon
-                    className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground"
-                    aria-hidden
-                  />
-                  <Input
-                    id={ids.q}
-                    type="search"
-                    size="xl"
-                    className="pl-10"
-                    value={draft.q}
-                    onChange={(e) => setDraft({ ...draft, q: e.target.value })}
-                    placeholder={t('search.placeholder')}
-                  />
+          <Card>
+            <CardContent>
+              <form className="flex flex-col gap-4" onSubmit={submit} role="search">
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor={ids.q}>{t('search.query')}</Label>
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <div className="relative min-w-0 flex-1">
+                      <SearchIcon
+                        className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground"
+                        aria-hidden
+                      />
+                      <Input
+                        id={ids.q}
+                        type="search"
+                        size="xl"
+                        className="pl-10"
+                        value={draft.q}
+                        onChange={(e) => setDraft({ ...draft, q: e.target.value })}
+                        placeholder={t('search.placeholder')}
+                      />
+                    </div>
+                    <Button type="submit" size="xl" disabled={!draft.q.trim()}>
+                      {t('search.submit')}
+                    </Button>
+                  </div>
                 </div>
-                <Button type="submit" size="xl" disabled={!draft.q.trim()}>
-                  {t('search.submit')}
-                </Button>
-              </div>
-            </Field>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <Field id={ids.mode} label={t('search.mode')}>
-                <Select
-                  value={draft.mode}
-                  onValueChange={(v) => setDraft({ ...draft, mode: v as SearchMode })}
-                >
-                  <SelectTrigger id={ids.mode} size="md">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {MODES.map((m) => (
-                      <SelectItem
-                        key={m}
-                        value={m}
-                        disabled={m !== 'text' && status.isSuccess && !semanticAvailable}
-                      >
-                        {e('searchMode', m)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
-              <Field id={ids.bucket} label={t('search.bucket')}>
-                <Select
-                  value={draft.bucket || ALL}
-                  onValueChange={(v) => setDraft({ ...draft, bucket: v === ALL ? '' : v })}
-                >
-                  <SelectTrigger id={ids.bucket} size="md">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={ALL}>{t('search.allBuckets')}</SelectItem>
-                    {buckets.data?.buckets.map((b) => (
-                      <SelectItem key={b.name} value={b.name}>
-                        {b.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
-              <Field id={ids.prefix} label={t('search.prefix')}>
-                <Input
-                  id={ids.prefix}
-                  size="md"
-                  value={draft.prefix}
-                  onChange={(e) => setDraft({ ...draft, prefix: e.target.value })}
-                  placeholder={t('search.prefixPlaceholder')}
-                />
-              </Field>
-            </div>
-            <Hint title={t('search.modesTitle')}>
-              {rich('search.modes', {
-                b: (chunks) => <strong className="font-medium text-foreground">{chunks}</strong>,
-              })}
-              {status.isSuccess && !semanticAvailable && ` ${t('search.noEmbedder')}`}
-            </Hint>
-          </form>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor={ids.mode}>{t('search.mode')}</Label>
+                    <Select
+                      value={draft.mode}
+                      onValueChange={(v) => setDraft({ ...draft, mode: v as SearchMode })}
+                    >
+                      <SelectTrigger id={ids.mode} size="md">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {MODES.map((m) => (
+                          <SelectItem
+                            key={m}
+                            value={m}
+                            disabled={m !== 'text' && status.isSuccess && !semanticAvailable}
+                          >
+                            {e('searchMode', m)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor={ids.bucket}>{t('search.bucket')}</Label>
+                    <Select
+                      value={draft.bucket || ALL}
+                      onValueChange={(v) => setDraft({ ...draft, bucket: v === ALL ? '' : v })}
+                    >
+                      <SelectTrigger id={ids.bucket} size="md">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={ALL}>{t('search.allBuckets')}</SelectItem>
+                        {buckets.data?.buckets.map((b) => (
+                          <SelectItem key={b.name} value={b.name}>
+                            {b.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor={ids.prefix}>{t('search.prefix')}</Label>
+                    <Input
+                      id={ids.prefix}
+                      size="md"
+                      value={draft.prefix}
+                      onChange={(e) => setDraft({ ...draft, prefix: e.target.value })}
+                      placeholder={t('search.prefixPlaceholder')}
+                    />
+                  </div>
+                </div>
+                <Hint title={t('search.modesTitle')}>
+                  {rich('search.modes', {
+                    b: (chunks) => (
+                      <strong className="font-medium text-foreground">{chunks}</strong>
+                    ),
+                  })}
+                  {status.isSuccess && !semanticAvailable && ` ${t('search.noEmbedder')}`}
+                </Hint>
+              </form>
+            </CardContent>
+          </Card>
 
           {submitted ? (
             <SectionPanel
@@ -187,19 +204,20 @@ export function SearchPage() {
                       mode: e('searchMode', submitted.mode),
                     })
               }
-              flush
+              bodyClassName="p-0"
             >
               <QueryView
                 query={results}
                 feature={t('search.feature')}
-                skeleton="table"
+                skeleton={<ResultsSkeleton />}
                 notConfiguredDetail={t('search.notConfigured')}
+                errorTitle={t('search.failed')}
               >
                 {({ results: hits }) =>
                   hits.length === 0 ? (
                     <EmptyState
                       className="m-4"
-                      icon={<SearchX />}
+                      icon={<SearchX className="size-6" aria-hidden />}
                       title={t('search.nothing', { query: submitted.q })}
                       description={t('search.nothingDescription')}
                     />
@@ -259,7 +277,7 @@ export function SearchPage() {
             </SectionPanel>
           ) : (
             <EmptyState
-              icon={<SearchIcon />}
+              icon={<SearchIcon className="size-6" aria-hidden />}
               title={t('search.typeQuery')}
               description={t('search.typeQueryDescription')}
             />
@@ -267,23 +285,24 @@ export function SearchPage() {
         </div>
 
         <SectionPanel
-          icon={<DatabaseZap aria-hidden />}
           title={t('search.index')}
           subtitle={t('search.indexSubtitle')}
           actions={
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => reindex.mutate()}
-              loading={reindex.isPending}
-              disabled={status.data?.enabled === false}
-            >
-              <RefreshCcw aria-hidden />
-              {t('search.reindex')}
-            </Button>
+            canReindex && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => reindex.mutate()}
+                loading={reindex.isPending}
+                disabled={status.data?.enabled === false}
+              >
+                <RefreshCcw aria-hidden />
+                {t('search.reindex')}
+              </Button>
+            )
           }
         >
-          <QueryView query={status} skeleton="facts">
+          <QueryView query={status} skeleton={<FactsSkeleton />}>
             {(s) =>
               s.enabled ? (
                 <Facts
@@ -313,6 +332,37 @@ export function SearchPage() {
           </QueryView>
         </SectionPanel>
       </div>
-    </Page>
+    </div>
+  )
+}
+
+/** Rows of the coming results: icon, name and a line of text. */
+function ResultsSkeleton() {
+  return (
+    <ol className="divide-y divide-border" aria-hidden>
+      {['62%', '48%', '70%'].map((w) => (
+        <li key={w} className="flex gap-3 px-4 py-3">
+          <Skeleton className="size-8 shrink-0 rounded-lg" />
+          <div className="flex min-w-0 flex-1 flex-col gap-2">
+            <Skeleton className="h-4" style={{ width: w }} />
+            <Skeleton className="h-3 w-4/5" />
+          </div>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+/** Label/value rows of the index status. */
+function FactsSkeleton() {
+  return (
+    <div className="flex flex-col gap-2" aria-hidden>
+      {['w-24', 'w-32', 'w-20', 'w-28'].map((w) => (
+        <div key={w} className="flex items-center justify-between gap-4 py-1.5">
+          <Skeleton className="h-3.5 w-20" />
+          <Skeleton className={cn('h-3.5', w)} />
+        </div>
+      ))}
+    </div>
   )
 }

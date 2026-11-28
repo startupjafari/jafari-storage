@@ -479,8 +479,6 @@ export const en = {
     filterPlaceholder: 'Filter by name',
     filterLabel: 'Filter buckets by name',
     all: 'All buckets',
-    allSubtitle:
-      "Sizes are what clients stored (before compression). Quotas cap a bucket's size or object count.",
     emptyTitle: 'No buckets yet',
     emptyDescription:
       'Buckets are created with any S3 client, for example {command}. They show up here right away.',
@@ -505,14 +503,18 @@ export const en = {
       'Caps the total size or object count of all buckets of this tenant. Uploads beyond it are refused.',
     tenantQuotaSaved: 'Quota of tenant {tenant} saved',
     tenantQuotaRemoved: 'Quota of tenant {tenant} removed',
-    tenantQuotaClear: 'Tenant <code>{tenant}</code> will have no size or object limit.',
+    tenantQuotaClear: 'Tenant “{tenant}” will have no size or object limit.',
+    sections: 'Sections',
+    loadFailed: 'Could not load the buckets',
+    tenantsLoadFailed: 'Could not load the tenants',
+    tenantActions: 'Actions for tenant {tenant}',
   },
 
   bucket: {
     back: 'All buckets',
     subtitle: 'Tenant {tenant} · versioning {versioning} · region {region} · created {time}',
     subtitleFallback: 'Objects, quota, residency and lifecycle of this bucket.',
-    notFoundTitle: 'There is no bucket named <code>{bucket}</code>',
+    notFoundTitle: 'There is no bucket named “{bucket}”',
     notFoundDescription: 'It may have been deleted, or the address was mistyped.',
     backToAll: 'Back to all buckets',
     objects: 'Objects',
@@ -524,7 +526,7 @@ export const en = {
       title: 'Quota',
       subtitle:
         "A cap on this bucket's size or object count. Uploads that would pass it are refused.",
-      clear: 'Bucket <code>{bucket}</code> will have no size or object limit.',
+      clear: 'Bucket “{bucket}” will have no size or object limit.',
     },
     residency: {
       title: 'Residency',
@@ -558,7 +560,7 @@ export const en = {
       explain:
         'Each node and backend declares its jurisdiction. New copies follow the rule; copies that already exist elsewhere are not moved by saving it — bring them back with a <link>recall migration</link>.',
       confirmTitle: 'Remove the residency rule?',
-      confirmBody: 'New copies of <code>{bucket}</code> may then be placed in any jurisdiction.',
+      confirmBody: 'New copies of “{bucket}” may then be placed in any jurisdiction.',
     },
     lifecycle: {
       title: 'Lifecycle',
@@ -566,7 +568,6 @@ export const en = {
         'Rules that expire old objects and versions. They run on their own; here you can preview or run them now.',
       preview: 'Preview (dry run)',
       applyNow: 'Apply now',
-      running: 'Running…',
       intro:
         'Start with a preview: it lists what the rules would delete, without deleting anything. Rules themselves are set with an S3 client (PutBucketLifecycleConfiguration).',
       dryRun: 'dry run',
@@ -596,7 +597,7 @@ export const en = {
       confirmTitle: 'Apply lifecycle rules now?',
       confirm: 'Apply',
       confirmBody:
-        'Objects and versions matched by the rules of <code>{bucket}</code> are deleted now. This cannot be undone.',
+        'Objects and versions matched by the rules of “{bucket}” are deleted now. This cannot be undone.',
       confirmNote: 'Preview with a dry run first if unsure.',
     },
   },
@@ -609,13 +610,12 @@ export const en = {
     emptyFolder: 'This folder is empty',
     emptyBucket: 'This bucket is empty',
     emptyDescription: 'Upload objects with any S3 client; they appear here.',
+    loadFailed: 'Could not list the objects',
     name: 'Name',
     size: 'Size',
     modified: 'Modified',
     storageClass: 'Class',
-    page: 'Page {page}',
     objectCount: { one: '{count} object', other: '{count} objects' },
-    folderCount: { one: '{count} folder', other: '{count} folders' },
     object: 'Object',
     closeDetails: 'Close object details',
     version: 'Version',
@@ -689,7 +689,7 @@ export const en = {
     deleteTitle: 'Delete access key?',
     deleteConfirm: 'Delete key',
     deleteBody:
-      'Clients using <code>{id}</code> stop working immediately. This cannot be undone; disable the key instead if you may need it again.',
+      'Clients using {id} stop working immediately. This cannot be undone; disable the key instead if you may need it again.',
     createTitle: 'Create access key',
     createDescription: 'The secret is shown once, right after creation.',
     scope: 'Bucket scope',
@@ -706,12 +706,13 @@ export const en = {
       'It is shown only this once and cannot be retrieved later. If it is lost, delete the key and create a new one.',
     secretLabel: 'Secret access key',
     copySecret: 'Copy secret',
+    actionsFor: 'Actions for key {id}',
   },
 
   roles: {
     title: 'Roles & bindings',
     subtitle:
-      'Who may do what: roles are sets of permissions, bindings give a role to an access key, an OIDC user or an OIDC group.',
+      'Who may do what: roles are sets of permissions, bindings give a role to an access key, a console user, an OIDC user or an OIDC group.',
     roles: 'Roles',
     rolesSubtitle: 'Built-in roles are fixed; create custom roles for anything in between.',
     create: 'Create role',
@@ -762,25 +763,24 @@ export const en = {
     deleteTitle: 'Delete role?',
     deleteConfirm: 'Delete role',
     deleteBody:
-      'Role <code>{name}</code> is removed. A role that is still bound cannot be deleted: remove its bindings first.',
+      'Role {name} is removed. A role that is still bound cannot be deleted: remove its bindings first.',
     bindings: 'Bindings',
     bindingsSubtitle:
-      'A binding gives a role to an access key, an OIDC user (its subject) or an OIDC group.',
+      'A binding gives a role to an access key, a console user (by username), an OIDC user (its subject) or an OIDC group.',
     filterRole: 'Filter by role',
     allRoles: 'All roles',
     bind: 'Bind role',
     noBindingsTitle: 'No bindings yet',
     noBindingsForRole: 'Nobody is bound to {role}',
     noBindingsDescription:
-      'Access keys keep their own role without a binding. Bind roles to give people who sign in with OIDC, or keys that need more, their permissions.',
+      'Access keys keep their own role without a binding. Bind roles to give console users, people who sign in with OIDC, or keys that need more, their permissions.',
     principal: 'Principal',
     role: 'Role',
     boundBy: 'Bound by',
     unbind: 'Remove binding',
     unbindLabel: 'Remove binding of {role} from {principal}',
     unbindTitle: 'Remove binding?',
-    unbindBody:
-      '<code>{principal}</code> loses the permissions of role <code>{role}</code> at once.',
+    unbindBody: '{principal} loses the permissions of role {role} at once.',
     unbound: 'Role {role} removed from {principal}',
     unbindFailed: 'Could not remove the binding',
     bindTitle: 'Bind role',
@@ -798,7 +798,14 @@ export const en = {
     bound: 'Role {role} bound to {principal}',
     bindFailed: 'Could not bind the role',
     hintTitle: 'How access is decided.',
-    hint: 'An access key keeps its own role (<b>owner</b>, <b>read-write</b> or <b>read-only</b>) and its bucket scope; bindings add permissions to it. People who sign in with OIDC get only what their bindings and the node’s group mapping grant. <code>admin:ManageRoles</code> and <code>admin:ManageAccessKeys</code> can grant anything, so give them only to administrators.',
+    hint: 'An access key keeps its own role (<b>owner</b>, <b>read-write</b> or <b>read-only</b>) and its bucket scope; bindings add permissions to it. Console users get only what their bindings grant; people who sign in with OIDC get what their bindings and the node’s group mapping grant. <code>admin:ManageRoles</code> and <code>admin:ManageAccessKeys</code> can grant anything, so give them only to administrators.',
+    sections: 'Sections',
+    actionsFor: 'Actions for role {name}',
+    bindingActionsFor: 'Actions for the binding of {role} to {principal}',
+    viewOnlyDescription: 'Changing roles needs the admin:ManageRoles permission.',
+    filterKind: 'Filter by principal type',
+    allKinds: 'All principal types',
+    noBindingsFiltered: 'No bindings of this principal type',
   },
 
   intents: {
@@ -806,7 +813,7 @@ export const en = {
     subtitle: 'What kind of data an object is, and the background work that follows from it.',
     newIntent: 'New intent',
     whatTitle: 'What is an intent?',
-    what: "An upload can name an intent such as <em>avatar</em> or <em>invoice</em>. The intent's policy says which content types and sizes are accepted, which renditions (thumbnails, previews) to make and when the object expires. The node does that work as background jobs, listed below.",
+    what: "An upload can name an intent such as <em>avatar</em> or <em>invoice</em>. The intent's policy says which content types and sizes are accepted, which renditions (thumbnails, previews) to make and when the object expires. The node does that work as background jobs, listed under Jobs.",
     list: 'Intents',
     listSubtitle: 'Built-in ones ship with the node; stored ones are your versions.',
     emptyTitle: 'No intents',
@@ -840,6 +847,7 @@ export const en = {
       errorObject: 'The policy must be a JSON object.',
       errorJson: 'Not valid JSON: {detail}',
       rejected: 'The server rejected the policy: {detail}',
+      storeFailed: 'Could not store the version',
       stored: 'Intent {name}: version {version} stored',
     },
     jobs: {
@@ -862,7 +870,10 @@ export const en = {
       updated: 'Updated',
       queued: 'Job {id} queued again',
       retryFailed: 'Could not retry job {id}',
+      retryJob: 'Retry job {id}',
+      counts: 'Jobs by state',
     },
+    sections: 'Sections',
   },
 
   audit: {
@@ -900,6 +911,12 @@ export const en = {
     shown: { one: '{count} event shown', other: '{count} events shown' },
     loadOlder: 'Load older',
     tenant: 'tenant {id}',
+    anyOutcome: 'Any outcome',
+    details: 'Event details',
+    detailsOf: 'Details of {action}',
+    sourceIp: 'Source IP',
+    tenantLabel: 'Tenant',
+    noDetail: 'The event carries no further detail.',
   },
 
   encryption: {
@@ -1032,6 +1049,7 @@ export const en = {
     },
     changed: 'Node {id} is now {state}',
     changeFailed: 'Could not change node {id}',
+    nodeActions: 'Actions for node {id}',
   },
 
   backends: {
@@ -1069,6 +1087,7 @@ export const en = {
     changeFailed: 'Could not change {name}',
     deleted: '{name} deleted',
     deleteFailed: 'Could not delete {name}',
+    rowActions: 'Actions for {name}',
     deleteTitle: 'Delete backend {name}?',
     deleteConfirm: 'Delete backend',
     deleteBody:
@@ -1131,9 +1150,9 @@ export const en = {
       'Running migrations refresh every 3 seconds. A migration can be paused, resumed, cancelled or rolled back.',
     feature: 'Placement (migrations)',
     emptyTitle: 'No migrations yet',
-    emptyDescription:
-      'Start one to copy or move a bucket (or a folder of it) to a <link>backend</link>.',
+    emptyDescription: 'Start one to copy or move a bucket (or a folder of it) to a backend.',
     startFirst: 'Start the first migration',
+    toBackends: 'Open backends',
     migration: 'Migration',
     mode: 'Mode',
     backend: 'Backend',
@@ -1163,6 +1182,7 @@ export const en = {
     confirmRollback:
       'The selection is walked again and the placement undone: after a copy or move every blob gets a node copy back and its backend copy is dropped; after a recall the blobs go back to the backend.',
     changeFailed: 'Could not change migration {id}',
+    rowActions: 'Actions for migration {id}',
     dialogTitle: 'Start migration',
     dialogDescription: 'It runs in the background; you can pause, cancel or roll it back later.',
     bucket: 'Bucket',
@@ -1180,6 +1200,7 @@ export const en = {
   search: {
     title: 'Search',
     subtitle: 'Find objects by what is inside them (text documents) and by their metadata.',
+    failed: 'The search failed',
     query: 'Query',
     placeholder: 'e.g. quarterly budget',
     submit: 'Search',

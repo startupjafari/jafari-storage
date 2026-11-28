@@ -20,6 +20,7 @@ import { kk } from './kk'
 const ALLOWED_LATIN = [
   'Jafari',
   'ops-alice',
+  'IP',
   'Technologies',
   'Storage',
   'Smart',
@@ -216,14 +217,16 @@ describe('messages', () => {
     const { rich } = i18nFor('ru')
     const { container } = render(
       <p>
-        {rich('bucket.residency.confirmBody', { bucket: '<img>', code: (c) => <code>{c}</code> })}
+        {rich('overview.attention.quota', {
+          name: '<img>',
+          percent: '95%',
+          code: (c) => <code>{c}</code>,
+        })}
       </p>,
     )
     expect(container.querySelector('code')).toHaveTextContent('<img>')
     expect(container.querySelector('img')).toBeNull()
-    expect(container).toHaveTextContent(
-      'Новые копии <img> можно будет размещать в любой юрисдикции.',
-    )
+    expect(container).toHaveTextContent('Бакет <img> заполнен на 95% квоты')
   })
 
   it('label API values, and show unknown ones as they are', () => {

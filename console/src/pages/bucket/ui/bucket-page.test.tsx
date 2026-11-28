@@ -7,8 +7,8 @@ import { App } from '../../../app/app'
 import { setToken } from 'shared/api/auth'
 import { INFO, apiError, json, mockApi, type Route } from '../../../test/mockApi'
 import { prefixCrumbs } from './object-browser'
-import { allowedActions } from 'pages/migrations/ui/migrations-page'
-import { validateBackend } from 'pages/backends/ui/backends-page'
+import { allowedActions } from 'pages/migrations'
+import { validateBackend } from 'pages/backends'
 
 const now = new Date().toISOString()
 
@@ -30,6 +30,15 @@ const object = (key: string, size = 100) => ({
 function bucketRoutes(extra: Record<string, Route> = {}) {
   return mockApi({
     'GET /admin/v1/info': INFO,
+    'GET /admin/v1/auth/whoami': {
+      kind: 'admin-token',
+      id: null,
+      name: null,
+      groups: [],
+      roles: [],
+      permissions: ['*'],
+      expiresAt: null,
+    },
     'GET /admin/v1/buckets': {
       buckets: [
         { name: 'photos', tenantId: 'tn', region: 'kz', versioning: 'enabled', createdAt: now },
@@ -120,18 +129,16 @@ describe('bucket page', () => {
     const list = calls.find((c) => c.path.endsWith('/objects'))
     expect(list?.query.get('delimiter')).toBe('/')
 
-    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await user.click(screen.getByRole('button', { name: 'Next page' }))
     expect(await screen.findByRole('button', { name: 'z.txt' })).toBeInTheDocument()
     expect(calls.some((c) => c.path.endsWith('/objects') && c.query.get('after') === 'a.txt')).toBe(
       true,
     )
-    await user.click(screen.getByRole('button', { name: 'Previous' }))
-    await user.click(await screen.findByRole('button', { name: /2026\// }))
+    await user.click(screen.getByRole('button', { name: 'Previous page' }))
+    await user.click(await screen.findByRole('link', { name: /2026\// }))
 
     await user.click(await screen.findByRole('button', { name: 'cat.jpg' }))
-    const panel = (await screen.findByRole('heading', { name: 'Object' })).closest(
-      'section',
-    ) as HTMLElement
+    const panel = await screen.findByRole('region', { name: 'Object' })
     expect(await within(panel).findByText('v-123')).toBeInTheDocument()
     expect(within(panel).getByText('image/jpeg')).toBeInTheDocument()
     expect(within(panel).getByText('x-amz-meta-camera')).toBeInTheDocument()

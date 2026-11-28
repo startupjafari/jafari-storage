@@ -1,14 +1,9 @@
-import { useId, useState, type FormEvent, type ReactNode } from 'react'
+import { useId, useState, type FormEvent } from 'react'
 import type { Quota, UsageEntry } from 'shared/api/types'
 import { exactBytes, formatBytes, formatNumber, parseBytes } from 'shared/lib/format'
-import { ConfirmDialog } from 'shared/ui/legacy/legacy-dialog'
-import { Button } from 'shared/ui/legacy/button'
-import { Field } from 'shared/ui/legacy/field'
-import { Input } from 'shared/ui/legacy/input'
-import { FieldError } from 'shared/ui/legacy/field-error'
-import { Progress, usageTone } from 'shared/ui/legacy/progress'
-import { None } from 'shared/ui/legacy/legacy-data'
+import { Button, FieldError, Input, Label, None, Progress, useConfirm } from 'shared/ui'
 import { useI18n } from 'shared/i18n'
+import { usageTone } from '../model/usage-tone'
 
 /** Usage against a quota, one line per limited dimension. */
 export function QuotaUsage({ entry }: { entry: UsageEntry | undefined }) {
@@ -17,7 +12,7 @@ export function QuotaUsage({ entry }: { entry: UsageEntry | undefined }) {
   const q = entry.quota
   if (!q) return <None>{t('quota.none')}</None>
   return (
-    <div className="flex min-w-36 flex-col gap-2">
+    <div className="flex min-w-0 flex-col gap-2">
       {q.maxBytes !== null && (
         <QuotaLine
           text={t('quota.bytesOf', {
@@ -40,11 +35,16 @@ export function QuotaUsage({ entry }: { entry: UsageEntry | undefined }) {
 }
 
 function QuotaLine({ text, label, share }: { text: string; label: string; share: number }) {
-  const pct = share * 100
+  const pct = Math.min(100, Math.max(0, share * 100))
   return (
-    <div className="flex flex-col gap-1">
-      <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">{text}</span>
-      <Progress label={label} value={pct} className="h-1.5" indicatorClassName={usageTone(pct)} />
+    <div className="flex min-w-0 flex-col gap-1">
+      <span className="truncate text-xs text-muted-foreground tabular-nums">{text}</span>
+      <Progress
+        aria-label={label}
+        value={pct}
+        className="h-1.5"
+        indicatorClassName={usageTone(share * 100)}
+      />
     </div>
   )
 }
@@ -55,96 +55,107 @@ interface Props {
   onSave: (quota: Quota) => void
   onClear: () => void
   /** What removing the quota means, for the confirmation ("Bucket photos will have no limit."). */
-  clearMessage: ReactNode
+  clearMessage: string
 }
 
+interface Errors {
+  bytes?: string
+  objects?: string
+  /** Neither limit set: shown at the size field, both fields marked. */
+  empty?: string
+}
+
+/**
+ * A quota form (StudentHub §10.3): label → field → hint → error in the label's row. Errors
+ * show after the first attempt to submit and then follow the input.
+ */
 export function QuotaEditor({ quota, busy, onSave, onClear, clearMessage }: Props) {
   const { t, locale } = useI18n()
+  const confirm = useConfirm()
   const [bytes, setBytes] = useState(
     quota?.maxBytes != null ? exactBytes(quota.maxBytes, locale) : '',
   )
   const [objects, setObjects] = useState(quota?.maxObjects != null ? String(quota.maxObjects) : '')
-  // Each problem sits at its field; "nothing set" belongs to the form (StudentHub §10.3).
-  const [error, setError] = useState<{
-    field: 'bytes' | 'objects' | 'form'
-    message: string
-  } | null>(null)
-  const [confirmClear, setConfirmClear] = useState(false)
+  const [submitted, setSubmitted] = useState(false)
   const bytesId = useId()
   const objectsId = useId()
-  const errorId = useId()
 
-  function submit(event: FormEvent) {
-    event.preventDefault()
+  function validate(): { errors: Errors; value: Quota } {
+    const errors: Errors = {}
     let maxBytes: number | null = null
     let maxObjects: number | null = null
     if (bytes.trim()) {
       maxBytes = parseBytes(bytes)
-      if (maxBytes === null) {
-        setError({ field: 'bytes', message: t('quota.errorSize') })
-        return
-      }
+      if (maxBytes === null) errors.bytes = t('quota.errorSize')
     }
     if (objects.trim()) {
-      if (!/^\d+$/.test(objects.trim())) {
-        setError({ field: 'objects', message: t('quota.errorObjects') })
-        return
-      }
-      maxObjects = Number(objects.trim())
+      if (/^\d+$/.test(objects.trim())) maxObjects = Number(objects.trim())
+      else errors.objects = t('quota.errorObjects')
     }
-    if (maxBytes === null && maxObjects === null) {
-      setError({ field: 'form', message: t('quota.errorEmpty') })
-      return
-    }
-    setError(null)
-    onSave({ maxBytes, maxObjects })
+    if (!bytes.trim() && !objects.trim()) errors.empty = t('quota.errorEmpty')
+    return { errors, value: { maxBytes, maxObjects } }
+  }
+
+  const { errors } = validate()
+  const shown: Errors = submitted ? errors : {}
+  const bytesError = shown.bytes ?? shown.empty
+
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    setSubmitted(true)
+    const result = validate()
+    if (Object.keys(result.errors).length > 0) return
+    onSave(result.value)
+  }
+
+  async function clear() {
+    const ok = await confirm({
+      title: t('quota.confirmTitle'),
+      description: clearMessage,
+      confirmLabel: t('quota.remove'),
+      destructive: true,
+    })
+    if (ok) onClear()
   }
 
   return (
     <form className="flex flex-col gap-4" onSubmit={submit} noValidate>
       <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">
-        <Field
-          id={bytesId}
-          label={t('quota.maxSize')}
-          hint={t('quota.maxSizeHint')}
-          error={error?.field === 'bytes' ? error.message : undefined}
-          errorId={`${errorId}-bytes`}
-        >
+        <div className="flex flex-col gap-2">
+          <Label htmlFor={bytesId}>{t('quota.maxSize')}</Label>
           <Input
             id={bytesId}
             value={bytes}
             onChange={(e) => setBytes(e.target.value)}
             placeholder={t('quota.maxSizePlaceholder')}
-            aria-invalid={error && error.field !== 'objects' ? true : undefined}
-            aria-describedby={
-              error && error.field !== 'objects' ? `${errorId}-${error.field}` : undefined
-            }
+            aria-invalid={bytesError ? true : undefined}
           />
-        </Field>
-        <Field
-          id={objectsId}
-          label={t('quota.maxObjects')}
-          hint={t('quota.maxObjectsHint')}
-          error={error?.field === 'objects' ? error.message : undefined}
-          errorId={`${errorId}-objects`}
-        >
+          <p className="text-xs text-muted-foreground">{t('quota.maxSizeHint')}</p>
+          <FieldError>{bytesError}</FieldError>
+        </div>
+        <div className="flex flex-col gap-2">
+          <Label htmlFor={objectsId}>{t('quota.maxObjects')}</Label>
           <Input
             id={objectsId}
             value={objects}
             onChange={(e) => setObjects(e.target.value)}
             placeholder={t('quota.maxObjectsPlaceholder')}
             inputMode="numeric"
-            aria-invalid={error && error.field !== 'bytes' ? true : undefined}
-            aria-describedby={
-              error && error.field !== 'bytes' ? `${errorId}-${error.field}` : undefined
-            }
+            aria-invalid={shown.objects || shown.empty ? true : undefined}
           />
-        </Field>
+          <p className="text-xs text-muted-foreground">{t('quota.maxObjectsHint')}</p>
+          <FieldError>{shown.objects}</FieldError>
+        </div>
       </div>
-      <FieldError id={`${errorId}-form`}>{error?.field === 'form' && error.message}</FieldError>
-      <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex items-center justify-between gap-2">
         {quota ? (
-          <Button variant="destructive" disabled={busy} onClick={() => setConfirmClear(true)}>
+          <Button
+            type="button"
+            variant="ghost"
+            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+            disabled={busy}
+            onClick={() => void clear()}
+          >
             {t('quota.remove')}
           </Button>
         ) : (
@@ -154,21 +165,6 @@ export function QuotaEditor({ quota, busy, onSave, onClear, clearMessage }: Prop
           {t('quota.save')}
         </Button>
       </div>
-      {confirmClear && (
-        <ConfirmDialog
-          title={t('quota.confirmTitle')}
-          confirmLabel={t('quota.remove')}
-          danger
-          busy={busy}
-          onCancel={() => setConfirmClear(false)}
-          onConfirm={() => {
-            onClear()
-            setConfirmClear(false)
-          }}
-        >
-          {clearMessage}
-        </ConfirmDialog>
-      )}
     </form>
   )
 }

@@ -302,7 +302,7 @@ export function TableCell({ className, ...props }: ComponentProps<'td'>) {
  */
 export function TableEmpty({ className }: { className?: string }) {
   const { t } = useI18n()
-  return <span className={cn('text-muted-foreground', className)}>{t('ui.empty')}</span>
+  return <span className={cn('text-muted-foreground', className)}>{t('ui.tableEmpty')}</span>
 }
 
 /**

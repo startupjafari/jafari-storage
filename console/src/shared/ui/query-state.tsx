@@ -6,6 +6,7 @@ import { useI18n } from 'shared/i18n'
 import { Button } from './button'
 import { EmptyState } from './empty-state'
 import { Skeleton } from './skeleton'
+import { cn } from '../lib/utils'
 
 // The three states of an async area (StudentHub DESIGN_SYSTEM §10.4), in the same order
 // everywhere: loading — a skeleton of the coming content; error — the reason and "Try
@@ -32,26 +33,28 @@ export function ErrorState({
   const { t } = useI18n()
   const forbidden = isForbidden(error)
   const code = error instanceof ApiError && error.status > 0 ? ` (${error.code})` : ''
+  // `role="alert"`: the failure appears without a reload, a screen reader announces it.
   return (
-    <EmptyState
-      className={className}
-      icon={
-        forbidden ? (
-          <ShieldOff className="size-6" aria-hidden />
-        ) : (
-          <CircleAlert className="size-6" aria-hidden />
-        )
-      }
-      title={forbidden ? t('states.forbidden') : (title ?? t('states.loadFailed'))}
-      description={`${errorMessage(error)}${code}`}
-      action={
-        onRetry && !forbidden ? (
-          <Button variant="outline" onClick={onRetry}>
-            {t('ui.retry')}
-          </Button>
-        ) : undefined
-      }
-    />
+    <div role="alert" className={cn('flex min-h-0 flex-1 flex-col', className)}>
+      <EmptyState
+        icon={
+          forbidden ? (
+            <ShieldOff className="size-6" aria-hidden />
+          ) : (
+            <CircleAlert className="size-6" aria-hidden />
+          )
+        }
+        title={forbidden ? t('states.forbidden') : (title ?? t('states.loadFailed'))}
+        description={`${errorMessage(error)}${code}`}
+        action={
+          onRetry && !forbidden ? (
+            <Button variant="outline" onClick={onRetry}>
+              {t('ui.retry')}
+            </Button>
+          ) : undefined
+        }
+      />
+    </div>
   )
 }
 

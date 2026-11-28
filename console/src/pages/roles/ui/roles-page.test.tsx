@@ -60,9 +60,20 @@ const BINDING = {
   createdBy: 'admin-token',
 }
 
+const whoami = (permissions: string[]) => ({
+  kind: 'password',
+  id: 'ops-alice',
+  name: 'Alice',
+  groups: [],
+  roles: [],
+  permissions,
+  expiresAt: null,
+})
+
 function routes(extra: Record<string, unknown> = {}) {
   return {
     'GET /admin/v1/info': INFO,
+    'GET /admin/v1/auth/whoami': whoami(['*']),
     'GET /admin/v1/roles': { roles: ROLES, next: null },
     'GET /admin/v1/bindings': { bindings: [BINDING], next: null },
     'GET /admin/v1/rbac/actions': ACTIONS,
@@ -74,26 +85,45 @@ describe('roles and bindings', () => {
   it('lists roles; built-in roles can only be viewed, custom ones edited and deleted', async () => {
     setToken('t')
     mockApi(routes())
+    const u = userEvent.setup()
     renderAt('/roles')
-    const table = await screen.findByRole('region', { name: 'Roles' })
-    const admin = within(table).getByText('admin').closest('tr') as HTMLElement
-    expect(within(admin).getByText('built-in')).toBeInTheDocument()
-    expect(within(admin).getByRole('button', { name: 'View role admin' })).toBeInTheDocument()
-    expect(within(admin).queryByRole('button', { name: /Edit|Delete/ })).toBeNull()
+    const admin = (await screen.findByText('admin')).closest('tr') as HTMLElement
+    expect(within(admin).getAllByText('built-in').length).toBeGreaterThan(0)
+    await u.click(within(admin).getByRole('button', { name: 'Actions for role admin' }))
+    expect(await screen.findByRole('menuitem', { name: 'View' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: /Edit|Delete/ })).toBeNull()
+    await u.keyboard('{Escape}')
 
-    const custom = within(table).getByText('media-uploader').closest('tr') as HTMLElement
-    expect(within(custom).getByText('custom')).toBeInTheDocument()
+    const custom = screen.getByText('media-uploader').closest('tr') as HTMLElement
+    expect(within(custom).getAllByText('custom').length).toBeGreaterThan(0)
     expect(within(custom).getByText('media/uploads/*')).toBeInTheDocument()
-    expect(
-      within(custom).getByRole('button', { name: 'Edit role media-uploader' }),
-    ).toBeInTheDocument()
-    expect(
-      within(custom).getByRole('button', { name: 'Delete role media-uploader' }),
-    ).toBeInTheDocument()
+    await u.click(within(custom).getByRole('button', { name: 'Actions for role media-uploader' }))
+    expect(await screen.findByRole('menuitem', { name: 'Edit' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Delete' })).toBeInTheDocument()
+    await u.keyboard('{Escape}')
 
-    const bindings = await screen.findByRole('region', { name: 'Bindings' })
-    expect(within(bindings).getByText('storage-viewers')).toBeInTheDocument()
-    expect(within(bindings).getByText('OIDC group')).toBeInTheDocument()
+    const sections = screen.getByRole('group', { name: 'Sections' })
+    await u.click(within(sections).getByRole('button', { name: 'Bindings' }))
+    const viewers = (await screen.findByText('storage-viewers')).closest('tr') as HTMLElement
+    expect(within(viewers).getByText('OIDC group')).toBeInTheDocument()
+    expect(within(viewers).getByText('viewer')).toBeInTheDocument()
+  })
+
+  it('offers no changes without admin:ManageRoles', async () => {
+    setToken('t')
+    mockApi(routes({ 'GET /admin/v1/auth/whoami': whoami(['admin:Read']) }))
+    const u = userEvent.setup()
+    renderAt('/roles')
+    const custom = (await screen.findByText('media-uploader')).closest('tr') as HTMLElement
+    expect(screen.queryByRole('button', { name: 'Create role' })).toBeNull()
+    await u.click(within(custom).getByRole('button', { name: 'Actions for role media-uploader' }))
+    expect(await screen.findByRole('menuitem', { name: 'View' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: /Edit|Delete/ })).toBeNull()
+    await u.keyboard('{Escape}')
+    await u.click(screen.getByRole('button', { name: 'Bindings' }))
+    const viewers = (await screen.findByText('storage-viewers')).closest('tr') as HTMLElement
+    expect(within(viewers).queryByRole('button', { name: /Actions for the binding/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Bind role' })).toBeNull()
   })
 
   it('creates a custom role with a scoped permission', async () => {
@@ -106,8 +136,8 @@ describe('roles and bindings', () => {
     )
     const u = userEvent.setup()
     renderAt('/roles')
-    await screen.findByRole('region', { name: 'Roles' })
-    await u.click(screen.getByRole('button', { name: 'Create role' }))
+    await screen.findByText('media-uploader')
+    await u.click(await screen.findByRole('button', { name: 'Create role' }))
     const dialog = await screen.findByRole('dialog', { name: 'Create role' })
 
     // Nothing is sent before the form is complete.
@@ -153,8 +183,9 @@ describe('roles and bindings', () => {
     )
     const u = userEvent.setup()
     renderAt('/roles')
-    await screen.findByRole('region', { name: 'Bindings' })
-    await u.click(screen.getByRole('button', { name: 'Bind role' }))
+    await screen.findByText('media-uploader')
+    await u.click(screen.getByRole('button', { name: 'Bindings' }))
+    await u.click(await screen.findByRole('button', { name: 'Bind role' }))
     const dialog = await screen.findByRole('dialog', { name: 'Bind role' })
     await u.click(within(dialog).getByRole('combobox', { name: 'Role' }))
     await u.click(await screen.findByRole('option', { name: 'media-uploader' }))
@@ -170,6 +201,55 @@ describe('roles and bindings', () => {
       principalId: 'user-42',
     })
     expect(await screen.findByText('Role media-uploader bound to user-42')).toBeInTheDocument()
+  })
+
+  it('binds a role to a console user and filters bindings by principal type', async () => {
+    setToken('t')
+    const { calls } = mockApi(
+      routes({
+        'GET /admin/v1/users': {
+          users: [
+            {
+              username: 'ops-alice',
+              displayName: 'Alice',
+              disabled: false,
+              createdAt: now,
+              lastLoginAt: null,
+              passwordChangedAt: null,
+              roles: [],
+            },
+          ],
+          next: null,
+        },
+        'POST /admin/v1/bindings': (c: { body?: string }) =>
+          json({ ...BINDING, id: 9, ...JSON.parse(c.body ?? '{}') }, 201),
+      }),
+    )
+    const u = userEvent.setup()
+    renderAt('/roles')
+    await screen.findByText('media-uploader')
+    await u.click(screen.getByRole('button', { name: 'Bindings' }))
+    await u.click(await screen.findByRole('combobox', { name: 'Filter by principal type' }))
+    await u.click(await screen.findByRole('option', { name: 'console user' }))
+    await waitFor(() =>
+      expect(calls.some((c) => c.query.get('principalKind') === 'admin-user')).toBe(true),
+    )
+
+    await u.click(screen.getByRole('button', { name: 'Bind role' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Bind role' })
+    await u.click(within(dialog).getByRole('combobox', { name: 'Role' }))
+    await u.click(await screen.findByRole('option', { name: 'viewer' }))
+    const kind = within(dialog).getByRole('group', { name: 'Principal type' })
+    await u.click(within(kind).getByRole('button', { name: 'console user' }))
+    expect(within(dialog).getByText(/username of a console user/)).toBeInTheDocument()
+    await u.type(within(dialog).getByLabelText('Principal'), 'ops-alice')
+    await u.click(within(dialog).getByRole('button', { name: 'Bind role' }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true))
+    expect(JSON.parse(calls.find((c) => c.method === 'POST')?.body ?? '{}')).toEqual({
+      role: 'viewer',
+      principalKind: 'admin-user',
+      principalId: 'ops-alice',
+    })
   })
 
   it('shows a missing permission (403) as an error and stays signed in', async () => {

@@ -1,154 +1,149 @@
 import { useId, useState, type FormEvent } from 'react'
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { FileCog, ListChecks, Plus, RotateCcw, Workflow } from 'lucide-react'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ListChecks, Plus, RotateCcw, Workflow } from 'lucide-react'
+import { toast } from 'sonner'
 import { api, keys } from 'shared/api/endpoints'
 import { ApiError, errorMessage, isNotFound } from 'shared/api/client'
 import type { Job, JobState, ResolvedPolicy } from 'shared/api/types'
-import { Page, PageHeader } from 'shared/ui/legacy/page-header'
-import { SectionPanel } from 'shared/ui/legacy/section-panel'
-import { Badge, type BadgeVariant } from 'shared/ui/legacy/badge'
-import { Button } from 'shared/ui/legacy/button'
-import { Input } from 'shared/ui/legacy/input'
-import { Textarea } from 'shared/ui/legacy/textarea'
-import { Label } from 'shared/ui/legacy/label'
+import { formatNumber } from 'shared/lib/format'
+import { useErrorToast } from 'shared/lib'
+import { cn } from 'shared/lib/utils'
+import { useI18n } from 'shared/i18n'
 import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  ErrorState,
+  FieldError,
+  Hint,
+  Input,
+  JsonBlock,
+  Label,
+  Modal,
+  PageHeader,
+  QueryView,
+  RelativeTime,
+  SectionPanel,
+  SegmentedTabs,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from 'shared/ui/legacy/select'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from 'shared/ui/legacy/tabs'
-import { Field } from 'shared/ui/legacy/field'
-import { EmptyState } from 'shared/ui/legacy/empty-state'
-import {
+  Skeleton,
   Table,
-  TableActions,
   TableBody,
   TableCell,
-  TableContainer,
+  TableCursorPagination,
   TableHead,
   TableHeader,
   TableRow,
-} from 'shared/ui/legacy/table'
-import { ErrorState, LoadingState, QueryView } from 'shared/ui/legacy/query-state'
-import { Hint, JsonBlock, RelativeTime } from 'shared/ui/legacy/legacy-data'
-import { Modal } from 'shared/ui/legacy/legacy-dialog'
-import { useToast } from 'shared/ui/legacy/legacy-toast'
-import { formatNumber } from 'shared/lib/format'
-import { cn } from 'shared/lib/utils'
-import { useI18n } from 'shared/i18n'
+  TableSkeletonRows,
+  TableText,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+  Textarea,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+  useCursorPages,
+  type BadgeProps,
+} from 'shared/ui'
+import { useCan } from 'entities/session'
 
 const INTENT_NAME = /^[a-z0-9-]{1,64}$/
 
+type Section = 'intents' | 'jobs'
+
+const JOB_STATES: JobState[] = ['pending', 'running', 'done', 'failed', 'skipped']
+const JOB_TONE: Record<JobState, BadgeProps['variant']> = {
+  pending: 'secondary',
+  running: 'info',
+  done: 'success',
+  failed: 'destructive',
+  skipped: 'warning',
+}
+/** "All states": Radix items cannot have an empty value. */
+const ALL = 'all'
+const PAGE_SIZES = [20, 50, 100] as const
+
 export function IntentsPage() {
-  const { t, rich } = useI18n()
-  const intents = useQuery({ queryKey: keys.intents, queryFn: api.intents })
-  const [selected, setSelected] = useState<string | null>(null)
+  const { t, e } = useI18n()
+  const canManage = useCan('admin:ManageIntents')
+  const [section, setSection] = useState<Section>('intents')
   const [editor, setEditor] = useState<{ name: string; initial: string; isNew: boolean } | null>(
     null,
   )
-  const current = selected ?? intents.data?.intents[0]?.intent ?? null
+  const [selected, setSelected] = useState<string | null>(null)
+  const [state, setState] = useState<JobState | ''>('')
+  const jobPages = useCursorPages(PAGE_SIZES[1])
+
+  const actions =
+    section === 'intents' ? (
+      canManage && (
+        <Button
+          size="md"
+          onClick={() => setEditor({ name: '', initial: '{\n  "description": ""\n}', isNew: true })}
+        >
+          <Plus aria-hidden />
+          {t('intents.newIntent')}
+        </Button>
+      )
+    ) : (
+      <Select
+        value={state || ALL}
+        onValueChange={(v) => {
+          setState(v === ALL ? '' : (v as JobState))
+          jobPages.reset()
+        }}
+      >
+        <SelectTrigger size="md" className="w-44" aria-label={t('intents.jobs.state')}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={ALL}>{t('intents.jobs.all')}</SelectItem>
+          {JOB_STATES.map((s) => (
+            <SelectItem key={s} value={s}>
+              {e('jobState', s)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    )
 
   return (
-    <Page>
+    <div className="flex min-h-0 w-full flex-1 flex-col gap-4">
       <PageHeader
         title={t('intents.title')}
         subtitle={t('intents.subtitle')}
-        actions={
-          <Button
-            size="md"
-            onClick={() =>
-              setEditor({ name: '', initial: '{\n  "description": ""\n}', isNew: true })
-            }
-          >
-            <Plus aria-hidden />
-            {t('intents.newIntent')}
-          </Button>
-        }
-      />
-      <Hint title={t('intents.whatTitle')}>
-        {rich('intents.what', { em: (chunks) => <em>{chunks}</em> })}
-      </Hint>
-      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
-        <SectionPanel
-          icon={<Workflow aria-hidden />}
-          title={t('intents.list')}
-          subtitle={t('intents.listSubtitle')}
-          flush
-        >
-          <QueryView query={intents} skeleton="table">
-            {({ intents: list }) =>
-              list.length === 0 ? (
-                <EmptyState
-                  className="m-4"
-                  title={t('intents.emptyTitle')}
-                  description={t('intents.emptyDescription')}
-                />
-              ) : (
-                <ul className="flex max-h-[32rem] flex-col gap-0.5 overflow-y-auto p-2">
-                  {list.map((p) => (
-                    <li key={p.intent}>
-                      <button
-                        type="button"
-                        className={cn(
-                          'flex w-full flex-col gap-1 rounded-lg px-3 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
-                          current === p.intent ? 'bg-primary/10' : 'hover:bg-muted/60',
-                        )}
-                        aria-pressed={current === p.intent}
-                        onClick={() => setSelected(p.intent)}
-                      >
-                        <span className="flex items-center justify-between gap-2">
-                          <span
-                            className={cn(
-                              'truncate font-medium',
-                              current === p.intent && 'text-primary',
-                            )}
-                          >
-                            {p.intent}
-                          </span>
-                          {p.builtin ? (
-                            <Badge variant="secondary">{t('intents.builtin')}</Badge>
-                          ) : (
-                            <Badge variant="info">v{p.version}</Badge>
-                          )}
-                        </span>
-                        {typeof p.policy.description === 'string' && p.policy.description && (
-                          <span className="line-clamp-2 text-xs text-muted-foreground">
-                            {p.policy.description}
-                          </span>
-                        )}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )
-            }
-          </QueryView>
-        </SectionPanel>
-        {current ? (
-          <IntentHistoryCard
-            key={current}
-            name={current}
-            onEdit={(cur) =>
-              setEditor({
-                name: current,
-                initial: JSON.stringify(cur.policy, null, 2),
-                isNew: false,
-              })
-            }
+        tabs={
+          <SegmentedTabs<Section>
+            items={[
+              { value: 'intents', label: t('intents.list') },
+              { value: 'jobs', label: t('intents.jobs.title') },
+            ]}
+            value={section}
+            onChange={setSection}
+            aria-label={t('intents.sections')}
           />
-        ) : (
-          <SectionPanel title={t('intents.versions')} subtitle={t('intents.versionsSubtitle')}>
-            {intents.isPending ? (
-              <LoadingState shape="block" />
-            ) : (
-              <p className="text-sm text-muted-foreground">{t('intents.select')}</p>
-            )}
-          </SectionPanel>
-        )}
-      </div>
-      <JobsCard />
+        }
+        actions={actions || undefined}
+      />
+      {section === 'intents' ? (
+        <IntentsSection
+          selected={selected}
+          onSelect={setSelected}
+          canManage={canManage}
+          onEdit={(name, current) =>
+            setEditor({ name, initial: JSON.stringify(current.policy, null, 2), isNew: false })
+          }
+        />
+      ) : (
+        <JobsSection state={state} pages={jobPages} canRetry={canManage} />
+      )}
       {editor && (
         <PolicyEditor
           {...editor}
@@ -159,15 +154,120 @@ export function IntentsPage() {
           }}
         />
       )}
-    </Page>
+    </div>
   )
 }
 
-function IntentHistoryCard({
+function IntentsSection({
+  selected,
+  onSelect,
+  canManage,
+  onEdit,
+}: {
+  selected: string | null
+  onSelect: (name: string) => void
+  canManage: boolean
+  onEdit: (name: string, current: ResolvedPolicy) => void
+}) {
+  const { t, rich } = useI18n()
+  const intents = useQuery({ queryKey: keys.intents, queryFn: api.intents })
+  const current = selected ?? intents.data?.intents[0]?.intent ?? null
+
+  return (
+    <>
+      <Hint title={t('intents.whatTitle')}>
+        {rich('intents.what', { em: (chunks) => <em>{chunks}</em> })}
+      </Hint>
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
+        <SectionPanel
+          title={t('intents.list')}
+          subtitle={t('intents.listSubtitle')}
+          bodyClassName="p-2"
+        >
+          <QueryView
+            query={intents}
+            skeleton={
+              <div className="flex flex-col gap-1">
+                {['i1', 'i2', 'i3', 'i4'].map((k) => (
+                  <Skeleton key={k} className="h-12 rounded-lg" />
+                ))}
+              </div>
+            }
+          >
+            {({ intents: list }) =>
+              list.length === 0 ? (
+                <EmptyState
+                  icon={<Workflow className="size-6" aria-hidden />}
+                  title={t('intents.emptyTitle')}
+                  description={canManage ? t('intents.emptyDescription') : undefined}
+                />
+              ) : (
+                <ul className="flex max-h-[32rem] flex-col gap-0.5 overflow-y-auto">
+                  {list.map((p) => {
+                    const active = current === p.intent
+                    return (
+                      <li key={p.intent}>
+                        <button
+                          type="button"
+                          className={cn(
+                            'flex w-full flex-col gap-1 rounded-lg px-3 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
+                            active ? 'bg-primary/10' : 'hover:bg-muted/40',
+                          )}
+                          aria-pressed={active}
+                          onClick={() => onSelect(p.intent)}
+                        >
+                          <span className="flex min-w-0 items-center justify-between gap-2">
+                            <span className={cn('truncate font-medium', active && 'text-primary')}>
+                              {p.intent}
+                            </span>
+                            {p.builtin ? (
+                              <Badge variant="secondary">{t('intents.builtin')}</Badge>
+                            ) : (
+                              <Badge variant="info">v{p.version}</Badge>
+                            )}
+                          </span>
+                          {typeof p.policy.description === 'string' && p.policy.description && (
+                            <span className="line-clamp-2 text-xs text-muted-foreground">
+                              {p.policy.description}
+                            </span>
+                          )}
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )
+            }
+          </QueryView>
+        </SectionPanel>
+        {current ? (
+          <IntentHistoryPanel
+            key={current}
+            name={current}
+            canManage={canManage}
+            onEdit={(cur) => onEdit(current, cur)}
+          />
+        ) : (
+          <SectionPanel title={t('intents.versions')} subtitle={t('intents.versionsSubtitle')}>
+            {intents.isPending ? (
+              <Skeleton className="h-48 w-full rounded-xl" />
+            ) : (
+              <p className="text-sm text-muted-foreground">{t('intents.select')}</p>
+            )}
+          </SectionPanel>
+        )}
+      </div>
+    </>
+  )
+}
+
+function IntentHistoryPanel({
   name,
+  canManage,
   onEdit,
 }: {
   name: string
+  canManage: boolean
   onEdit: (current: ResolvedPolicy) => void
 }) {
   const { t, rich } = useI18n()
@@ -175,10 +275,10 @@ function IntentHistoryCard({
   const [version, setVersion] = useState<number | null>(null)
   return (
     <SectionPanel
-      icon={<FileCog aria-hidden />}
       title={t('intents.policyTitle', { name })}
       subtitle={t('intents.policySubtitle')}
       actions={
+        canManage &&
         history.data && (
           <Button variant="outline" size="sm" onClick={() => onEdit(history.data.current)}>
             <Plus aria-hidden />
@@ -188,12 +288,16 @@ function IntentHistoryCard({
       }
     >
       {history.isPending ? (
-        <LoadingState shape="block" />
+        <div className="flex flex-col gap-3">
+          <Skeleton className="h-9 w-48 rounded-xl" />
+          <Skeleton className="h-48 w-full rounded-xl" />
+        </div>
       ) : history.isError ? (
         isNotFound(history.error) ? (
           <EmptyState
+            icon={<Workflow className="size-6" aria-hidden />}
             title={t('intents.noPolicyTitle')}
-            description={t('intents.noPolicyDescription')}
+            description={canManage ? t('intents.noPolicyDescription') : undefined}
           />
         ) : (
           <ErrorState error={history.error} onRetry={() => void history.refetch()} />
@@ -248,18 +352,16 @@ function PolicyEditor({
   onSaved: (name: string) => void
 }) {
   const { t } = useI18n()
-  const toast = useToast()
+  const { show } = useErrorToast('intent-policy')
   const queryClient = useQueryClient()
   const [name, setName] = useState(initialName)
   const [text, setText] = useState(initial)
-  // The name's problem and the policy's (client checks or the server's verdict) belong to
-  // their own fields (StudentHub §10.3).
+  // The name's problem and the policy's (client checks or the server's verdict on the
+  // document) belong to their own fields (StudentHub §10.3); anything else is a toast.
   const [nameError, setNameError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const nameId = useId()
   const textId = useId()
-  const errorId = useId()
-  const formId = useId()
   const put = useMutation({
     mutationFn: () => api.putIntent(name, text),
     onSuccess: (r) => {
@@ -267,13 +369,13 @@ function PolicyEditor({
       void queryClient.invalidateQueries({ queryKey: keys.intents })
       onSaved(r.intent)
     },
-    // The server validates the policy; show its message next to the editor.
-    onError: (e) =>
-      setError(
-        e instanceof ApiError && e.code === 'InvalidPolicy'
-          ? t('intents.editor.rejected', { detail: e.message })
-          : `${t('errors.generic')}: ${errorMessage(e)}`,
-      ),
+    onError: (e) => {
+      if (e instanceof ApiError && e.code === 'InvalidPolicy') {
+        setError(t('intents.editor.rejected', { detail: e.message }))
+      } else {
+        show(e, t('intents.editor.storeFailed'))
+      }
+    },
   })
 
   function submit(event: FormEvent) {
@@ -305,49 +407,30 @@ function PolicyEditor({
           ? t('intents.editor.titleNew')
           : t('intents.editor.titleVersion', { name: initialName })
       }
-      description={t('intents.editor.description')}
       onClose={onClose}
-      wide
-      footer={
-        <>
-          <Button variant="outline" onClick={onClose} disabled={put.isPending}>
-            {t('common.cancel')}
-          </Button>
-          <Button type="submit" form={formId} loading={put.isPending}>
-            {t('intents.editor.store')}
-          </Button>
-        </>
-      }
+      size="2xl"
     >
-      <form id={formId} onSubmit={submit} noValidate className="flex flex-col gap-4">
+      <form onSubmit={submit} noValidate className="flex flex-col gap-4">
+        <p className="text-sm text-muted-foreground">{t('intents.editor.description')}</p>
         {isNew && (
-          <Field
-            id={nameId}
-            label={t('intents.editor.name')}
-            hint={t('intents.editor.nameHint')}
-            error={nameError}
-            errorId={`${nameId}-error`}
-          >
+          <div className="flex flex-col gap-2">
+            <Label htmlFor={nameId}>{t('intents.editor.name')}</Label>
             <Input
               id={nameId}
               value={name}
               aria-invalid={nameError ? true : undefined}
-              aria-describedby={nameError ? `${nameId}-error` : undefined}
               onChange={(e) => {
                 setName(e.target.value.trim())
                 if (nameError) setNameError(null)
               }}
               placeholder={t('intents.editor.namePlaceholder')}
             />
-          </Field>
+            <p className="text-xs text-muted-foreground">{t('intents.editor.nameHint')}</p>
+            <FieldError>{nameError}</FieldError>
+          </div>
         )}
-        <Field
-          id={textId}
-          label={t('intents.editor.policy')}
-          hint={t('intents.editor.policyHint')}
-          error={error}
-          errorId={errorId}
-        >
+        <div className="flex flex-col gap-2">
+          <Label htmlFor={textId}>{t('intents.editor.policy')}</Label>
           <Textarea
             id={textId}
             size="lg"
@@ -360,75 +443,71 @@ function PolicyEditor({
             rows={18}
             spellCheck={false}
             aria-invalid={error ? true : undefined}
-            aria-describedby={error ? errorId : undefined}
           />
-        </Field>
+          <p className="text-xs text-muted-foreground">{t('intents.editor.policyHint')}</p>
+          <FieldError>{error}</FieldError>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <Button type="button" variant="outline" onClick={onClose}>
+            {t('common.cancel')}
+          </Button>
+          <Button type="submit" loading={put.isPending}>
+            {t('intents.editor.store')}
+          </Button>
+        </div>
       </form>
     </Modal>
   )
 }
 
-const JOB_STATES: JobState[] = ['pending', 'running', 'done', 'failed', 'skipped']
-const JOB_TONE: Record<JobState, BadgeVariant> = {
-  pending: 'secondary',
-  running: 'info',
-  done: 'success',
-  failed: 'destructive',
-  skipped: 'warning',
-}
-const JOB_PAGE = 50
+// ID · object · intent · action · state · attempts · updated · retry. On a phone: the
+// object (action under it), the state and retry.
+const JOB_COLS = ['7%', '24%', '14%', '12%', '17%', '8%', 'calc(18% - 3.5rem)', '3.5rem'] as const
+const JOB_COLS_NARROW = ['0', 'calc(58% - 3.5rem)', '0', '0', '42%', '0', '0', '3.5rem'] as const
+const JOB_HIDE = 'hidden md:table-cell'
+const JOB_SKELETON = [
+  JOB_HIDE,
+  undefined,
+  JOB_HIDE,
+  JOB_HIDE,
+  undefined,
+  JOB_HIDE,
+  JOB_HIDE,
+  undefined,
+]
 
-function JobsCard() {
+function JobsSection({
+  state,
+  pages,
+  canRetry,
+}: {
+  state: JobState | ''
+  pages: ReturnType<typeof useCursorPages>
+  canRetry: boolean
+}) {
   const { t, e } = useI18n()
-  const [state, setState] = useState<JobState | ''>('')
-  // "All states": Radix items cannot have an empty value.
-  const ALL = 'all'
-  const stateId = useId()
-  const filters = { state: state || undefined }
-  const jobs = useInfiniteQuery({
-    queryKey: keys.jobs(filters),
-    queryFn: ({ pageParam }) =>
-      api.jobs({ ...filters, after: pageParam || undefined, limit: JOB_PAGE }),
-    initialPageParam: 0,
-    // `next` is the last id of the page; a short page is the last one.
-    getNextPageParam: (last) =>
-      last.jobs.length === JOB_PAGE && last.next !== null ? last.next : undefined,
+  const params = {
+    state: state || undefined,
+    after: pages.after === undefined ? undefined : Number(pages.after),
+    limit: pages.limit,
+  }
+  const jobs = useQuery({
+    queryKey: keys.jobs(params),
+    queryFn: () => api.jobs(params),
+    placeholderData: keepPreviousData,
   })
-  const counts = jobs.data?.pages[0]?.counts
-  const all = jobs.data?.pages.flatMap((p) => p.jobs) ?? []
+  const list = jobs.data?.jobs ?? []
+  const counts = jobs.data?.counts
+  // `next` is the last id of the page; a short page is the last one.
+  const next =
+    jobs.data && jobs.data.jobs.length === pages.limit && jobs.data.next !== null
+      ? String(jobs.data.next)
+      : null
 
   return (
-    <SectionPanel
-      icon={<ListChecks aria-hidden />}
-      title={t('intents.jobs.title')}
-      subtitle={t('intents.jobs.subtitle')}
-      actions={
-        <div className="flex items-center gap-2">
-          <Label htmlFor={stateId} className="text-xs font-normal text-muted-foreground">
-            {t('intents.jobs.state')}
-          </Label>
-          <Select
-            value={state || ALL}
-            onValueChange={(v) => setState(v === ALL ? '' : (v as JobState))}
-          >
-            <SelectTrigger id={stateId} size="sm" className="w-36">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>{t('intents.jobs.all')}</SelectItem>
-              {JOB_STATES.map((s) => (
-                <SelectItem key={s} value={s}>
-                  {e('jobState', s)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      }
-      flush
-    >
+    <>
       {counts && (
-        <div className="flex flex-wrap gap-1.5 border-b border-border px-4 py-2.5">
+        <div className="flex flex-wrap gap-1.5" aria-label={t('intents.jobs.counts')}>
           {JOB_STATES.map((s) => (
             <Badge key={s} variant={JOB_TONE[s]}>
               {t('intents.jobs.count', {
@@ -439,14 +518,11 @@ function JobsCard() {
           ))}
         </div>
       )}
-      {jobs.isPending ? (
-        <LoadingState shape="table" />
-      ) : jobs.isError ? (
-        <ErrorState className="m-4" error={jobs.error} onRetry={() => void jobs.refetch()} />
-      ) : all.length === 0 ? (
+      {jobs.isError ? (
+        <ErrorState error={jobs.error} onRetry={() => void jobs.refetch()} />
+      ) : !jobs.isPending && list.length === 0 && pages.page === 1 ? (
         <EmptyState
-          className="m-4"
-          icon={<ListChecks />}
+          icon={<ListChecks className="size-6" aria-hidden />}
           title={
             state
               ? t('intents.jobs.emptyFiltered', { state: e('jobState', state) })
@@ -459,55 +535,52 @@ function JobsCard() {
           }
         />
       ) : (
-        <>
-          <TableContainer label={t('intents.jobs.title')}>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="hidden sm:table-cell">{t('intents.jobs.id')}</TableHead>
-                  <TableHead>{t('intents.jobs.object')}</TableHead>
-                  <TableHead className="hidden md:table-cell">{t('intents.jobs.intent')}</TableHead>
-                  <TableHead className="hidden lg:table-cell">{t('intents.jobs.action')}</TableHead>
-                  <TableHead>{t('intents.jobs.state')}</TableHead>
-                  <TableHead numeric className="hidden lg:table-cell">
-                    {t('intents.jobs.attempts')}
-                  </TableHead>
-                  <TableHead className="hidden md:table-cell">
-                    {t('intents.jobs.updated')}
-                  </TableHead>
-                  <TableHead>
-                    <span className="sr-only">{t('common.actions')}</span>
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {all.map((j) => (
-                  <JobRow key={j.id} job={j} />
-                ))}
-              </TableBody>
-            </Table>
-          </TableContainer>
-          {jobs.hasNextPage && (
-            <div className="flex justify-center border-t border-border px-4 py-2.5">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void jobs.fetchNextPage()}
-                loading={jobs.isFetchingNextPage}
-              >
-                {t('common.loadMore')}
-              </Button>
-            </div>
-          )}
-        </>
+        <Card className="flex min-h-0 flex-1 flex-col gap-0 py-0">
+          <Table fixed scrollBody fill cols={JOB_COLS} colsNarrow={JOB_COLS_NARROW}>
+            <TableHeader>
+              <TableRow>
+                <TableHead numeric className={JOB_HIDE}>
+                  {t('intents.jobs.id')}
+                </TableHead>
+                <TableHead>{t('intents.jobs.object')}</TableHead>
+                <TableHead className={JOB_HIDE}>{t('intents.jobs.intent')}</TableHead>
+                <TableHead className={JOB_HIDE}>{t('intents.jobs.action')}</TableHead>
+                <TableHead>{t('intents.jobs.state')}</TableHead>
+                <TableHead numeric className={JOB_HIDE}>
+                  {t('intents.jobs.attempts')}
+                </TableHead>
+                <TableHead className={JOB_HIDE}>{t('intents.jobs.updated')}</TableHead>
+                <TableHead>
+                  <span className="sr-only">{t('common.actions')}</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {jobs.isPending && <TableSkeletonRows columns={JOB_SKELETON} />}
+              {list.map((j) => (
+                <JobRow key={j.id} job={j} canRetry={canRetry} />
+              ))}
+            </TableBody>
+          </Table>
+          <TableCursorPagination
+            page={pages.page}
+            rows={list.length}
+            nextCursor={next}
+            onPrev={pages.prev}
+            onNext={pages.next}
+            limit={pages.limit}
+            limitOptions={PAGE_SIZES}
+            onLimitChange={pages.setLimit}
+          />
+        </Card>
       )}
-    </SectionPanel>
+    </>
   )
 }
 
-function JobRow({ job }: { job: Job }) {
+function JobRow({ job, canRetry }: { job: Job; canRetry: boolean }) {
   const { t, e } = useI18n()
-  const toast = useToast()
+  const { show } = useErrorToast(`job-${job.id}`)
   const queryClient = useQueryClient()
   const retry = useMutation({
     mutationFn: () => api.retryJob(job.id),
@@ -515,50 +588,59 @@ function JobRow({ job }: { job: Job }) {
       toast.success(t('intents.jobs.queued', { id: String(job.id) }))
       void queryClient.invalidateQueries({ queryKey: keys.jobsAll })
     },
-    onError: (error) => toast.error(error, t('intents.jobs.retryFailed', { id: String(job.id) })),
+    onError: (error) => show(error, t('intents.jobs.retryFailed', { id: String(job.id) })),
   })
-  const retryable = job.state === 'failed' || job.state === 'skipped'
+  const retryable = canRetry && (job.state === 'failed' || job.state === 'skipped')
   return (
     <TableRow>
-      <TableCell className="hidden text-muted-foreground tabular-nums sm:table-cell">
+      <TableCell className={cn(JOB_HIDE, 'text-right text-muted-foreground tabular-nums')}>
         {job.id}
       </TableCell>
-      <TableCell className="break-all">
-        {job.key}
-        <span className="block text-xs text-muted-foreground lg:hidden">{job.action}</span>
-      </TableCell>
-      <TableCell className="hidden whitespace-nowrap md:table-cell">
-        {job.intent} <span className="text-xs text-muted-foreground">v{job.policyVersion}</span>
-      </TableCell>
-      <TableCell className="hidden lg:table-cell">{job.action}</TableCell>
       <TableCell>
-        <Badge variant={JOB_TONE[job.state]}>{e('jobState', job.state)}</Badge>
-        {job.lastError && (
-          <div className="mt-1 max-w-72 text-xs break-words text-destructive" title={job.lastError}>
-            {job.lastError}
-          </div>
-        )}
+        <div className="flex min-w-0 flex-col">
+          <TableText value={job.key} />
+          <span className="truncate text-xs text-muted-foreground md:hidden">{job.action}</span>
+        </div>
       </TableCell>
-      <TableCell numeric className="hidden lg:table-cell">
-        {job.attempts}
+      <TableCell className={JOB_HIDE}>
+        <div className="flex min-w-0 flex-col">
+          <TableText value={job.intent} />
+          <span className="text-xs text-muted-foreground">v{job.policyVersion}</span>
+        </div>
       </TableCell>
-      <TableCell className="hidden text-muted-foreground md:table-cell">
+      <TableCell className={JOB_HIDE}>
+        <TableText value={job.action} />
+      </TableCell>
+      <TableCell>
+        <div className="flex min-w-0 flex-col items-start gap-1">
+          <Badge variant={JOB_TONE[job.state]}>{e('jobState', job.state)}</Badge>
+          {job.lastError && (
+            <TableText value={job.lastError} className="text-xs text-destructive" />
+          )}
+        </div>
+      </TableCell>
+      <TableCell className={cn(JOB_HIDE, 'text-right tabular-nums')}>{job.attempts}</TableCell>
+      <TableCell className={cn(JOB_HIDE, 'text-muted-foreground')}>
         <RelativeTime iso={job.updatedAt} />
       </TableCell>
-      <TableCell>
-        <TableActions>
-          {retryable && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => retry.mutate()}
-              loading={retry.isPending}
-            >
-              <RotateCcw aria-hidden />
-              {t('common.retry')}
-            </Button>
-          )}
-        </TableActions>
+      <TableCell className="text-right">
+        {retryable && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="sm"
+                icon
+                aria-label={t('intents.jobs.retryJob', { id: String(job.id) })}
+                onClick={() => retry.mutate()}
+                loading={retry.isPending}
+              >
+                <RotateCcw className="size-4" aria-hidden />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{t('common.retry')}</TooltipContent>
+          </Tooltip>
+        )}
       </TableCell>
     </TableRow>
   )

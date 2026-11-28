@@ -1,229 +1,391 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { Boxes, ChevronRight, Search, SearchX } from 'lucide-react'
+import { toast } from 'sonner'
+import { Boxes, Building2, MoreHorizontal, Pencil, Search, SearchX } from 'lucide-react'
 import { api, keys } from 'shared/api/endpoints'
-import type { Quota, UsageEntry } from 'shared/api/types'
-import { Page, PageHeader } from 'shared/ui/legacy/page-header'
-import { SectionPanel } from 'shared/ui/legacy/section-panel'
-import { Badge } from 'shared/ui/legacy/badge'
-import { Button } from 'shared/ui/legacy/button'
-import { Input } from 'shared/ui/legacy/input'
-import { EmptyState } from 'shared/ui/legacy/empty-state'
+import type { Bucket, Quota, UsageEntry } from 'shared/api/types'
 import {
+  Badge,
+  Button,
+  Bytes,
+  Card,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  EmptyState,
+  ErrorState,
+  Input,
+  Modal,
+  PageHeader,
+  RelativeTime,
+  SegmentedTabs,
   Table,
-  TableActions,
   TableBody,
   TableCell,
-  TableContainer,
+  TableEmpty,
   TableHead,
   TableHeader,
   TableRow,
-} from 'shared/ui/legacy/table'
-import { QueryView } from 'shared/ui/legacy/query-state'
-import { Bytes, Code, None, RelativeTime } from 'shared/ui/legacy/legacy-data'
-import { QuotaEditor, QuotaUsage } from 'features/edit-quota/ui/quota-editor'
-import { Modal } from 'shared/ui/legacy/legacy-dialog'
-import { useToast } from 'shared/ui/legacy/legacy-toast'
+  TableSkeletonRows,
+  TableText,
+  useTableSort,
+} from 'shared/ui'
+import { useErrorToast } from 'shared/lib'
+import { QuotaEditor, QuotaUsage } from 'features/edit-quota'
+import { useCan } from 'entities/session'
 import { formatNumber } from 'shared/lib/format'
 import { useI18n } from 'shared/i18n'
 
+type Section = 'buckets' | 'tenants'
+
+// Name · tenant · versioning · objects · size · quota · created. On phones: name, objects, size.
+const BUCKET_COLS = ['22%', '12%', '11%', '10%', '11%', '20%', '14%'] as const
+const BUCKET_COLS_NARROW = ['50%', '0', '0', '22%', '28%', '0', '0'] as const
+const HIDE = 'hidden md:table-cell'
+const BUCKET_SKELETON = [undefined, HIDE, HIDE, undefined, undefined, HIDE, HIDE]
+
+// Tenant · objects · size · quota · actions. On phones: tenant, size and actions.
+const TENANT_COLS = ['28%', '16%', '16%', 'calc(40% - 3.5rem)', '3.5rem'] as const
+const TENANT_COLS_NARROW = ['45%', '0', 'calc(55% - 3.5rem)', '0', '3.5rem'] as const
+const TENANT_SKELETON = [undefined, HIDE, undefined, HIDE, undefined]
+
+interface BucketRow {
+  bucket: Bucket
+  usage: UsageEntry | undefined
+}
+
+// Sort accessors live outside the components (they are useMemo dependencies).
+const bucketSortValue = (row: BucketRow, key: string): unknown => {
+  switch (key) {
+    case 'name':
+      return row.bucket.name
+    case 'tenant':
+      return row.bucket.tenantId
+    case 'objects':
+      return row.usage?.objects
+    case 'size':
+      return row.usage?.bytes
+    case 'created':
+      return row.bucket.createdAt
+    default:
+      return null
+  }
+}
+
+const tenantSortValue = (row: UsageEntry, key: string): unknown => {
+  switch (key) {
+    case 'tenant':
+      return row.id
+    case 'objects':
+      return row.objects
+    case 'size':
+      return row.bytes
+    default:
+      return null
+  }
+}
+
 export function BucketsPage() {
-  const { t, rich, e } = useI18n()
-  const buckets = useQuery({ queryKey: keys.buckets, queryFn: api.buckets })
-  const usage = useQuery({ queryKey: keys.usage, queryFn: api.usage })
+  const { t } = useI18n()
+  const [section, setSection] = useState<Section>('buckets')
   const [filter, setFilter] = useState('')
 
-  const usageByName = new Map<string, UsageEntry>()
-  for (const u of usage.data?.buckets ?? []) if (u.name) usageByName.set(u.name, u)
-
   return (
-    <Page>
+    <div className="flex min-h-0 w-full flex-1 flex-col gap-4">
       <PageHeader
         title={t('buckets.title')}
         subtitle={t('buckets.subtitle')}
+        tabs={
+          <SegmentedTabs<Section>
+            value={section}
+            onChange={setSection}
+            aria-label={t('buckets.sections')}
+            items={[
+              { value: 'buckets', label: t('buckets.all') },
+              { value: 'tenants', label: t('buckets.tenants') },
+            ]}
+          />
+        }
         actions={
-          <div className="relative w-full sm:w-56">
-            <Search
-              className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
-              aria-hidden
-            />
-            <Input
-              type="search"
-              size="md"
-              className="pl-9"
-              placeholder={t('buckets.filterPlaceholder')}
-              aria-label={t('buckets.filterLabel')}
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-            />
-          </div>
+          section === 'buckets' && (
+            <div className="relative w-full sm:w-56">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+                aria-hidden
+              />
+              <Input
+                type="search"
+                size="md"
+                className="pl-9"
+                placeholder={t('buckets.filterPlaceholder')}
+                aria-label={t('buckets.filterLabel')}
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+              />
+            </div>
+          )
         }
       />
-      <SectionPanel
-        icon={<Boxes aria-hidden />}
-        title={t('buckets.all')}
-        subtitle={t('buckets.allSubtitle')}
-        flush
-      >
-        <QueryView query={buckets} skeleton="table">
-          {({ buckets: list }) => {
-            const shown = list.filter((b) => b.name.includes(filter.trim()))
-            if (list.length === 0)
-              return (
-                <EmptyState
-                  className="m-4"
-                  icon={<Boxes />}
-                  title={t('buckets.emptyTitle')}
-                  description={rich('buckets.emptyDescription', {
-                    command: <Code>aws s3 mb s3://photos --endpoint-url https://your-node</Code>,
-                  })}
-                />
-              )
-            if (shown.length === 0)
-              return (
-                <EmptyState
-                  className="m-4"
-                  icon={<SearchX />}
-                  title={t('buckets.noMatch', { filter })}
-                  description={t('buckets.noMatchDescription')}
-                  action={
-                    <Button variant="outline" size="sm" onClick={() => setFilter('')}>
-                      {t('buckets.clearFilter')}
-                    </Button>
-                  }
-                />
-              )
-            return (
-              <TableContainer label={t('buckets.title')}>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>{t('buckets.name')}</TableHead>
-                      <TableHead className="hidden md:table-cell">{t('buckets.tenant')}</TableHead>
-                      <TableHead className="hidden sm:table-cell">
-                        {t('buckets.versioning')}
-                      </TableHead>
-                      <TableHead numeric>{t('buckets.objects')}</TableHead>
-                      <TableHead numeric>{t('buckets.size')}</TableHead>
-                      <TableHead className="hidden md:table-cell">{t('buckets.quota')}</TableHead>
-                      <TableHead className="hidden lg:table-cell">{t('buckets.created')}</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {shown.map((b) => {
-                      const u = usageByName.get(b.name)
-                      return (
-                        <TableRow key={b.name} className="hover:bg-muted/40">
-                          <TableCell>
-                            <Link
-                              to="/buckets/$bucket"
-                              params={{ bucket: b.name }}
-                              className="group inline-flex items-center gap-2 rounded-md font-medium text-foreground outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring/40"
-                            >
-                              <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                                <Boxes className="size-3.5" aria-hidden />
-                              </span>
-                              {b.name}
-                              <ChevronRight
-                                className="size-4 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
-                                aria-hidden
-                              />
-                            </Link>
-                          </TableCell>
-                          <TableCell className="hidden md:table-cell">
-                            <Code>{b.tenantId}</Code>
-                          </TableCell>
-                          <TableCell className="hidden sm:table-cell">
-                            <Badge variant={b.versioning === 'enabled' ? 'info' : 'secondary'}>
-                              {e('versioning', b.versioning)}
-                            </Badge>
-                          </TableCell>
-                          <TableCell numeric>
-                            {u ? formatNumber(u.objects) : <None>—</None>}
-                          </TableCell>
-                          <TableCell numeric>
-                            {u ? <Bytes value={u.bytes} /> : <None>—</None>}
-                          </TableCell>
-                          <TableCell className="hidden md:table-cell">
-                            <QuotaUsage entry={u} />
-                          </TableCell>
-                          <TableCell className="hidden text-muted-foreground lg:table-cell">
-                            <RelativeTime iso={b.createdAt} />
-                          </TableCell>
-                        </TableRow>
-                      )
-                    })}
-                  </TableBody>
-                </Table>
-              </TableContainer>
-            )
-          }}
-        </QueryView>
-      </SectionPanel>
-
-      <SectionPanel title={t('buckets.tenants')} subtitle={t('buckets.tenantsSubtitle')} flush>
-        <QueryView query={usage} skeleton="table">
-          {({ tenants }) =>
-            tenants.length === 0 ? (
-              <EmptyState
-                className="m-4"
-                title={t('buckets.tenantsEmptyTitle')}
-                description={t('buckets.tenantsEmptyDescription')}
-              />
-            ) : (
-              <TableContainer label={t('buckets.tenants')}>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>{t('buckets.tenant')}</TableHead>
-                      <TableHead numeric>{t('buckets.objects')}</TableHead>
-                      <TableHead numeric>{t('buckets.size')}</TableHead>
-                      <TableHead className="hidden sm:table-cell">{t('buckets.quota')}</TableHead>
-                      <TableHead>
-                        <span className="sr-only">{t('common.actions')}</span>
-                      </TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {tenants.map((t) => (
-                      <TableRow key={t.id}>
-                        <TableCell>
-                          <Code>{t.id}</Code>
-                        </TableCell>
-                        <TableCell numeric>{formatNumber(t.objects)}</TableCell>
-                        <TableCell numeric>
-                          <Bytes value={t.bytes} />
-                        </TableCell>
-                        <TableCell className="hidden sm:table-cell">
-                          <QuotaUsage entry={t} />
-                        </TableCell>
-                        <TableCell>
-                          <TableActions>
-                            <TenantQuotaButton tenant={t.id} quota={t.quota} />
-                          </TableActions>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </TableContainer>
-            )
-          }
-        </QueryView>
-      </SectionPanel>
-    </Page>
+      {section === 'buckets' ? (
+        <BucketsTable filter={filter} onClearFilter={() => setFilter('')} />
+      ) : (
+        <TenantsTable />
+      )}
+    </div>
   )
 }
 
-function TenantQuotaButton({ tenant, quota }: { tenant: string; quota: Quota | null }) {
-  const { t, rich } = useI18n()
-  const [open, setOpen] = useState(false)
-  const toast = useToast()
+function BucketsTable({ filter, onClearFilter }: { filter: string; onClearFilter: () => void }) {
+  const { t, e } = useI18n()
+  const buckets = useQuery({ queryKey: keys.buckets, queryFn: api.buckets })
+  const usage = useQuery({ queryKey: keys.usage, queryFn: api.usage })
+
+  const usageByName = new Map<string, UsageEntry>()
+  for (const u of usage.data?.buckets ?? []) if (u.name) usageByName.set(u.name, u)
+  const all: BucketRow[] = (buckets.data?.buckets ?? []).map((b) => ({
+    bucket: b,
+    usage: usageByName.get(b.name),
+  }))
+  const needle = filter.trim()
+  const shown = all.filter((r) => r.bucket.name.includes(needle))
+  const { rows, sort, toggle } = useTableSort(shown, bucketSortValue)
+
+  if (buckets.isError) {
+    return (
+      <ErrorState
+        error={buckets.error}
+        title={t('buckets.loadFailed')}
+        onRetry={() => void buckets.refetch()}
+      />
+    )
+  }
+  if (buckets.isSuccess && all.length === 0) {
+    return (
+      <EmptyState
+        icon={<Boxes className="size-6" aria-hidden />}
+        title={t('buckets.emptyTitle')}
+        description={t('buckets.emptyDescription', {
+          command: 'aws s3 mb s3://photos --endpoint-url https://your-node',
+        })}
+      />
+    )
+  }
+  if (buckets.isSuccess && shown.length === 0) {
+    return (
+      <EmptyState
+        icon={<SearchX className="size-6" aria-hidden />}
+        title={t('buckets.noMatch', { filter: needle })}
+        description={t('buckets.noMatchDescription')}
+        action={
+          <Button variant="outline" onClick={onClearFilter}>
+            {t('buckets.clearFilter')}
+          </Button>
+        }
+      />
+    )
+  }
+
+  return (
+    <Card className="flex min-h-0 flex-1 flex-col gap-0 py-0">
+      <Table
+        fixed
+        scrollBody
+        fill
+        cols={BUCKET_COLS}
+        colsNarrow={BUCKET_COLS_NARROW}
+        aria-label={t('buckets.all')}
+      >
+        <TableHeader>
+          <TableRow>
+            <TableHead sortKey="name" sort={sort} onSort={toggle}>
+              {t('buckets.name')}
+            </TableHead>
+            <TableHead sortKey="tenant" sort={sort} onSort={toggle} className={HIDE}>
+              {t('buckets.tenant')}
+            </TableHead>
+            <TableHead className={HIDE}>{t('buckets.versioning')}</TableHead>
+            <TableHead sortKey="objects" sort={sort} onSort={toggle} numeric>
+              {t('buckets.objects')}
+            </TableHead>
+            <TableHead sortKey="size" sort={sort} onSort={toggle} numeric>
+              {t('buckets.size')}
+            </TableHead>
+            <TableHead className={HIDE}>{t('buckets.quota')}</TableHead>
+            <TableHead sortKey="created" sort={sort} onSort={toggle} className={HIDE}>
+              {t('buckets.created')}
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {buckets.isPending && <TableSkeletonRows columns={BUCKET_SKELETON} />}
+          {rows.map(({ bucket: b, usage: u }) => (
+            <TableRow key={b.name} className="hover:bg-muted/40">
+              <TableCell>
+                <Link
+                  to="/buckets/$bucket"
+                  params={{ bucket: b.name }}
+                  className="flex min-w-0 items-center gap-2 rounded-md font-medium outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring/40"
+                >
+                  <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                    <Boxes className="size-3.5" aria-hidden />
+                  </span>
+                  <TableText value={b.name} />
+                </Link>
+              </TableCell>
+              <TableCell className={HIDE}>
+                <TableText value={b.tenantId} className="font-mono text-xs" />
+              </TableCell>
+              <TableCell className={HIDE}>
+                <Badge variant={b.versioning === 'enabled' ? 'info' : 'secondary'}>
+                  {e('versioning', b.versioning)}
+                </Badge>
+              </TableCell>
+              <TableCell className="text-right tabular-nums">
+                {u ? formatNumber(u.objects) : <TableEmpty />}
+              </TableCell>
+              <TableCell className="text-right tabular-nums">
+                {u ? <Bytes value={u.bytes} /> : <TableEmpty />}
+              </TableCell>
+              <TableCell className={HIDE}>
+                <QuotaUsage entry={u} />
+              </TableCell>
+              <TableCell className={`${HIDE} text-muted-foreground`}>
+                <RelativeTime iso={b.createdAt} />
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </Card>
+  )
+}
+
+function TenantsTable() {
+  const { t } = useI18n()
+  const usage = useQuery({ queryKey: keys.usage, queryFn: api.usage })
+  const canManage = useCan('admin:ManageQuotas')
+  const [editing, setEditing] = useState<UsageEntry | null>(null)
+  const { rows, sort, toggle } = useTableSort(usage.data?.tenants ?? [], tenantSortValue)
+
+  if (usage.isError) {
+    return (
+      <ErrorState
+        error={usage.error}
+        title={t('buckets.tenantsLoadFailed')}
+        onRetry={() => void usage.refetch()}
+      />
+    )
+  }
+  if (usage.isSuccess && usage.data.tenants.length === 0) {
+    return (
+      <EmptyState
+        icon={<Building2 className="size-6" aria-hidden />}
+        title={t('buckets.tenantsEmptyTitle')}
+        description={t('buckets.tenantsEmptyDescription')}
+      />
+    )
+  }
+
+  return (
+    <>
+      <p className="text-xs text-muted-foreground">{t('buckets.tenantsSubtitle')}</p>
+      <Card className="flex min-h-0 flex-1 flex-col gap-0 py-0">
+        <Table
+          fixed
+          scrollBody
+          fill
+          cols={TENANT_COLS}
+          colsNarrow={TENANT_COLS_NARROW}
+          aria-label={t('buckets.tenants')}
+        >
+          <TableHeader>
+            <TableRow>
+              <TableHead sortKey="tenant" sort={sort} onSort={toggle}>
+                {t('buckets.tenant')}
+              </TableHead>
+              <TableHead sortKey="objects" sort={sort} onSort={toggle} numeric className={HIDE}>
+                {t('buckets.objects')}
+              </TableHead>
+              <TableHead sortKey="size" sort={sort} onSort={toggle} numeric>
+                {t('buckets.size')}
+              </TableHead>
+              <TableHead className={HIDE}>{t('buckets.quota')}</TableHead>
+              <TableHead>
+                <span className="sr-only">{t('common.actions')}</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {usage.isPending && <TableSkeletonRows columns={TENANT_SKELETON} />}
+            {rows.map((tenant) => (
+              <TableRow key={tenant.id}>
+                <TableCell>
+                  <TableText value={tenant.id} className="font-mono text-xs" />
+                </TableCell>
+                <TableCell className={`${HIDE} text-right tabular-nums`}>
+                  {formatNumber(tenant.objects)}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">
+                  <Bytes value={tenant.bytes} />
+                </TableCell>
+                <TableCell className={HIDE}>
+                  <QuotaUsage entry={tenant} />
+                </TableCell>
+                <TableCell className="text-right">
+                  {canManage && (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          icon
+                          aria-label={t('buckets.tenantActions', { tenant: tenant.id })}
+                        >
+                          <MoreHorizontal className="size-4" aria-hidden />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem onClick={() => setEditing(tenant)}>
+                          <Pencil aria-hidden />
+                          {tenant.quota ? t('buckets.editQuota') : t('buckets.setQuota')}
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Card>
+      {editing && (
+        <TenantQuotaModal
+          tenant={editing.id}
+          quota={editing.quota}
+          onClose={() => setEditing(null)}
+        />
+      )}
+    </>
+  )
+}
+
+function TenantQuotaModal({
+  tenant,
+  quota,
+  onClose,
+}: {
+  tenant: string
+  quota: Quota | null
+  onClose: () => void
+}) {
+  const { t } = useI18n()
+  const { show } = useErrorToast('tenant-quota')
   const queryClient = useQueryClient()
   const done = () => {
     void queryClient.invalidateQueries({ queryKey: keys.usage })
-    setOpen(false)
+    onClose()
   }
   const save = useMutation({
     mutationFn: (q: Quota) => api.putTenantQuota(tenant, q),
@@ -231,7 +393,7 @@ function TenantQuotaButton({ tenant, quota }: { tenant: string; quota: Quota | n
       toast.success(t('buckets.tenantQuotaSaved', { tenant }))
       done()
     },
-    onError: (error) => toast.error(error, t('quota.saveFailed')),
+    onError: (error) => show(error, t('quota.saveFailed')),
   })
   const clear = useMutation({
     mutationFn: () => api.deleteTenantQuota(tenant),
@@ -239,31 +401,20 @@ function TenantQuotaButton({ tenant, quota }: { tenant: string; quota: Quota | n
       toast.success(t('buckets.tenantQuotaRemoved', { tenant }))
       done()
     },
-    onError: (error) => toast.error(error, t('quota.removeFailed')),
+    onError: (error) => show(error, t('quota.removeFailed')),
   })
   return (
-    <>
-      <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
-        {quota ? t('buckets.editQuota') : t('buckets.setQuota')}
-      </Button>
-      {open && (
-        <Modal
-          title={t('buckets.tenantQuotaTitle', { tenant })}
-          description={t('buckets.tenantQuotaDescription')}
-          onClose={() => setOpen(false)}
-        >
-          <QuotaEditor
-            clearMessage={rich('buckets.tenantQuotaClear', {
-              tenant,
-              code: (chunks) => <Code>{chunks}</Code>,
-            })}
-            quota={quota}
-            busy={save.isPending || clear.isPending}
-            onSave={(q) => save.mutate(q)}
-            onClear={() => clear.mutate()}
-          />
-        </Modal>
-      )}
-    </>
+    <Modal title={t('buckets.tenantQuotaTitle', { tenant })} onClose={onClose} size="lg">
+      <div className="flex flex-col gap-4">
+        <p className="text-sm text-muted-foreground">{t('buckets.tenantQuotaDescription')}</p>
+        <QuotaEditor
+          clearMessage={t('buckets.tenantQuotaClear', { tenant })}
+          quota={quota}
+          busy={save.isPending || clear.isPending}
+          onSave={(q) => save.mutate(q)}
+          onClear={() => clear.mutate()}
+        />
+      </div>
+    </Modal>
   )
 }

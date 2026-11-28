@@ -1,24 +1,38 @@
-import { useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { getRouteApi } from '@tanstack/react-router'
-import { ChevronLeft, ChevronRight, File, Folder, FolderOpen, RefreshCw, X } from 'lucide-react'
+import { Link, getRouteApi } from '@tanstack/react-router'
+import { File, Folder, FolderOpen, RefreshCw, X } from 'lucide-react'
 import { api, keys } from 'shared/api/endpoints'
 import type { ObjectDetail } from 'shared/api/types'
-import { SectionPanel } from 'shared/ui/legacy/section-panel'
-import { Badge, type BadgeVariant } from 'shared/ui/legacy/badge'
-import { Button } from 'shared/ui/legacy/button'
-import { EmptyState } from 'shared/ui/legacy/empty-state'
 import {
+  Badge,
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+  Button,
+  Bytes,
+  Code,
+  EmptyState,
+  ErrorState,
+  Facts,
+  None,
+  QueryView,
+  RelativeTime,
+  SectionPanel,
+  Skeleton,
   Table,
   TableBody,
   TableCell,
-  TableContainer,
+  TableCursorPagination,
   TableHead,
   TableHeader,
   TableRow,
-} from 'shared/ui/legacy/table'
-import { QueryView } from 'shared/ui/legacy/query-state'
-import { Bytes, Code, Facts, None, RelativeTime } from 'shared/ui/legacy/legacy-data'
+  TableSkeletonRows,
+  TableText,
+  useCursorPages,
+  type BadgeProps,
+} from 'shared/ui'
 import { formatBytes } from 'shared/lib/format'
 import { useI18n } from 'shared/i18n'
 import { cn } from 'shared/lib/utils'
@@ -39,8 +53,17 @@ export function ObjectBrowser({ bucket }: { bucket: string }) {
   return <Listing key={prefix} bucket={bucket} prefix={prefix} selected={search.key} />
 }
 
-const LINK =
-  'rounded-md text-left outline-none hover:text-primary hover:underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring/40'
+// Name · size · modified · storage class. On phones: name and size.
+const COLS = ['52%', '14%', '20%', '14%'] as const
+const COLS_NARROW = ['68%', '32%', '0', '0'] as const
+const HIDE = 'hidden md:table-cell'
+const SKELETON = [undefined, undefined, HIDE, HIDE]
+
+// BreadcrumbLink's look on a route-typed Link (the shared one is typed for any route).
+const CRUMB = '-my-1.5 py-1.5 transition-colors hover:text-foreground'
+
+const ROW_LINK =
+  'flex w-full min-w-0 items-center gap-2 rounded-md text-left outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring/40'
 
 function Listing({
   bucket,
@@ -53,18 +76,17 @@ function Listing({
 }) {
   const { t } = useI18n()
   const navigate = route.useNavigate()
-  // Cursors of the pages before the current one ('' = first page).
-  const [cursors, setCursors] = useState<string[]>([''])
-  const after = cursors[cursors.length - 1] ?? ''
+  const pages = useCursorPages(PAGE)
   const list = useQuery({
-    queryKey: keys.objects(bucket, prefix, after),
-    queryFn: () => api.objects(bucket, { prefix, after: after || undefined, limit: PAGE }),
+    queryKey: keys.objects(bucket, prefix, pages.after ?? ''),
+    queryFn: () => api.objects(bucket, { prefix, after: pages.after, limit: PAGE }),
     placeholderData: keepPreviousData,
   })
 
-  const goPrefix = (p: string) =>
-    void navigate({ search: { prefix: p || undefined, key: undefined } })
   const select = (key: string | undefined) => void navigate({ search: (s) => ({ ...s, key }) })
+  const crumbs = prefixCrumbs(prefix)
+  const page = list.data
+  const empty = page && page.objects.length === 0 && page.prefixes.length === 0
 
   return (
     <div
@@ -74,9 +96,9 @@ function Listing({
       )}
     >
       <SectionPanel
-        icon={<FolderOpen aria-hidden />}
         title={t('objects.title')}
         subtitle={t('objects.subtitle')}
+        bodyClassName="flex flex-col p-0"
         actions={
           <Button
             variant="outline"
@@ -88,147 +110,129 @@ function Listing({
             {t('common.refresh')}
           </Button>
         }
-        flush
       >
-        <nav aria-label={t('objects.folder')} className="border-b border-border px-4 py-2.5">
-          <ol className="flex flex-wrap items-center gap-1 text-sm">
-            <li>
-              <button
-                type="button"
-                className={cn(LINK, 'font-medium', prefix === '' && 'text-foreground')}
-                onClick={() => goPrefix('')}
-                aria-current={prefix === '' ? 'location' : undefined}
-              >
-                {bucket}
-              </button>
-            </li>
-            {prefixCrumbs(prefix).map(([name, p]) => (
-              <li key={p} className="flex items-center gap-1">
-                <ChevronRight className="size-3.5 text-muted-foreground" aria-hidden />
-                <button
-                  type="button"
-                  className={cn(
-                    LINK,
-                    p === prefix ? 'font-medium text-foreground' : 'text-muted-foreground',
-                  )}
-                  onClick={() => goPrefix(p)}
-                  aria-current={p === prefix ? 'location' : undefined}
-                >
-                  {name}
-                </button>
-              </li>
+        <Breadcrumb aria-label={t('objects.folder')} className="border-b border-border px-4 py-2.5">
+          <BreadcrumbList>
+            <BreadcrumbItem>
+              {prefix === '' ? (
+                <BreadcrumbPage>{bucket}</BreadcrumbPage>
+              ) : (
+                <Link to="/buckets/$bucket" params={{ bucket }} search={{}} className={CRUMB}>
+                  {bucket}
+                </Link>
+              )}
+            </BreadcrumbItem>
+            {crumbs.map(([name, p]) => (
+              <BreadcrumbItem key={p}>
+                <BreadcrumbSeparator />
+                {p === prefix ? (
+                  <BreadcrumbPage>{name}</BreadcrumbPage>
+                ) : (
+                  <Link
+                    to="/buckets/$bucket"
+                    params={{ bucket }}
+                    search={{ prefix: p }}
+                    className={CRUMB}
+                  >
+                    {name}
+                  </Link>
+                )}
+              </BreadcrumbItem>
             ))}
-          </ol>
-        </nav>
-        <QueryView query={list} skeleton="table">
-          {(page) =>
-            page.objects.length === 0 && page.prefixes.length === 0 ? (
-              <EmptyState
-                className="m-4"
-                icon={<FolderOpen />}
-                title={prefix ? t('objects.emptyFolder') : t('objects.emptyBucket')}
-                description={t('objects.emptyDescription')}
-              />
-            ) : (
-              <>
-                <TableContainer label={t('objects.title')}>
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>{t('objects.name')}</TableHead>
-                        <TableHead numeric>{t('objects.size')}</TableHead>
-                        <TableHead className="hidden sm:table-cell">
-                          {t('objects.modified')}
-                        </TableHead>
-                        <TableHead className="hidden lg:table-cell">
-                          {t('objects.storageClass')}
-                        </TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {page.prefixes.map((p) => (
-                        <TableRow key={`p:${p}`} className="hover:bg-muted/40">
-                          <TableCell colSpan={4}>
-                            <button
-                              type="button"
-                              className={cn(LINK, 'inline-flex items-center gap-2 font-medium')}
-                              onClick={() => goPrefix(p)}
-                            >
-                              <Folder className="size-4 shrink-0 text-primary" aria-hidden />
-                              {p.slice(prefix.length)}
-                            </button>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                      {page.objects.map((o) => (
-                        <TableRow
-                          key={`o:${o.key}`}
-                          className={cn(
-                            'hover:bg-muted/40',
-                            o.key === selected && 'bg-primary/5 hover:bg-primary/10',
-                          )}
-                        >
-                          <TableCell className="max-w-0 min-w-40 sm:max-w-none">
-                            <button
-                              type="button"
-                              className={cn(
-                                LINK,
-                                'inline-flex max-w-full items-center gap-2',
-                                o.key === selected && 'font-medium text-primary',
-                              )}
-                              onClick={() => select(o.key)}
-                              aria-pressed={o.key === selected}
-                            >
-                              <File className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-                              <span className="break-all">
-                                {o.key.slice(prefix.length) || o.key}
-                              </span>
-                            </button>
-                          </TableCell>
-                          <TableCell numeric>
-                            <Bytes value={o.size} />
-                          </TableCell>
-                          <TableCell className="hidden text-muted-foreground sm:table-cell">
-                            <RelativeTime iso={o.lastModified} />
-                          </TableCell>
-                          <TableCell className="hidden text-muted-foreground lg:table-cell">
-                            {o.storageClass}
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </TableContainer>
-                <div className="flex items-center justify-between gap-2 border-t border-border px-4 py-2.5">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={cursors.length <= 1 || list.isFetching}
-                    onClick={() => setCursors((c) => c.slice(0, -1))}
+          </BreadcrumbList>
+        </Breadcrumb>
+        {list.isError ? (
+          <ErrorState
+            className="m-4"
+            error={list.error}
+            title={t('objects.loadFailed')}
+            onRetry={() => void list.refetch()}
+          />
+        ) : empty ? (
+          <EmptyState
+            className="m-4"
+            icon={<FolderOpen className="size-6" aria-hidden />}
+            title={prefix ? t('objects.emptyFolder') : t('objects.emptyBucket')}
+            description={t('objects.emptyDescription')}
+          />
+        ) : (
+          <>
+            <Table
+              fixed
+              scrollBody
+              cols={COLS}
+              colsNarrow={COLS_NARROW}
+              aria-label={t('objects.title')}
+            >
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t('objects.name')}</TableHead>
+                  <TableHead numeric>{t('objects.size')}</TableHead>
+                  <TableHead className={HIDE}>{t('objects.modified')}</TableHead>
+                  <TableHead className={HIDE}>{t('objects.storageClass')}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {list.isPending && <TableSkeletonRows columns={SKELETON} />}
+                {page?.prefixes.map((p) => (
+                  <TableRow key={`p:${p}`} className="hover:bg-muted/40">
+                    <TableCell>
+                      <Link
+                        to="/buckets/$bucket"
+                        params={{ bucket }}
+                        search={{ prefix: p }}
+                        className={cn(ROW_LINK, 'font-medium')}
+                      >
+                        <Folder className="size-4 shrink-0 text-primary" aria-hidden />
+                        <TableText value={p.slice(prefix.length)} />
+                      </Link>
+                    </TableCell>
+                    <TableCell />
+                    <TableCell className={HIDE} />
+                    <TableCell className={HIDE} />
+                  </TableRow>
+                ))}
+                {page?.objects.map((o) => (
+                  <TableRow
+                    key={`o:${o.key}`}
+                    className={cn(
+                      'hover:bg-muted/40',
+                      o.key === selected && 'bg-primary/5 hover:bg-primary/10',
+                    )}
                   >
-                    <ChevronLeft aria-hidden />
-                    <span className="sr-only sm:not-sr-only">{t('common.previous')}</span>
-                  </Button>
-                  <span className="text-center text-xs text-muted-foreground">
-                    {t('objects.page', { page: cursors.length })} ·{' '}
-                    {t('objects.objectCount', { count: page.objects.length })}
-                    {page.prefixes.length > 0 &&
-                      `, ${t('objects.folderCount', { count: page.prefixes.length })}`}
-                  </span>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={!page.next || list.isFetching}
-                    onClick={() => page.next && setCursors((c) => [...c, page.next as string])}
-                  >
-                    <span className="sr-only sm:not-sr-only">{t('common.next')}</span>
-                    <ChevronRight aria-hidden />
-                  </Button>
-                </div>
-              </>
-            )
-          }
-        </QueryView>
+                    <TableCell>
+                      <button
+                        type="button"
+                        className={cn(ROW_LINK, o.key === selected && 'font-medium text-primary')}
+                        onClick={() => select(o.key)}
+                        aria-pressed={o.key === selected}
+                      >
+                        <File className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                        <TableText value={o.key.slice(prefix.length) || o.key} />
+                      </button>
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      <Bytes value={o.size} />
+                    </TableCell>
+                    <TableCell className={cn(HIDE, 'text-muted-foreground')}>
+                      <RelativeTime iso={o.lastModified} />
+                    </TableCell>
+                    <TableCell className={cn(HIDE, 'text-muted-foreground')}>
+                      <TableText value={o.storageClass} />
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+            <TableCursorPagination
+              page={pages.page}
+              rows={(page?.objects.length ?? 0) + (page?.prefixes.length ?? 0)}
+              nextCursor={list.isFetching ? null : page?.next}
+              onPrev={pages.prev}
+              onNext={pages.next}
+            />
+          </>
+        )}
       </SectionPanel>
       {selected && (
         <ObjectPanel bucket={bucket} objectKey={selected} onClose={() => select(undefined)} />
@@ -237,7 +241,7 @@ function Listing({
   )
 }
 
-const HEALTH_TONE: Record<string, BadgeVariant> = {
+const HEALTH_TONE: Record<string, NonNullable<BadgeProps['variant']>> = {
   healthy: 'success',
   unverified: 'secondary',
   corrupted: 'destructive',
@@ -259,28 +263,28 @@ function ObjectPanel({
     queryFn: () => api.object(bucket, objectKey),
   })
   return (
-    <SectionPanel
-      className="xl:sticky xl:top-6"
-      actionsInline
-      icon={<File aria-hidden />}
-      title={t('objects.object')}
-      subtitle={<span className="break-all text-foreground">{objectKey}</span>}
-      actions={
-        <Button
-          variant="ghost"
-          size="sm"
-          icon
-          aria-label={t('objects.closeDetails')}
-          onClick={onClose}
-        >
-          <X aria-hidden />
-        </Button>
-      }
-    >
-      <QueryView query={detail} skeleton="facts">
-        {(d) => <ObjectDetailView d={d} />}
-      </QueryView>
-    </SectionPanel>
+    <section aria-label={t('objects.object')} className="xl:sticky xl:top-6">
+      <SectionPanel
+        title={t('objects.object')}
+        subtitle={<span className="break-all text-foreground">{objectKey}</span>}
+        bodyClassName="flex flex-col gap-2"
+        actions={
+          <Button
+            variant="ghost"
+            size="sm"
+            icon
+            aria-label={t('objects.closeDetails')}
+            onClick={onClose}
+          >
+            <X className="size-4" aria-hidden />
+          </Button>
+        }
+      >
+        <QueryView query={detail} skeleton={<DetailSkeleton />}>
+          {(d) => <ObjectDetailView d={d} />}
+        </QueryView>
+      </SectionPanel>
+    </section>
   )
 }
 
@@ -427,6 +431,20 @@ export function ObjectDetailView({ d }: { d: ObjectDetail }) {
           ))}
         </ul>
       )}
+    </div>
+  )
+}
+
+/** The skeleton of the object details: label/value rows. */
+function DetailSkeleton() {
+  return (
+    <div className="flex flex-col gap-2" aria-hidden>
+      {['w-24', 'w-32', 'w-20', 'w-28'].map((w) => (
+        <div key={w} className="flex items-center justify-between gap-4 py-1.5">
+          <Skeleton className="h-3.5 w-20" />
+          <Skeleton className={cn('h-3.5', w)} />
+        </div>
+      ))}
     </div>
   )
 }

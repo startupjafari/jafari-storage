@@ -1,34 +1,45 @@
-import { useId, useState, type FormEvent } from 'react'
-import { useInfiniteQuery } from '@tanstack/react-query'
-import { Filter, RotateCcw, ScrollText } from 'lucide-react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { FileSearch, RotateCcw, ScrollText, Search } from 'lucide-react'
 import { api, keys } from 'shared/api/endpoints'
 import type { AuditEvent, AuditOutcome } from 'shared/api/types'
-import { Page, PageHeader } from 'shared/ui/legacy/page-header'
-import { SectionPanel } from 'shared/ui/legacy/section-panel'
-import { Badge, type BadgeVariant } from 'shared/ui/legacy/badge'
-import { Button } from 'shared/ui/legacy/button'
-import { Input } from 'shared/ui/legacy/input'
+import { formatDateTime } from 'shared/lib/format'
+import { cn } from 'shared/lib/utils'
+import { useI18n } from 'shared/i18n'
 import {
+  Badge,
+  Button,
+  Card,
+  Code,
+  EmptyState,
+  ErrorState,
+  Facts,
+  Hint,
+  Input,
+  JsonBlock,
+  Modal,
+  PageHeader,
+  RelativeTime,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from 'shared/ui/legacy/select'
-import { Field } from 'shared/ui/legacy/field'
-import { EmptyState } from 'shared/ui/legacy/empty-state'
-import {
   Table,
   TableBody,
   TableCell,
-  TableContainer,
+  TableCursorPagination,
   TableHead,
   TableHeader,
   TableRow,
-} from 'shared/ui/legacy/table'
-import { ErrorState, LoadingState } from 'shared/ui/legacy/query-state'
-import { Code, None, RelativeTime } from 'shared/ui/legacy/legacy-data'
-import { useI18n } from 'shared/i18n'
+  TableSkeletonRows,
+  TableText,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+  useCursorPages,
+  type BadgeProps,
+} from 'shared/ui'
 
 /** Actions recorded by the server (storage_core::audit::actions). */
 export const AUDIT_ACTIONS = [
@@ -87,110 +98,132 @@ type Window = (typeof WINDOWS)[number]['value']
 const OUTCOMES: AuditOutcome[] = ['success', 'failure', 'denied']
 /** "Any outcome": Radix items cannot have an empty value. */
 const ANY = 'any'
-const OUTCOME_TONE: Record<AuditOutcome, BadgeVariant> = {
+const OUTCOME_TONE: Record<AuditOutcome, BadgeProps['variant']> = {
   success: 'success',
   failure: 'destructive',
   denied: 'warning',
 }
-const PAGE = 100
+const PAGE_SIZES = [20, 50, 100] as const
+const DEBOUNCE_MS = 250
+const DEFAULT_WINDOW: Window = '24h'
 
-interface Filters {
-  action: string
-  actorId: string
-  outcome: AuditOutcome | ''
-  window: Window
-}
-
-const EMPTY: Filters = { action: '', actorId: '', outcome: '', window: '24h' }
+// When · action · outcome · actor · resource · details. On a phone: when, action, outcome.
+const COLS = ['14%', '24%', '13%', '21%', 'calc(28% - 3.5rem)', '3.5rem'] as const
+const COLS_NARROW = ['24%', 'calc(46% - 3.5rem)', '30%', '0', '0', '3.5rem'] as const
+const HIDE = { actor: 'hidden md:table-cell', resource: 'hidden md:table-cell' } as const
+const SKELETON_COLS = [undefined, undefined, undefined, HIDE.actor, HIDE.resource, undefined]
 
 function since(window: Window, now: number): string | undefined {
   const w = WINDOWS.find((x) => x.value === window)
   return w?.seconds ? new Date(now - w.seconds * 1000).toISOString() : undefined
 }
 
+/** A text filter applied a moment after typing stops, so each keystroke is not a request. */
+function useDebounced(value: string, onSettle: () => void): string {
+  const [settled, setSettled] = useState(value)
+  const settle = useRef(onSettle)
+  settle.current = onSettle
+  useEffect(() => {
+    const next = value.trim()
+    if (next === settled) return
+    const timer = setTimeout(() => {
+      setSettled(next)
+      settle.current()
+    }, DEBOUNCE_MS)
+    return () => clearTimeout(timer)
+  }, [value, settled])
+  return settled
+}
+
 export function AuditPage() {
   const { t, rich, e } = useI18n()
-  const [draft, setDraft] = useState<Filters>(EMPTY)
-  // Applied filters plus the moment the window was anchored.
-  const [applied, setApplied] = useState({ ...EMPTY, at: Date.now() })
-  const ids = { action: useId(), actor: useId(), outcome: useId(), window: useId(), list: useId() }
+  const pages = useCursorPages(PAGE_SIZES[1])
+  const [action, setAction] = useState('')
+  const [actorId, setActorId] = useState('')
+  const [outcome, setOutcome] = useState<AuditOutcome | ''>('')
+  const [timeWindow, setTimeWindow] = useState<Window>(DEFAULT_WINDOW)
+  // The moment the time window is anchored: changing a filter moves it to now.
+  const [at, setAt] = useState(() => Date.now())
+  const [open, setOpen] = useState<AuditEvent | null>(null)
+  const listId = useId()
+  const restart = pages.reset
+  const actionQ = useDebounced(action, restart)
+  const actorQ = useDebounced(actorId, restart)
+  const filtered = Boolean(actionQ || actorQ || outcome || timeWindow !== DEFAULT_WINDOW)
 
-  const audit = useInfiniteQuery({
-    queryKey: keys.audit(applied),
-    queryFn: ({ pageParam }) =>
-      api.audit({
-        action: applied.action.trim() || undefined,
-        actorId: applied.actorId.trim() || undefined,
-        outcome: applied.outcome || undefined,
-        since: since(applied.window, applied.at),
-        limit: PAGE,
-        before: pageParam ?? undefined,
-      }),
-    initialPageParam: null as number | null,
-    getNextPageParam: (last) => last.nextBefore ?? undefined,
-  })
-  const events = audit.data?.pages.flatMap((p) => p.events) ?? []
-  const filtered =
-    applied.action || applied.actorId || applied.outcome || applied.window !== EMPTY.window
-
-  function submit(event: FormEvent) {
-    event.preventDefault()
-    setApplied({ ...draft, at: Date.now() })
+  const params = {
+    action: actionQ || undefined,
+    actorId: actorQ || undefined,
+    outcome: outcome || undefined,
+    since: since(timeWindow, at),
+    limit: pages.limit,
+    before: pages.after === undefined ? undefined : Number(pages.after),
   }
+  const audit = useQuery({
+    queryKey: keys.audit(params),
+    queryFn: () => api.audit(params),
+    placeholderData: keepPreviousData,
+  })
+  const events = audit.data?.events ?? []
+  const nextBefore = audit.data?.nextBefore
 
   function reset() {
-    setDraft(EMPTY)
-    setApplied({ ...EMPTY, at: Date.now() })
+    setAction('')
+    setActorId('')
+    setOutcome('')
+    setTimeWindow(DEFAULT_WINDOW)
+    setAt(Date.now())
+    restart()
   }
 
   return (
-    <Page>
-      <PageHeader title={t('audit.title')} subtitle={t('audit.subtitle')} />
-      <SectionPanel
-        icon={<Filter aria-hidden />}
-        title={t('audit.filters')}
-        subtitle={rich('audit.filtersSubtitle', { code: (chunks) => <Code>{chunks}</Code> })}
-      >
-        <form
-          className="grid grid-cols-1 items-end gap-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,0.9fr)_auto]"
-          onSubmit={submit}
-        >
-          <Field id={ids.action} label={t('audit.action')}>
+    <div className="flex min-h-0 w-full flex-1 flex-col gap-4">
+      <PageHeader
+        title={t('audit.title')}
+        subtitle={t('audit.subtitle')}
+        actions={
+          <>
+            <div className="relative w-full sm:w-56">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+                aria-hidden
+              />
+              <Input
+                size="md"
+                list={listId}
+                value={action}
+                onChange={(ev) => setAction(ev.target.value)}
+                placeholder={t('audit.actionPlaceholder')}
+                aria-label={t('audit.action')}
+                className="pl-9"
+              />
+              <datalist id={listId}>
+                {AUDIT_ACTIONS.map((a) => (
+                  <option key={a} value={a} />
+                ))}
+              </datalist>
+            </div>
             <Input
-              id={ids.action}
               size="md"
-              list={ids.list}
-              value={draft.action}
-              onChange={(e) => setDraft({ ...draft, action: e.target.value })}
-              placeholder={t('audit.actionPlaceholder')}
-            />
-            <datalist id={ids.list}>
-              {AUDIT_ACTIONS.map((a) => (
-                <option key={a} value={a} />
-              ))}
-            </datalist>
-          </Field>
-          <Field id={ids.actor} label={t('audit.actorId')}>
-            <Input
-              id={ids.actor}
-              size="md"
-              value={draft.actorId}
-              onChange={(e) => setDraft({ ...draft, actorId: e.target.value })}
+              value={actorId}
+              onChange={(ev) => setActorId(ev.target.value)}
               placeholder={t('audit.actorPlaceholder')}
+              aria-label={t('audit.actorId')}
+              className="w-full sm:w-48"
             />
-          </Field>
-          <Field id={ids.outcome} label={t('audit.outcome')}>
             <Select
-              value={draft.outcome || ANY}
-              onValueChange={(v) =>
-                setDraft({ ...draft, outcome: v === ANY ? '' : (v as AuditOutcome) })
-              }
+              value={outcome || ANY}
+              onValueChange={(v) => {
+                setOutcome(v === ANY ? '' : (v as AuditOutcome))
+                setAt(Date.now())
+                restart()
+              }}
             >
-              <SelectTrigger id={ids.outcome} size="md">
+              <SelectTrigger size="md" className="w-40" aria-label={t('audit.outcome')}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value={ANY}>{t('audit.any')}</SelectItem>
+                <SelectItem value={ANY}>{t('audit.anyOutcome')}</SelectItem>
                 {OUTCOMES.map((o) => (
                   <SelectItem key={o} value={o}>
                     {e('outcome', o)}
@@ -198,13 +231,15 @@ export function AuditPage() {
                 ))}
               </SelectContent>
             </Select>
-          </Field>
-          <Field id={ids.window} label={t('audit.time')}>
             <Select
-              value={draft.window}
-              onValueChange={(v) => setDraft({ ...draft, window: v as Window })}
+              value={timeWindow}
+              onValueChange={(v) => {
+                setTimeWindow(v as Window)
+                setAt(Date.now())
+                restart()
+              }}
             >
-              <SelectTrigger id={ids.window} size="md">
+              <SelectTrigger size="md" className="w-44" aria-label={t('audit.time')}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -215,135 +250,177 @@ export function AuditPage() {
                 ))}
               </SelectContent>
             </Select>
-          </Field>
-          <div className="flex gap-2 sm:col-span-2 lg:col-span-1">
-            <Button type="button" variant="ghost" size="md" onClick={reset}>
-              {t('common.reset')}
-            </Button>
-            <Button type="submit" size="md" className="flex-1 lg:flex-none">
-              {t('common.apply')}
-            </Button>
-          </div>
-        </form>
-      </SectionPanel>
-      <SectionPanel
-        icon={<ScrollText aria-hidden />}
-        title={t('audit.events')}
-        subtitle={t('audit.eventsSubtitle')}
-        flush
-      >
-        {audit.isPending ? (
-          <LoadingState shape="table" />
-        ) : audit.isError ? (
-          <ErrorState className="m-4" error={audit.error} onRetry={() => void audit.refetch()} />
-        ) : events.length === 0 ? (
-          <EmptyState
-            className="m-4"
-            icon={<ScrollText />}
-            title={t('audit.emptyTitle')}
-            description={filtered ? t('audit.emptyFiltered') : t('audit.emptyAll')}
-            action={
-              filtered ? (
-                <Button variant="outline" size="sm" onClick={reset}>
-                  <RotateCcw aria-hidden />
-                  {t('audit.resetFilters')}
-                </Button>
-              ) : undefined
-            }
-          />
-        ) : (
-          <>
-            <TableContainer label={t('audit.tableLabel')}>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{t('audit.when')}</TableHead>
-                    <TableHead>{t('audit.action')}</TableHead>
-                    <TableHead>{t('audit.outcome')}</TableHead>
-                    <TableHead className="hidden md:table-cell">{t('audit.actor')}</TableHead>
-                    <TableHead className="hidden lg:table-cell">{t('audit.resource')}</TableHead>
-                    <TableHead className="hidden sm:table-cell">{t('audit.detail')}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {events.map((e) => (
-                    <AuditRow key={e.id} e={e} />
-                  ))}
-                </TableBody>
-              </Table>
-            </TableContainer>
-            <div className="flex items-center justify-between gap-2 border-t border-border px-4 py-2.5">
-              <span className="text-xs text-muted-foreground">
-                {t('audit.shown', { count: events.length })}
-              </span>
-              {audit.hasNextPage && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void audit.fetchNextPage()}
-                  loading={audit.isFetchingNextPage}
-                >
-                  {t('audit.loadOlder')}
-                </Button>
-              )}
-            </div>
+            {filtered && (
+              <Button variant="ghost" size="md" onClick={reset}>
+                <RotateCcw aria-hidden />
+                {t('common.reset')}
+              </Button>
+            )}
           </>
-        )}
-      </SectionPanel>
-    </Page>
+        }
+      />
+      {audit.isError ? (
+        <ErrorState error={audit.error} onRetry={() => void audit.refetch()} />
+      ) : !audit.isPending && events.length === 0 && pages.page === 1 ? (
+        <EmptyState
+          icon={<ScrollText className="size-6" aria-hidden />}
+          title={t('audit.emptyTitle')}
+          description={filtered ? t('audit.emptyFiltered') : t('audit.emptyAll')}
+          action={
+            filtered ? (
+              <Button variant="outline" onClick={reset}>
+                <RotateCcw aria-hidden />
+                {t('audit.resetFilters')}
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <Card className="flex min-h-0 flex-1 flex-col gap-0 py-0">
+          <Table fixed scrollBody fill cols={COLS} colsNarrow={COLS_NARROW}>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t('audit.when')}</TableHead>
+                <TableHead>{t('audit.action')}</TableHead>
+                <TableHead>{t('audit.outcome')}</TableHead>
+                <TableHead className={HIDE.actor}>{t('audit.actor')}</TableHead>
+                <TableHead className={HIDE.resource}>{t('audit.resource')}</TableHead>
+                <TableHead>
+                  <span className="sr-only">{t('audit.detail')}</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {audit.isPending && <TableSkeletonRows columns={SKELETON_COLS} />}
+              {events.map((ev) => (
+                <AuditRow key={ev.id} event={ev} onOpen={() => setOpen(ev)} />
+              ))}
+            </TableBody>
+          </Table>
+          <TableCursorPagination
+            page={pages.page}
+            rows={events.length}
+            nextCursor={nextBefore === null || nextBefore === undefined ? null : String(nextBefore)}
+            onPrev={pages.prev}
+            onNext={pages.next}
+            limit={pages.limit}
+            limitOptions={PAGE_SIZES}
+            onLimitChange={pages.setLimit}
+          />
+        </Card>
+      )}
+      <Hint>{rich('audit.filtersSubtitle', { code: (chunks) => <Code>{chunks}</Code> })}</Hint>
+      {open && <EventModal event={open} onClose={() => setOpen(null)} />}
+    </div>
   )
 }
 
-function AuditRow({ e }: { e: AuditEvent }) {
-  const { t, e: label } = useI18n()
-  const hasDetail = e.detail !== null && e.detail !== undefined
+function AuditRow({ event, onOpen }: { event: AuditEvent; onOpen: () => void }) {
+  const { t, e } = useI18n()
+  const actor = [e('actorKind', event.actor.kind), event.actor.id].filter(Boolean).join(' ')
   return (
-    <TableRow className="align-top">
-      <TableCell className="whitespace-nowrap text-muted-foreground">
-        <RelativeTime iso={e.occurredAt} />
+    <TableRow onClick={onOpen} className="cursor-pointer hover:bg-muted/40">
+      <TableCell className="text-muted-foreground">
+        <RelativeTime iso={event.occurredAt} />
       </TableCell>
       <TableCell>
-        <Code>{e.action}</Code>
+        <TableText value={event.action} className="font-mono text-xs" />
       </TableCell>
       <TableCell>
-        <Badge variant={OUTCOME_TONE[e.outcome] ?? 'secondary'}>
-          {label('outcome', e.outcome)}
+        <Badge variant={OUTCOME_TONE[event.outcome] ?? 'secondary'}>
+          {e('outcome', event.outcome)}
         </Badge>
       </TableCell>
-      <TableCell className="hidden md:table-cell">
-        {label('actorKind', e.actor.kind)}
-        {e.actor.id && (
-          <>
-            {' '}
-            <Code>{e.actor.id}</Code>
-          </>
-        )}
-        {e.actor.sourceIp && (
-          <div className="text-xs text-muted-foreground">{e.actor.sourceIp}</div>
-        )}
+      <TableCell className={HIDE.actor}>
+        <div className="flex min-w-0 flex-col">
+          <TableText value={actor} />
+          {event.actor.sourceIp && (
+            <span className="truncate text-xs text-muted-foreground">{event.actor.sourceIp}</span>
+          )}
+        </div>
       </TableCell>
-      <TableCell className="hidden max-w-64 break-all lg:table-cell">
-        {e.resource ?? <None />}
-        {e.tenantId && (
-          <div className="text-xs text-muted-foreground">
-            {t('audit.tenant', { id: e.tenantId })}
-          </div>
-        )}
+      <TableCell className={HIDE.resource}>
+        <div className="flex min-w-0 flex-col">
+          <TableText value={event.resource} />
+          {event.tenantId && (
+            <span className="truncate text-xs text-muted-foreground">
+              {t('audit.tenant', { id: event.tenantId })}
+            </span>
+          )}
+        </div>
       </TableCell>
-      <TableCell className="hidden sm:table-cell">
-        {hasDetail ? (
-          <details className="group">
-            <summary className="w-fit cursor-pointer rounded-md text-xs font-medium text-primary outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40">
-              {t('common.view')}
-            </summary>
-            <pre className="mt-1.5 max-w-96 overflow-auto rounded-lg bg-muted/60 p-2 font-mono text-[0.6875rem] leading-relaxed">
-              {JSON.stringify(e.detail, null, 2)}
-            </pre>
-          </details>
-        ) : (
-          <None />
-        )}
+      <TableCell className="text-right">
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              variant="ghost"
+              size="sm"
+              icon
+              aria-label={t('audit.detailsOf', { action: event.action })}
+              onClick={(ev) => {
+                ev.stopPropagation()
+                onOpen()
+              }}
+            >
+              <FileSearch className="size-4" aria-hidden />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{t('audit.details')}</TooltipContent>
+        </Tooltip>
       </TableCell>
     </TableRow>
+  )
+}
+
+function EventModal({ event, onClose }: { event: AuditEvent; onClose: () => void }) {
+  const { t, e, locale } = useI18n()
+  const hasDetail = event.detail !== null && event.detail !== undefined
+  const none = <span className="text-muted-foreground">{t('ui.tableEmpty')}</span>
+  return (
+    <Modal title={t('audit.details')} onClose={onClose}>
+      <div className="flex flex-col gap-4">
+        <Facts
+          className="text-sm"
+          items={[
+            [
+              t('audit.when'),
+              <time key="when" dateTime={event.occurredAt}>
+                {formatDateTime(event.occurredAt, locale)}
+              </time>,
+            ],
+            [t('audit.action'), <Code key="action">{event.action}</Code>],
+            [
+              t('audit.outcome'),
+              <Badge key="outcome" variant={OUTCOME_TONE[event.outcome] ?? 'secondary'}>
+                {e('outcome', event.outcome)}
+              </Badge>,
+            ],
+            [
+              t('audit.actor'),
+              <span key="actor">
+                {e('actorKind', event.actor.kind)}
+                {event.actor.id && (
+                  <>
+                    {' '}
+                    <Code>{event.actor.id}</Code>
+                  </>
+                )}
+              </span>,
+            ],
+            [t('audit.sourceIp'), event.actor.sourceIp ?? none],
+            [t('audit.resource'), event.resource ?? none],
+            [t('audit.tenantLabel'), event.tenantId ?? none],
+          ]}
+        />
+        <div className="flex flex-col gap-2">
+          <p className="text-sm font-medium">{t('audit.detail')}</p>
+          {hasDetail ? (
+            <JsonBlock value={event.detail} />
+          ) : (
+            <p className={cn('text-sm text-muted-foreground')}>{t('audit.noDetail')}</p>
+          )}
+        </div>
+      </div>
+    </Modal>
   )
 }
