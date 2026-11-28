@@ -6,6 +6,68 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Added (last roadmap items)
+
+- STS on the data plane: `AssumeRoleWithWebIdentity` (AWS Query API,
+  unsigned `POST /` or `GET /?Action=…`) trades a JWT from the configured
+  OpenID Connect provider (`[sts]`) for temporary credentials (`JT…` key id,
+  sealed secret, session token stored as a SHA-256 hash) acting with one
+  RBAC role (`sts.subject_roles`, `sts.group_roles`, optionally RBAC
+  bindings). Durations, sessions per subject, request rate and size are
+  bounded; AWS XML responses and errors; session policies are refused.
+  SigV4 accepts session tokens (header, presigned parameter, POST field)
+  for S3 and JTP; bucket policies can name role and assumed-role ARNs and
+  use `aws:PrincipalArn`. Admin `/admin/v1/sts/sessions` (list, revoke),
+  permission `admin:ManageStsSessions`, audit `sts.*`. Migration `0016`;
+  fuzz target `sts_request`.
+- S3 RestoreObject for GLACIER and DEEP_ARCHIVE (202/200/409 and
+  `InvalidObjectState` like S3, `x-amz-restore` on HEAD/GET, `RestoreStatus`
+  in listings via `x-amz-optional-object-attributes`, `s3:RestoreObject`).
+  Archive classes still read instantly by default and restores complete at
+  once; `[restore] required_classes` opts classes into S3 archive semantics
+  (reads refused until a restore job recalls the data, temporary copy
+  dropped after expiry). Migration `0017`.
+- Cluster: existing blobs are transcoded when a storage class's durability
+  policy changes (replicas ⇄ `ec:K+M`, `ec:K+M` → `ec:K'+M'` through
+  replicas); a blob shared by several classes takes the most durable
+  policy. The new layout is written next to the old one, verified and
+  switched in one metadata transaction before the old copies or shards are
+  deleted. `cluster.transcode_*` settings (`transcode_paused` is a dry run),
+  `GET /admin/v1/cluster/transcoding`, `jafari_transcode_*` metrics.
+- Delta-transfer reuse metrics per commit and content-type family
+  (`jafari_delta_bytes_total`, `jafari_delta_commit_chunks_total`,
+  `jafari_delta_commits_total`, histograms `jafari_delta_reuse_ratio` and
+  `jafari_delta_object_bytes`) with the PromQL queries and thresholds for a
+  future CDC profile in `docs/benchmarks.md`.
+- Helm chart installed and tested on a real cluster (kind, Kubernetes
+  1.37): standalone and 3-node cluster mode on in-cluster PostgreSQL,
+  restricted Pod Security Standard, NetworkPolicy, TLS on every plane, OTLP
+  export, pod and node loss. `scripts/kind-smoke.sh` and the on-demand
+  `Kind` workflow reproduce it.
+
+### Fixed (last roadmap items)
+
+- A GET for an object with no reachable copy (cluster mode) answered 200
+  and then cut the body off; it now fails with 503 before any header.
+- Helm: generated secrets no longer roll the pods on the first upgrade or
+  make `helm template` / Argo CD renders differ every time; with
+  `networkPolicy.s3.from` set, the release's own pods and the `helm test`
+  pod still reach the S3 port.
+- Container image: the `jafari` group is gid 10001 (was 999), matching the
+  chart and manifests; `USER` is numeric. AVIF variants are produced (the
+  libheif AOM encoder plugin was missing from the image).
+- CI: test binaries fit on the runners (line tables only in debug builds),
+  the MinIO client is built from source (the project is archived), the
+  Ceph s3-tests pin is a full commit id; the s3-tests threshold is 288.
+- The erasure-coding cluster test no longer fails when the writer is one
+  of the nodes it stops.
+
+### Changed (last roadmap items)
+
+- Cluster docs: set `cluster.write_quorum` equal to `replicas` so
+  acknowledged writes survive losing a node.
+- The built-in `read-write` role includes `s3:RestoreObject`.
+
 ### Added (roadmap follow-ups)
 
 - S3 UploadPartCopy: `x-amz-copy-source` with `versionId`,
