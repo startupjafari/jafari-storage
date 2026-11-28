@@ -65,6 +65,22 @@ expect_failure "tls.server.enabled=true needs tls.server.secretName" --set tls.s
 expect_failure "must exceed config.server.shutdown_grace_secs" --set terminationGracePeriodSeconds=30
 expect_failure "secrets.masterKey must be the base64 encoding of exactly 32 bytes" --set secrets.masterKey=Zm9v
 
+echo "== stable pod template"
+# Generated secrets differ on every render; the pod template (checksum
+# annotations) must not, or every upgrade and GitOps sync rolls the pods.
+for args in "" "-f $CHART/ci/cluster-tls-values.yaml"; do
+  # shellcheck disable=SC2086
+  a=$(helm template ci "$CHART" $args -s templates/statefulset.yaml)
+  # shellcheck disable=SC2086
+  b=$(helm template ci "$CHART" $args -s templates/statefulset.yaml)
+  if [[ "$a" != "$b" ]]; then
+    echo "the StatefulSet differs between two renders ($args):" >&2
+    diff <(echo "$a") <(echo "$b") >&2 || true
+    exit 1
+  fi
+done
+echo "StatefulSet renders identically"
+
 echo "== deployments/kubernetes"
 if command -v kubectl >/dev/null; then
   kubectl kustomize deployments/kubernetes >"$OUT/kustomize.yaml"
