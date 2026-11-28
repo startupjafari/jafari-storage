@@ -9,6 +9,9 @@
 //! | `GET /internal/v1/blobs/{id}?offset=&length=&verify=` | plaintext (range) of the local copy |
 //! | `PUT /internal/v1/blobs/{id}` | receive a copy in stored form: verify, place, record |
 //! | `DELETE /internal/v1/blobs/{id}` | drop the local copy and its record |
+//! | `GET /internal/v1/shards/{id}/{n}?from=&count=` | records (cell ‖ tag) of a local shard, checked first; without a range the whole shard |
+//! | `PUT /internal/v1/shards/{id}/{n}` | receive a shard: verify every cell, place, record |
+//! | `DELETE /internal/v1/shards/{id}/{n}` | drop a local shard and its record |
 
 use std::sync::Arc;
 
@@ -79,6 +82,10 @@ pub fn router(state: InternalState) -> Router {
         .route(
             "/internal/v1/blobs/{id}",
             get(read).put(receive).delete(drop_copy),
+        )
+        .route(
+            "/internal/v1/shards/{id}/{shard}",
+            get(read_shard).put(receive_shard).delete(drop_shard),
         )
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
         .with_state(state)
@@ -186,6 +193,120 @@ async fn receive(
         .mark_location_verified(&id, &me, LocationState::Ok, chrono::Utc::now())
         .await;
     axum::Json(serde_json::json!({ "storedSize": stored })).into_response()
+}
+
+fn shard_id(id: &str, shard: &str) -> Result<(BlobId, u16), Box<Response>> {
+    let id = blob_id(id)?;
+    let shard = shard
+        .parse::<u16>()
+        .map_err(|_| Box::new(error(StatusCode::BAD_REQUEST, "invalid shard index")))?;
+    Ok((id, shard))
+}
+
+#[derive(Deserialize)]
+struct ShardQuery {
+    from: Option<u64>,
+    count: Option<u64>,
+}
+
+/// Most stripes one ranged shard read may return.
+const MAX_STRIPES_PER_READ: u64 = 64;
+
+async fn read_shard(
+    State(state): State<InternalState>,
+    Path((id, shard)): Path<(String, String)>,
+    Query(q): Query<ShardQuery>,
+) -> Response {
+    let (id, shard) = match shard_id(&id, &shard) {
+        Ok(ids) => ids,
+        Err(r) => return *r,
+    };
+    let store = &state.store;
+    let layout = match store.meta().erasure_layout(&id).await {
+        Ok(Some(layout)) => layout,
+        Ok(None) => return error(StatusCode::NOT_FOUND, "blob is not erasure-coded"),
+        Err(err) => return storage_error(&err),
+    };
+    let shards = store.local().shards();
+    let (Some(from), Some(count)) = (q.from, q.count) else {
+        // The whole file, for moving the shard; the receiver verifies it.
+        return match shards.stream(&id, shard).await {
+            Ok(Some((len, stream))) => Response::builder()
+                .header("content-length", len)
+                .header("content-type", "application/octet-stream")
+                .body(Body::from_stream(stream))
+                .expect("valid response"),
+            Ok(None) => error(StatusCode::NOT_FOUND, "no local shard"),
+            Err(err) => storage_error(&err),
+        };
+    };
+    if count == 0 || count > MAX_STRIPES_PER_READ {
+        return error(StatusCode::BAD_REQUEST, "count must be 1 to 64");
+    }
+    let geometry = crate::erasure::geometry(&layout);
+    match shards.read_records(&id, shard, geometry, from, count).await {
+        Ok(records) => Response::builder()
+            .header("content-type", "application/octet-stream")
+            .body(Body::from(records))
+            .expect("valid response"),
+        Err(err @ StorageError::Integrity { .. }) => {
+            // The disk lies: keep the evidence and let repair replace it.
+            tracing::error!(blob = %id, shard, error = %err, "local shard failed verification");
+            let _ = shards.quarantine(&id, shard).await;
+            let _ = store
+                .meta()
+                .mark_shard_verified(
+                    &id,
+                    shard,
+                    store.me(),
+                    LocationState::Damaged,
+                    chrono::Utc::now(),
+                )
+                .await;
+            storage_error(&err)
+        }
+        Err(err) => storage_error(&err),
+    }
+}
+
+async fn receive_shard(
+    State(state): State<InternalState>,
+    Path((id, shard)): Path<(String, String)>,
+    body: Body,
+) -> Response {
+    let (id, shard) = match shard_id(&id, &shard) {
+        Ok(ids) => ids,
+        Err(r) => return *r,
+    };
+    let stream = Box::pin(
+        body.into_data_stream()
+            .map_err(|e| StorageError::Body(e.to_string())),
+    );
+    match crate::ec::accept_shard(&state.store, &id, shard, stream).await {
+        Ok(stored) => axum::Json(serde_json::json!({ "storedSize": stored })).into_response(),
+        Err(err @ StorageError::InvalidArgument(_)) => {
+            error(StatusCode::BAD_REQUEST, err.to_string())
+        }
+        Err(err) => storage_error(&err),
+    }
+}
+
+async fn drop_shard(
+    State(state): State<InternalState>,
+    Path((id, shard)): Path<(String, String)>,
+) -> Response {
+    let (id, shard) = match shard_id(&id, &shard) {
+        Ok(ids) => ids,
+        Err(r) => return *r,
+    };
+    let me = state.store.me().clone();
+    if let Err(err) = state.store.meta().remove_shard(&id, shard, &me).await {
+        return storage_error(&err);
+    }
+    match state.store.local().shards().delete(&id, shard).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => storage_error(&err),
+    }
 }
 
 async fn drop_copy(State(state): State<InternalState>, Path(id): Path<String>) -> Response {

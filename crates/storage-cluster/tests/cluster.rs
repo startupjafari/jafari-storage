@@ -65,6 +65,7 @@ async fn node(meta: &Arc<dyn MetadataStore>, id: &str, zone: &str, quorum: usize
             replicas: 2,
             write_quorum: quorum,
             l2_max_item_bytes: 64 * 1024,
+            erasure: storage_cluster::erasure::ErasureSettings::default(),
         },
         ClusterView::new(Duration::from_secs(30)),
         Some(PeerClient::new(id, SECRET, tls(), Duration::from_secs(10)).unwrap()),

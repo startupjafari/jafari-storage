@@ -25,6 +25,7 @@ hex.workspace = true
 hmac.workspace = true
 http.workspace = true
 metrics.workspace = true
+reed-solomon-simd.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }
 rustls.workspace = true
 serde.workspace = true
@@ -39,6 +40,7 @@ uuid.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 storage-metadata.workspace = true
+sqlx.workspace = true
 
 [lints]
 workspace = true
