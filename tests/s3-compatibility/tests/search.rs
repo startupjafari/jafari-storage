@@ -348,6 +348,11 @@ async fn search_pages_through_every_result_once() {
         unique.sort();
         unique.dedup();
         assert_eq!(unique.len(), keys.len(), "{mode}: no result twice");
+        let every = sdk.search_all("budget", &options).await.unwrap();
+        assert_eq!(
+            every.iter().map(|r| r.key.clone()).collect::<Vec<_>>(),
+            keys
+        );
         // Pages join up into the ranking a single request returns.
         let whole = sdk
             .search(

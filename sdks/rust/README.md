@@ -21,6 +21,8 @@ upload.upload(&video).await?;          // resume later with client.resume(id, pa
 let hits = client
     .search("quarterly budget", &SearchOptions { mode: Some("hybrid".into()), ..Default::default() })
     .await?;
+let page = client.search_page("budget", &SearchOptions { limit: Some(50), ..Default::default() }).await?;
+let passport = client.object_health("docs", "report.pdf", None).await?; // status, lastVerified, copies
 ```
 
 `cdc` exposes the chunker (`cdc::chunks(data, Profile::DEFAULT)`). Tests:

@@ -473,6 +473,25 @@ impl Client {
         serde_json::from_value(value).map_err(|e| Error::Transport(e.to_string()))
     }
 
+    /// Every result of a search, page by page (up to the server's
+    /// `maxResults`).
+    pub async fn search_all(
+        &self,
+        query: &str,
+        options: &SearchOptions,
+    ) -> Result<Vec<SearchResult>> {
+        let mut options = options.clone();
+        let mut all = Vec::new();
+        loop {
+            let page = self.search_page(query, &options).await?;
+            all.extend(page.results);
+            match page.next {
+                Some(next) => options.after = Some(next),
+                None => return Ok(all),
+            }
+        }
+    }
+
     /// The health passport of an object (latest version, or `version_id`):
     /// `status` (`healthy`, `unverified`, `degraded`, `damaged`),
     /// `readable`, `quarantined`, `lastVerified`, `checksum`, `segments`
