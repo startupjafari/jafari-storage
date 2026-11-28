@@ -1,5 +1,5 @@
 {
-  "name": "@jafari/storage",
+  "name": "@startupjafari/storage",
   "version": "0.1.0",
   "description": "Jafari Storage SDK for JavaScript: JTP delta transfer, resumable uploads, media manifests, adaptive delivery, prefetch scheduling, search and health passports",
   "license": "Apache-2.0",

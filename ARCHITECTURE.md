@@ -1041,7 +1041,7 @@ code) and speaks S3 for plain object access and JTP for the rest.
 | SDK | Package | Notes |
 |---|---|---|
 | Rust | `jafari-sdk` (`sdks/rust`) | async, `reqwest`; writes `sdks/cdc-vectors.json` |
-| JavaScript | `@jafari/storage` (`sdks/js`) | browsers and Node 18+, `PrefetchScheduler` |
+| JavaScript | `@startupjafari/storage` (`sdks/js`) | browsers and Node 18+, `PrefetchScheduler` |
 | Python | `jafari-storage` (`sdks/python`) | Python 3.9+, sync, standard-library HTTP, `blake3` |
 | Go | `github.com/startupjafari/jafari-storage/sdks/go` | standard library, `lukechampine.com/blake3` |
 | Kotlin | `io.github.startupjafari:jafari-storage` (`sdks/kotlin`) | JVM 21, `java.net.http`, Bouncy Castle BLAKE3 |

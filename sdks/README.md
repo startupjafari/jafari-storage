@@ -9,7 +9,7 @@ SDK works; these SDKs include a minimal S3 client for convenience.
 | SDK | Directory | Runtime |
 |---|---|---|
 | Rust | [rust](rust/) (crates.io `jafari-sdk`) | Tokio, `reqwest` |
-| JavaScript | [js](js/) (npm `@jafari/storage`) | browsers, Node 18+ |
+| JavaScript | [js](js/) (npm `@startupjafari/storage`) | browsers, Node 18+ |
 | Python | [python](python/) (PyPI `jafari-storage`) | Python 3.9+ |
 | Go | [go](go/) (`github.com/startupjafari/jafari-storage/sdks/go`) | Go 1.22+ |
 | Kotlin | [kotlin](kotlin/) (Maven `io.github.startupjafari:jafari-storage`) | JVM 21 |
@@ -92,7 +92,7 @@ swift build                                        # root manifest, as SwiftPM c
 ```
 
 Before the first release: reserve the names (`jafari-sdk` on crates.io,
-the `@jafari` scope on npm — or rename the package —, `jafari-storage` on
+the `@startupjafari` scope on npm (the organization exists), `jafari-storage` on
 PyPI, the Maven namespace), create the secrets or trusted publishers above,
 and optionally protect the tags with a rule so only maintainers can push
 `sdk-*` tags.

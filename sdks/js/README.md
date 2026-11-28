@@ -1,13 +1,13 @@
-# @jafari/storage (JavaScript)
+# @startupjafari/storage (JavaScript)
 
-Install: `npm install @jafari/storage` (once published; see
+Install: `npm install @startupjafari/storage` (once published; see
 [Releasing](https://github.com/startupjafari/jafari-storage/blob/main/sdks/README.md#releasing)).
 
 Works in browsers and Node 18+ (global `fetch`); ES modules, TypeScript
 declarations included. Dependency: `@noble/hashes` (BLAKE3, SHA-256, HMAC).
 
 ```js
-import { JafariClient, PrefetchScheduler } from '@jafari/storage';
+import { JafariClient, PrefetchScheduler } from '@startupjafari/storage';
 
 const jafari = new JafariClient({ endpoint, accessKey, secretKey });
 

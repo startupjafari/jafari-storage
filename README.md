@@ -132,7 +132,7 @@ The SDKs add what S3 cannot express — delta transfer, resumable uploads,
 manifests, adaptive delivery URLs, prefetch budgets:
 
 ```js
-import { JafariClient } from "@jafari/storage";
+import { JafariClient } from "@startupjafari/storage";
 const jafari = new JafariClient({ endpoint, accessKey, secretKey });
 await jafari.uploadDelta("docs", "report.pdf", bytes);   // only changed chunks
 const url = jafari.deliveryUrl("media", "cover.jpg", { width: 640, dpr: 2 });

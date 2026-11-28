@@ -3,7 +3,7 @@ name: SDK release
 # Publishes one SDK per tag (see sdks/README.md, "Releasing"):
 #
 #   sdk-rust-vX.Y.Z    crates.io      jafari-sdk                  (CARGO_REGISTRY_TOKEN)
-#   sdk-js-vX.Y.Z      npm            @jafari/storage             (npm trusted publishing, or NPM_TOKEN)
+#   sdk-js-vX.Y.Z      npm            @startupjafari/storage      (npm trusted publishing, or NPM_TOKEN)
 #   sdk-python-vX.Y.Z  PyPI           jafari-storage              (PyPI trusted publishing)
 #   sdk-kotlin-vX.Y.Z  Maven Central  io.github.startupjafari:jafari-storage (MAVEN_CENTRAL_*, SIGNING_*)
 #   sdks/go/vX.Y.Z     Go module proxy (the tag is the release; this only verifies and indexes it)
