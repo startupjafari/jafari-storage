@@ -187,7 +187,7 @@ All notable changes are documented here. The format follows
 - Prefetch budgets from the governor mode (`GET /jtp/v1/prefetch`,
   `x-jafari-prefetch` on delivery and manifest responses); manifest
   `ETag`/`304`; `immutable` caching for delivery addressed by `versionId`.
-- SDKs in `sdks/`: Rust (`jafari-sdk`), JavaScript (`@jafari/storage`, with
+- SDKs in `sdks/`: Rust (`jafari-sdk`), JavaScript (`@startupjafari/storage`, with
   `PrefetchScheduler`), Python, Go, Kotlin and Swift — delta upload and
   download, resumable uploads, manifests, presigned delivery URLs, prefetch
   budgets; shared CDC vectors (`sdks/cdc-vectors.json`) and an end-to-end
