@@ -196,7 +196,9 @@ and key. Every key is documented in [config/default.toml](config/default.toml).
 
 ```bash
 JAFARI_SERVER__LISTEN=0.0.0.0:9000
-JAFARI_ADMIN__TOKEN=…                      # enables /admin/v1 (break-glass once OIDC is set up)
+JAFARI_ADMIN__TOKEN=…                      # enables /admin/v1 (break-glass once accounts or OIDC are set up)
+JAFARI_BOOTSTRAP__ADMIN_USERNAME=admin     # first admin account (username + password sign-in), bound to `admin`
+JAFARI_BOOTSTRAP__ADMIN_PASSWORD=…         # 12-256 characters; or: jafari-storage admin-user create
 JAFARI_ADMIN__OIDC__ENABLED=true           # sign-in through OpenID Connect, roles from bindings ([admin.oidc])
 JAFARI_STS__ENABLED=true                   # AssumeRoleWithWebIdentity on the data plane ([sts])
 JAFARI_BOOTSTRAP__ROOT_ACCESS_KEY=…        # optional bootstrap owner key

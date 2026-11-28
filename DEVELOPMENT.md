@@ -79,6 +79,21 @@ JAFARI_ADMIN_URL=http://127.0.0.1:9001 npm run dev   # proxies /admin to a runni
 npm test && npm run build                            # dist/ is what the server serves
 ```
 
+To sign in with a username and password locally, let the node create the
+first admin account (bound to the built-in `admin` role) on start-up; it
+is created only while no admin account exists:
+
+```bash
+JAFARI_BOOTSTRAP__ADMIN_USERNAME=admin JAFARI_BOOTSTRAP__ADMIN_PASSWORD='dev password 123' \
+  cargo run -- --config config/development.toml serve
+# or, any time (password from stdin or a prompt):
+echo 'another password 1' | cargo run -- --config config/development.toml admin-user create ops --role viewer
+cargo run -- --config config/development.toml admin-user list
+```
+
+Argon2id is slow when unoptimized, so `argon2` and `blake2` are built with
+`opt-level = 3` in the dev profile.
+
 ### SDKs
 
 `sdks/e2e-server.sh start` builds the server, starts a throwaway node on

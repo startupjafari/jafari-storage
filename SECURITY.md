@@ -31,28 +31,30 @@ impact you observed. We aim to acknowledge reports within 3 working days.
 * The admin API runs on a separate listener (loopback by default) and needs a
   bearer token: the static admin token (at least 16 characters, compared in
   constant time, every permission — the break-glass credential) or an admin
-  session opened through OpenID Connect, limited to the permissions of its
-  roles.
+  session opened through OpenID Connect or with an admin account's username
+  and password, limited to the permissions of its roles.
 * **RBAC** (migration 0013): roles are lists of permissions over a fixed
   vocabulary — every S3 action (`s3:GetObject`, …) and admin-plane groups
   (`admin:Read`, `admin:ReadAudit`, `admin:ManageAccessKeys`,
   `admin:ManageRoles`, `admin:ManageQuotas`, `admin:ManageIntents`,
   `admin:ManageEncryption`, `admin:ManageCluster`, `admin:RunMaintenance`,
-  `admin:ManageStsSessions`),
+  `admin:ManageStsSessions`, `admin:ManageUsers`),
   as exact names or patterns ending in `*`. Data-plane permissions can be
   limited to a bucket (or bucket-name prefix) and a key prefix (object keys,
   and the `prefix` of listings). Built-in roles (`admin`, `operator`,
   `viewer`, `auditor`, `owner`, `read-write`, `read-only`) are seeded and
   immutable; custom roles are managed under `/admin/v1/roles`. Bindings
-  (`/admin/v1/bindings`) grant a role to an access key, an OIDC user or an
-  OIDC group. Permissions only add rights: a key's bucket scope and explicit
+  (`/admin/v1/bindings`) grant a role to an access key, an OIDC user, an
+  OIDC group or an admin account (`admin-user`, by username). Permissions only add rights: a key's bucket scope and explicit
   `Deny` statements in bucket policies still win. Admin routes that are not
   mapped to a permission need `admin:*` (fail closed). Role and binding
   changes are audited (`rbac.role.*`, `rbac.binding.*`) and apply at once on
   the node that made them (other nodes: after the credential cache TTL).
-  `admin:ManageRoles` and `admin:ManageAccessKeys` amount to full control
-  (their holder can grant themselves anything): give them to administrators
-  only.
+  `admin:ManageRoles`, `admin:ManageAccessKeys` and `admin:ManageUsers`
+  amount to full control (their holder can grant themselves anything, or
+  set the password of an administrator's account): give them to
+  administrators only. Granting roles while creating an account needs
+  `admin:ManageRoles` as well.
 * **OpenID Connect sign-in** (`[admin.oidc]`): the admin listener is a
   confidential or public OIDC client using the authorization code flow
   with PKCE (S256). `state` (bound to the browser by an `HttpOnly`,
@@ -79,6 +81,42 @@ impact you observed. We aim to acknowledge reports within 3 working days.
   per-address block. Sessions live in the memory of the node that issued
   them: a restart signs everyone out, and behind a load balancer the admin
   listener needs sticky sessions.
+* **Admin accounts** (migration 0018): people can sign in to the admin
+  API and console with a username (case-insensitive, `[a-z0-9._-]{3,64}`)
+  and a password, without an identity provider. Passwords are 12 to 256
+  characters and must not be the username; only an argon2id PHC string is
+  stored (RustCrypto `argon2`, m = 19 456 KiB, t = 2, p = 1, random 16-byte
+  salt; the output is compared in constant time). Hashing runs on the
+  blocking thread pool, at most 8 at once per node. `POST
+  /admin/v1/auth/login` answers every failure — unknown user, wrong
+  password, disabled account — with the same `401 InvalidCredentials` after
+  the same work (unknown users are checked against a dummy hash). Failures
+  count towards the per-address block and towards a per-username lockout:
+  10 failures within 15 minutes lock the username for 15 minutes, whether
+  it exists or not (both answer `429 TooManyAttempts` with `Retry-After`).
+  The lockout lives in the memory of each node (bounded to 100 000 names;
+  beyond that new names are not tracked and only the per-address block
+  applies), and loopback addresses are exempt from the per-address block
+  but not from the lockout. A successful sign-in opens a session like an
+  OIDC one (256 random bits, kept as a SHA-256 hash, valid
+  `admin.session_ttl_secs`, 12 hours by default, revocable with logout).
+  Its permissions are the bindings of `admin-user:<username>`; the account
+  is re-read on every request, so deleting or disabling it, or changing its
+  password (on any node: the session remembers when the password was set),
+  ends its sessions. (A session on another node that sees no request while
+  the account is disabled survives a quick re-enable; set a new password to
+  be sure.) Changing one's own password (`POST
+  /admin/v1/account/password`, the current password is required and a wrong
+  one counts as a failed sign-in) keeps the current session and ends the
+  others. Accounts are managed under `/admin/v1/users` (`admin:ManageUsers`;
+  an account cannot disable or delete itself, and the last enabled account
+  bound to `admin` cannot be deleted) or with `jafari-storage admin-user`.
+  The first account can come from `bootstrap.admin_username` /
+  `bootstrap.admin_password`, created with the `admin` role only while no
+  account exists. Sign-ins (`admin.session.create`, actor `admin-user`),
+  failures (`admin.auth`), denials (`admin.access`) and every change
+  (`admin.user.*`, `account.update`, `account.password`) are audited;
+  passwords and hashes never appear in logs, the audit log or the API.
 * **STS on the data plane** (`[sts]`, migration 0016): `AssumeRoleWithWebIdentity`
   trades a JWT from one configured OpenID Connect provider for temporary
   S3 credentials. Trust model: whoever holds a valid token of that issuer
@@ -197,7 +235,7 @@ impact you observed. We aim to acknowledge reports within 3 working days.
   authenticated caller.
 * **Web console:** static files under `/console/` on the admin listener
   with a strict Content-Security-Policy (`default-src 'self'`,
-  `frame-ancestors 'none'`); the admin token or OIDC session token is kept
+  `frame-ancestors 'none'`); the admin token or session token is kept
   in session storage only and sent as a bearer token.
 
 **Not yet implemented — plan deployments accordingly**
@@ -209,8 +247,11 @@ impact you observed. We aim to acknowledge reports within 3 working days.
   attacker-influenced content; set `compression.enabled = false` where that
   matters. Blobs written before encryption was enabled stay unencrypted.
 * Only `AssumeRoleWithWebIdentity` with one OIDC provider: no `AssumeRole`,
-  SAML, session policies or session tags. Rate limits, the policy cache
-  and admin sessions are per node (in memory).
+  SAML, session policies or session tags. Rate limits, the policy cache,
+  admin sessions and the sign-in lockout are per node (in memory).
+* Admin accounts have no second factor and no password expiry; put the
+  admin listener behind a private network or an identity-aware proxy, or
+  use OpenID Connect with your provider's MFA for production.
 
 ## Operational guidance
 
@@ -267,8 +308,11 @@ impact you observed. We aim to acknowledge reports within 3 working days.
   `owner` keys for administration. To give a key a little more (uploads
   under one prefix, say), bind a narrow custom role to it rather than
   raising its role.
-* With OIDC in place, keep the static admin token as break-glass only: store
-  it offline, or unset `JAFARI_ADMIN__TOKEN` and set it again when needed.
+* With admin accounts or OIDC in place, keep the static admin token as
+  break-glass only: store it offline, or unset `JAFARI_ADMIN__TOKEN` and set
+  it again when needed. Remove `JAFARI_BOOTSTRAP__ADMIN_PASSWORD` from the
+  environment once the first account exists (it is never used again), give
+  each person their own account, and bind the narrowest role.
   Map provider groups to the narrowest built-in role (`viewer`, `auditor`,
   `operator`), and review bindings (`/admin/v1/bindings`) like any other
   grant. Serve the admin listener over TLS when browsers reach it from

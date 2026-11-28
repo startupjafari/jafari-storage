@@ -393,8 +393,8 @@ large, since the size of a replaced version is unknown there).
   presigned signatures, are never logged, and neither are secrets.
 * **Separation:** admin and metrics listen on a separate, loopback-by-default
   port. `/admin/v1` needs a bearer token: the static admin token
-  (break-glass, every permission) or an OpenID Connect session whose roles
-  grant the route's permission.
+  (break-glass, every permission), or an OpenID Connect or admin account
+  session whose roles grant the route's permission.
 * **Browser access:** CORS rules per bucket answer preflight requests before
   authentication and decorate responses; they never grant access. Form
   uploads authenticate with a SigV4-signed POST policy whose conditions are
@@ -419,7 +419,7 @@ large, since the size of a replaced version is unknown there).
 Migration 0013 adds `rbac_roles`, `rbac_permissions` (ordered per role:
 action pattern, optional bucket pattern and key prefix) and
 `rbac_bindings` (role → `access-key` / `oidc-user` / `oidc-group`
-principal). The `RbacStore` port (a supertrait of `MetadataStore`) lists
+principal; migration 0018 adds `admin-user`). The `RbacStore` port (a supertrait of `MetadataStore`) lists
 roles and bindings with cursors and resolves the permissions of a set of
 principals in one indexed query; a bound role cannot be deleted, and
 deleting an access key removes its bindings in the same transaction.
@@ -479,7 +479,9 @@ matched route to an `AdminAction` (GET → `admin:Read`, the audit log →
 `admin:ReadAudit`, mutations by area; unmapped mutations need `admin:*`)
 and checks the caller: the static token passes, an OIDC session is
 evaluated against the bindings of its user and groups plus the configured
-`group_roles`, resolved per request so changes apply immediately.
+`group_roles`, an admin account session against the bindings of
+`admin-user:<username>`, resolved per request so changes apply
+immediately.
 
 OIDC sign-in (`storage-auth::oidc`, `storage-api/src/admin_auth.rs`): the
 admin listener runs the authorization code flow with PKCE as the client,
@@ -489,20 +491,49 @@ exchanges for an in-memory session token (SHA-256 hashed, bounded maps,
 `session_ttl_secs`). The whole flow and its checks are described in
 [SECURITY.md](SECURITY.md).
 
+### Admin accounts
+
+Migration 0018 adds `admin_users`: username (lowercase
+`[a-z0-9._-]{3,64}`, unique, so case-insensitive), display name, the
+argon2id PHC string of the password, created/updated/password-changed/
+last-sign-in times and a disabled flag. The `AdminUserStore` port (a
+supertrait of `MetadataStore`) creates an account together with its
+initial bindings, lists accounts with their roles by username cursor, and
+deletes an account with its bindings unless it is the last enabled one
+bound to `admin` (checked in the same transaction, SERIALIZABLE on
+PostgreSQL).
+
+```text
+POST /admin/v1/auth/login {"username","password"}
+  ── per-address block, per-username lockout (storage-auth::passwords)
+  ── get_admin_user → passwords::verify on the blocking pool
+     (unknown user: a dummy hash, same cost)
+  ── session jas_… in admin_auth::Sessions (Password variant:
+     username, expiry, password_changed_at)
+every request: Sessions → get_admin_user (exists, enabled, same
+  password_changed_at, else the session ends) → permissions_for(admin-user)
+```
+
+`storage-api/src/admin_users.rs` holds sign-in, `/admin/v1/account` (the
+signed-in identity's profile and password) and `/admin/v1/users`
+(`admin:ManageUsers`); `storage-server/src/accounts.rs` holds the bootstrap
+account and the `admin-user` CLI commands.
+
 ### Audit log
 
 `audit_events` records who did what, from where, with which outcome:
 
 | Kind | Examples | Written |
 |---|---|---|
-| Administrative actions | `access-key.create/enable/disable/delete`, `bucket.create/delete`, `bucket.versioning.put`, `bucket.cors.put/delete`, `rbac.role.create/update/delete`, `rbac.binding.create/delete`, `admin.session.create` (OIDC sign-in), `sts.session.create` (temporary credentials issued), `sts.session.revoke` | synchronously, before the response |
-| Failures and denials | `s3.auth` (bad key, bad signature, bad or expired session token, …), `s3.access` (authenticated but not allowed), `admin.auth` (bad token, failed OIDC callback), `admin.access` (OIDC session without the permission), `sts.auth` (refused web identity token), `sts.access` (role not assumable) | counted in memory per (action, address, actor, reason) and written every 10 s as one entry with `detail.count` |
+| Administrative actions | `access-key.create/enable/disable/delete`, `bucket.create/delete`, `bucket.versioning.put`, `bucket.cors.put/delete`, `rbac.role.create/update/delete`, `rbac.binding.create/delete`, `admin.session.create` (OIDC or password sign-in), `admin.user.create/update/delete/password`, `account.update`, `account.password`, `sts.session.create` (temporary credentials issued), `sts.session.revoke` | synchronously, before the response |
+| Failures and denials | `s3.auth` (bad key, bad signature, bad or expired session token, …), `s3.access` (authenticated but not allowed), `admin.auth` (bad token, failed OIDC callback, wrong password), `admin.access` (OIDC or account session without the permission), `sts.auth` (refused web identity token), `sts.access` (role not assumable) | counted in memory per (action, address, actor, reason) and written every 10 s as one entry with `detail.count` |
 
 Aggregating failures keeps the table small under credential-guessing
 traffic; the number of groups per interval is bounded (overflow lands in one
 group). Pending counts are flushed on shutdown and before every audit read.
 Actors are access keys, the admin token, people signed in through OIDC
-(`oidc-user`, by user claim), the local CLI (`$SUDO_USER` / `$USER`) or the
+(`oidc-user`, by user claim) or with an admin account (`admin-user`, by
+username), the local CLI (`$SUDO_USER` / `$USER`) or the
 server itself (bootstrap key). Entries never contain secrets.
 Read them with `GET /admin/v1/audit` or `jafari-storage audit`; entries older
 than `maintenance.audit_retention_days` (90) are pruned hourly.
@@ -1180,9 +1211,10 @@ search, tested for recall@10 ≥ 0.95 against exact search.
 A React + TypeScript single-page app (`console/`, Vite, TanStack Router and
 Query) over the admin API, served by the admin listener under `/console/`
 from `admin.console_dir` (strict paths, SPA fallback, CSP). It only holds
-the admin token or OIDC session token in session storage; with
-`[admin.oidc]` the sign-in screen offers the provider's button, and the
-Roles screen manages custom roles and bindings.
+the admin token or a session token in session storage; the sign-in
+screen offers what `/admin/v1/auth/config` reports (token, username and
+password, the OIDC provider's button), and the Roles screen manages custom
+roles and bindings.
 
 ## 12. SDKs
 

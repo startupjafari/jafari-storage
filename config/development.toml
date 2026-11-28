@@ -7,6 +7,11 @@ listen = "127.0.0.1:9000"
 [admin]
 listen = "127.0.0.1:9001"
 
+# A first admin account for the console's username/password sign-in,
+# created while no account exists (keep the password out of this file):
+#   JAFARI_BOOTSTRAP__ADMIN_USERNAME=admin
+#   JAFARI_BOOTSTRAP__ADMIN_PASSWORD='dev password 123'
+
 [storage]
 data_dir = "./data"
 durability = "relaxed"

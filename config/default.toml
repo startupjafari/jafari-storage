@@ -45,9 +45,14 @@ reload_interval_secs = 300
 enabled = true
 listen = "127.0.0.1:9001"
 # Static admin token (JAFARI_ADMIN__TOKEN, >= 16 chars): every permission,
-# meant as break-glass once OIDC is set up. Unset it to allow OIDC sign-in
-# only; with neither a token nor OIDC, /admin/v1 is disabled.
+# meant as break-glass once admin accounts or OIDC are set up. Unset it to
+# allow account or OIDC sign-in only; with no token, no OIDC and no admin
+# account, /admin/v1 is disabled.
 # token = ""
+# Lifetime of sessions opened with an admin account's username and password
+# (60-604800). Sessions live in this node's memory; OIDC sessions use
+# admin.oidc.session_ttl_secs.
+session_ttl_secs = 43200
 # console_dir = "/usr/share/jafari-storage/console"   # built web console, served at /console/
 
 [admin.tls]
@@ -372,6 +377,12 @@ trust_client_context = true
 [bootstrap]
 # Owner key created on start if it does not exist (set via environment):
 #   JAFARI_BOOTSTRAP__ROOT_ACCESS_KEY / JAFARI_BOOTSTRAP__ROOT_SECRET_KEY
+# Admin account (username + password sign-in to the admin API and console)
+# created on start, bound to the built-in `admin` role, while no admin
+# account exists; never overwrites one. Password: 12-256 characters, not the
+# username. Set via environment:
+#   JAFARI_BOOTSTRAP__ADMIN_USERNAME / JAFARI_BOOTSTRAP__ADMIN_PASSWORD
+# More accounts: /admin/v1/users or `jafari-storage admin-user create`.
 
 [cluster]
 # Several nodes sharing a PostgreSQL metadata store (metadata.backend =
