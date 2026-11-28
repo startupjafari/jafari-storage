@@ -12,7 +12,8 @@ set -euo pipefail
 source "$HOME/.cargo/env" 2>/dev/null || true
 cd "$(dirname "$0")/.."
 
-ref=${S3TESTS_REF:-5b39871}
+# A full commit id: GitHub serves `fetch <sha>` only for complete ids.
+ref=${S3TESTS_REF:-5b3987116eca0b4b8fa57d6b10f3db57bab196b6}
 port=${PORT:-8000}
 out=$PWD/target/s3-tests
 mkdir -p "$out"

@@ -16,8 +16,12 @@ key=JSSMOKEKEY0000000001
 secret=smoke-secret-key-0123456789abcdefghij
 AWS_IMAGE=${AWS_IMAGE:-amazon/aws-cli:2.27.49}
 RCLONE_IMAGE=${RCLONE_IMAGE:-rclone/rclone:1.70.3}
-# MinIO no longer publishes minio/mc; the server image ships `mc`.
-MC_IMAGE=${MC_IMAGE:-minio/minio:RELEASE.2025-04-22T22-12-26Z}
+# The MinIO client is archived: no images or binaries are published any more
+# (dl.min.io answers 410, Docker Hub refuses the pull). Build the last release
+# we tested (RELEASE.2025-04-16T18-13-26Z) from the Go module proxy, or point
+# MC_BIN at an existing binary.
+MC_COMMIT=${MC_COMMIT:-b00526b153a31b36767991a4f5ce2cced435ee8e}
+GO_IMAGE=${GO_IMAGE:-golang:1.24}
 
 cargo build --release -q -p storage-server
 work=$(mktemp -d)
@@ -78,7 +82,8 @@ echo "AWS CLI ($AWS_IMAGE)"
 step "s3 mb" aws s3 mb s3://aws-smoke
 step "s3 cp (24 MiB, multipart)" aws s3 cp /work/src/big.bin s3://aws-smoke/big.bin
 step "s3 sync up" aws s3 sync /work/src s3://aws-smoke/tree
-aws_ls() { aws s3 ls --recursive s3://aws-smoke/tree | grep -q 'nested/blob.bin'; }
+# Not grep -q: it would close the pipe early and fail aws with EPIPE.
+aws_ls() { aws s3 ls --recursive s3://aws-smoke/tree | grep 'nested/blob.bin' >/dev/null; }
 step "s3 ls --recursive" aws_ls
 fresh_out
 aws_down() { aws s3 sync s3://aws-smoke/tree /work/out && same_tree "$work/out"; }
@@ -113,11 +118,18 @@ step "copy down + checksums" rclone_down
 step "lsjson --recursive" rclone lsjson --recursive js:rclone-smoke
 step "purge" rclone purge js:rclone-smoke
 
+if [ -z "${MC_BIN:-}" ]; then
+  mkdir -p "$work/bin"
+  docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e GOPATH=/tmp/go \
+    -e GOCACHE=/tmp/gocache -e CGO_ENABLED=0 -e GOBIN=/out -v "$work/bin:/out" \
+    "$GO_IMAGE" go install "github.com/minio/mc@$MC_COMMIT"
+  MC_BIN=$work/bin/mc
+fi
 mc() {
-  docker_run --entrypoint sh "$MC_IMAGE" -c \
+  docker_run -v "$MC_BIN:/usr/local/bin/mc:ro" --entrypoint sh "$GO_IMAGE" -c \
     "mc alias set js $endpoint $key $secret --api S3v4 --path on >/dev/null && mc $*"
 }
-echo "MinIO client ($MC_IMAGE)"
+echo "MinIO client (mc @ ${MC_COMMIT:0:12})"
 step "mb" mc mb js/mc-smoke
 step "mirror up (multipart for big.bin)" mc mirror /work/src js/mc-smoke
 step "ls --recursive" mc ls --recursive js/mc-smoke
