@@ -76,7 +76,8 @@ loss in between, on both backends the same way.
 ```bash
 cd console && npm ci
 JAFARI_ADMIN_URL=http://127.0.0.1:9001 npm run dev   # proxies /admin to a running node
-npm test && npm run build                            # dist/ is what the server serves
+npm run lint && npm test && npm run build           # dist/ is what the server serves
+npm run format                                       # prettier, StudentHub's settings
 ```
 
 To sign in with a username and password locally, let the node create the
@@ -93,6 +94,10 @@ cargo run -- --config config/development.toml admin-user list
 
 Argon2id is slow when unoptimized, so `argon2` and `blake2` are built with
 `opt-level = 3` in the dev profile.
+
+The console is built from StudentHub's design system and components; read
+[console/README.md](console/README.md) ("Design system" and "Layout")
+before adding a screen.
 
 ### SDKs
 

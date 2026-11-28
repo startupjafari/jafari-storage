@@ -1,0 +1,910 @@
+/*
+ * Jafari Storage console: the design tokens and global styles of StudentHub
+ * (apps/web/src/app/globals.css), without its product-specific sections (season palette,
+ * launch splash, student card, QR print sheet, rich text, spoilers). Change tokens only here
+ * and only as a light/dark pair.
+ */
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@import './shadcn.css';
+@import '@fontsource-variable/inter';
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-sans:
+    'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue',
+    Arial, sans-serif;
+  --font-heading: var(--font-sans);
+  --font-mono:
+    ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --color-overlay: var(--overlay);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+
+  /* Motion (DESIGN_SYSTEM §7): Tailwind and tw-animate-css utilities use the curve and
+     duration from the tokens below by default. A curve or duration set in the class
+     (`ease-*`, `duration-*`) still overrides the default. */
+  --ease-out: var(--motion-ease);
+  --default-transition-timing-function: var(--motion-ease);
+  --default-transition-duration: var(--motion-control);
+  /* Same strings as in tw-animate-css; only the fallback values change: a floating layer
+     enters as long as a menu does, and its exit is shorter than its entrance. */
+  --animate-in: enter var(--tw-animation-duration, var(--tw-duration, var(--motion-menu)))
+    var(--tw-ease, var(--motion-ease)) var(--tw-animation-delay, 0s)
+    var(--tw-animation-iteration-count, 1) var(--tw-animation-direction, normal)
+    var(--tw-animation-fill-mode, none);
+  --animate-out: exit var(--tw-animation-duration, var(--tw-duration, var(--motion-exit)))
+    var(--tw-ease, var(--motion-ease)) var(--tw-animation-delay, 0s)
+    var(--tw-animation-iteration-count, 1) var(--tw-animation-direction, normal)
+    var(--tw-animation-fill-mode, none);
+}
+
+:root {
+  /* Educational blue palette (StudentHub design system). */
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  /* Modal backdrop: always dims the background, in both themes. */
+  --overlay: oklch(0.145 0 0);
+  --primary: oklch(0.546 0.215 262.9);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.967 0.003 264.5);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.967 0.003 264.5);
+  --muted-foreground: oklch(0.545 0.023 264.4);
+  --accent: oklch(0.967 0.003 264.5);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.561 0.208 25.3);
+  --success: oklch(0.522 0.114 162.5);
+  --success-foreground: oklch(1 0 0);
+  --warning: oklch(0.543 0.119 70.1);
+  --warning-foreground: oklch(0.145 0 0);
+  --info: oklch(0.543 0.188 259.8);
+  --info-foreground: oklch(1 0 0);
+  --border: oklch(0.928 0.006 264.5);
+  --input: oklch(0.668 0.006 264.5);
+  --ring: oklch(0.546 0.215 262.9);
+  --chart-1: oklch(0.546 0.215 262.9);
+  --chart-2: oklch(0.623 0.188 259.8);
+  --chart-3: oklch(0.696 0.149 162.5);
+  --chart-4: oklch(0.769 0.165 70.1);
+  --chart-5: oklch(0.637 0.208 25.3);
+  --radius: 0.625rem;
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.546 0.215 262.9);
+  --sidebar-primary-foreground: oklch(1 0 0);
+  --sidebar-accent: oklch(0.967 0.003 264.5);
+  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-border: oklch(0.928 0.006 264.5);
+  --sidebar-ring: oklch(0.546 0.215 262.9);
+}
+
+.dark {
+  --background: oklch(0.177 0.009 264.3);
+  --foreground: oklch(0.967 0.003 264.5);
+  --card: oklch(0.214 0.019 266.1);
+  --card-foreground: oklch(0.967 0.003 264.5);
+  --popover: oklch(0.214 0.019 266.1);
+  --popover-foreground: oklch(0.967 0.003 264.5);
+  --overlay: oklch(0.09 0.008 264.3);
+  --primary: oklch(0.573 0.188 259.8);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.261 0.024 267.1);
+  --secondary-foreground: oklch(0.967 0.003 264.5);
+  --muted: oklch(0.261 0.024 267.1);
+  --muted-foreground: oklch(0.714 0.019 261.3);
+  --accent: oklch(0.261 0.024 267.1);
+  --accent-foreground: oklch(0.967 0.003 264.5);
+  --destructive: oklch(0.711 0.166 22.2);
+  --border: oklch(0.311 0.022 259.4);
+  --input: oklch(0.49 0.025 260.1);
+  --ring: oklch(0.623 0.188 259.8);
+  --chart-1: oklch(0.623 0.188 259.8);
+  --chart-2: oklch(0.546 0.215 262.9);
+  --chart-3: oklch(0.696 0.149 162.5);
+  --chart-4: oklch(0.769 0.165 70.1);
+  --chart-5: oklch(0.711 0.166 22.2);
+  --sidebar: oklch(0.214 0.019 266.1);
+  --sidebar-foreground: oklch(0.967 0.003 264.5);
+  --sidebar-primary: oklch(0.623 0.188 259.8);
+  --sidebar-primary-foreground: oklch(1 0 0);
+  --sidebar-accent: oklch(0.261 0.024 267.1);
+  --sidebar-accent-foreground: oklch(0.967 0.003 264.5);
+  --sidebar-border: oklch(0.311 0.022 259.4);
+  --sidebar-ring: oklch(0.623 0.188 259.8);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  html {
+    @apply font-sans;
+    /* Optical size (apple-design §15): Inter adapts the letterforms to the font size -
+       large text gets tighter, small text gets roomier and more readable. Requires a font
+       build with the opsz axis (imported in layout.tsx), otherwise the property silently
+       does nothing. */
+    font-optical-sizing: auto;
+  }
+  /* Disable iOS Safari pull-to-refresh and rubber-band scroll chaining on the viewport:
+     a gesture on any sheet/modal must not trigger a system refresh or move the page.
+     overscroll-behavior:none on the root breaks the scroll chain at the document level. */
+  html,
+  body {
+    overscroll-behavior: none;
+  }
+
+  /* -- Scrollbar in the system's style ---------------------------------------
+     One scrollbar for the whole app: thin, border-toned, rounded, darkens on hover.
+     The OS scrollbar knows nothing about the theme - in a dark UI it stayed a light
+     slab, and on macOS it disappeared until scrolling started, so it was unclear
+     that an area could be scrolled.
+
+     The rules live in @layer base, not outside it: the one-off utilities that hide
+     the scrollbar on horizontal tab strips ([&::-webkit-scrollbar]:hidden) sit in
+     the utilities layer and must override the general style. An unlayered rule
+     would beat them in the cascade. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    /* The inset is drawn as a transparent border with background-clip: the scrollbar has
+       no padding of its own, and a thumb flush against the edge looks rough. */
+    background-color: var(--border);
+    border: 2px solid transparent;
+    background-clip: content-box;
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--muted-foreground);
+  }
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+}
+
+/* Interactive mesh grid of the auth brand panel (mouse position in --mx/--my).
+   The base layer is dim dots; the bright layer is revealed by a "spotlight" mask only
+   around the cursor; the halo is a soft glow under the cursor. The grids are aligned
+   (same tile size), so the bright dots land exactly on the base ones. */
+.mesh-base {
+  background-image: radial-gradient(
+    circle at 1px 1px,
+    rgba(255, 255, 255, 0.13) 1px,
+    transparent 0
+  );
+  background-size: 24px 24px;
+}
+
+.mesh-glow {
+  background-image: radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.9) 1px, transparent 0);
+  background-size: 24px 24px;
+  --mesh-mask: radial-gradient(
+    240px circle at var(--mx, -9999px) var(--my, -9999px),
+    #000 0%,
+    rgba(0, 0, 0, 0.35) 45%,
+    transparent 72%
+  );
+  -webkit-mask-image: var(--mesh-mask);
+  mask-image: var(--mesh-mask);
+  transition: opacity var(--motion-large) var(--motion-ease);
+}
+
+.mesh-halo {
+  background: radial-gradient(
+    220px circle at var(--mx, -9999px) var(--my, -9999px),
+    rgba(255, 255, 255, 0.14),
+    transparent 65%
+  );
+}
+
+/* Backdrop of the system status screens: the same dot grid as on the sign-in brand
+   panel, plus a soft glow in the brand tone from above. It is not just for looks: on
+   the app background (bg-muted/30) a card (bg-card) in the dark theme is almost
+   indistinguishable in lightness, and the screen reads as an empty canvas with text
+   in the middle.
+
+   The dots use the text token (on the brand panel they are white because they sit on
+   blue); the mask fades the grid toward the edges so it does not compete with the
+   card content. */
+.status-backdrop::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(circle at 1px 1px, var(--foreground) 1px, transparent 0);
+  background-size: 28px 28px;
+  opacity: 0.05;
+  --status-mask: radial-gradient(70% 60% at 50% 42%, #000 0%, transparent 100%);
+  -webkit-mask-image: var(--status-mask);
+  mask-image: var(--status-mask);
+}
+
+.status-backdrop::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(64% 48% at 50% 22%, var(--primary), transparent 70%);
+  opacity: 0.09;
+}
+
+/* Both layers are pure decoration over the background. Anyone who asked for solid
+   surfaces or removed transparency gets a flat backdrop: text contrast only improves. */
+@media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
+  .status-backdrop::before,
+  .status-backdrop::after {
+    display: none;
+  }
+}
+
+/* The status screen takes its height from where it is rendered, not from the window.
+   As a standalone page (404, offline, public profile) it keeps the window height;
+   inside the app shell it stretches to the free height of `main.sh-scroll`, which has
+   its own padding - a rigid `100dvh` there caused scrolling by exactly that padding. */
+.status-screen {
+  min-height: 100dvh;
+}
+
+.sh-scroll .status-screen {
+  min-height: 100%;
+  flex: 1 1 auto;
+  /* Inside the shell this is a content-level panel - rounded and outlined like the
+     other surfaces. Full-screen (404, offline) needs no frame at the edges. */
+  border-radius: var(--radius-2xl, 1rem);
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--foreground) 10%, transparent);
+}
+
+/* Next to the sidebar, the product caption duplicates the logo in the shell header. */
+.sh-scroll .status-brand {
+  display: none;
+}
+
+/* The outer ring of the halo slowly "breathes" - the only motion on a static screen.
+   Decoration: for prefers-reduced-motion it is disabled along with the panel's entrance. */
+@keyframes status-halo {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 0.5;
+  }
+}
+
+.status-halo {
+  animation: status-halo 4s ease-in-out infinite;
+}
+
+/* Entrance of the system status screens (403/404/error). A class, not an inline style:
+   inline cannot be turned off by a media query, and a decorative animation must respect
+   prefers-reduced-motion. */
+@keyframes status-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.status-in {
+  animation: status-in var(--motion-large) var(--motion-ease);
+}
+
+/* Counter badge grew (useBumpKey): a short scale "click" - the change is noticeable but
+   does not flicker. Reduced motion - no animation. */
+@keyframes sh-badge-pop {
+  0% {
+    transform: scale(0.6);
+  }
+  60% {
+    transform: scale(1.18);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+.sh-badge-pop {
+  animation: sh-badge-pop var(--motion-panel) var(--motion-ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .sh-badge-pop {
+    animation: none;
+  }
+}
+
+/* A new list item that arrived over the socket (useFreshIds): slides in and briefly
+   highlights with an accent color that fades to the background. The highlight is a
+   background via inset box-shadow, so it does not fight the row's own background.
+   Reduced motion - no slide-in, only the highlight. */
+@keyframes sh-live-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}
+@keyframes sh-live-glow {
+  from {
+    box-shadow: inset 0 0 0 999px color-mix(in oklab, var(--primary) 14%, transparent);
+  }
+  to {
+    box-shadow: inset 0 0 0 999px transparent;
+  }
+}
+.sh-live-in {
+  animation:
+    sh-live-in var(--motion-panel) var(--motion-ease),
+    sh-live-glow 1600ms var(--motion-ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .sh-live-in {
+    animation: sh-live-glow 1600ms var(--motion-ease);
+  }
+}
+
+/* Staggered entrance of screen blocks (chat panels, management screens): children slide
+   in one after another in 40 ms steps, capped at the eighth - a long cascade would make
+   you wait for what has already arrived (same step as staggerDelay in
+   shared/lib/motion.ts). `backwards` keeps the block invisible until its turn. Reduced
+   motion removes the shift via the global rule below - a crossfade remains. */
+@keyframes sh-stagger-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.sh-stagger > * {
+  animation: sh-stagger-in var(--motion-page) var(--motion-ease) backwards;
+}
+.sh-stagger > :nth-child(2) {
+  animation-delay: 40ms;
+}
+.sh-stagger > :nth-child(3) {
+  animation-delay: 80ms;
+}
+.sh-stagger > :nth-child(4) {
+  animation-delay: 120ms;
+}
+.sh-stagger > :nth-child(5) {
+  animation-delay: 160ms;
+}
+.sh-stagger > :nth-child(n + 6) {
+  animation-delay: 160ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sh-stagger > * {
+    animation-name: fade-only-in;
+  }
+}
+@keyframes fade-only-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-in,
+  .status-halo {
+    animation: none;
+  }
+}
+
+/* Remove shadows from sonner toasts (shadows are not used in the system). */
+[data-sonner-toast] {
+  box-shadow: none;
+}
+
+/* Colored status strip at the top of a toast: error - red, warning - orange,
+   success - green, info - blue. The type comes from data-type, set by sonner. */
+.cn-toast {
+  position: relative;
+  overflow: hidden;
+  /* Toast text is not selectable, and pressing it triggers nothing.
+     Sonner sets its own `user-select: none` only AFTER a swipe, so before the first
+     swipe the toast behaved like a paragraph of text: a click selected a word, a drag
+     selected the whole toast in blue. There is nothing to select there - the
+     notification lives four seconds and disappears before the selection could be
+     copied. `-webkit-tap-highlight-color` removes the blue flash under the finger on
+     mobile. */
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.cn-toast::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 3px;
+  background: var(--muted-foreground);
+}
+.cn-toast[data-type='success']::before {
+  background: var(--success);
+}
+.cn-toast[data-type='error']::before {
+  background: var(--destructive);
+}
+.cn-toast[data-type='warning']::before {
+  background: var(--warning);
+}
+.cn-toast[data-type='info']::before {
+  background: var(--info);
+}
+
+/* Clickable elements: pointer cursor + smooth background/color transition on hover. */
+button:not(:disabled):not([aria-disabled='true']),
+a[href],
+[role='button']:not([aria-disabled='true']),
+[role='menuitem'],
+label[for],
+summary {
+  cursor: pointer;
+}
+
+/* Motion tokens - the single source of the curve and durations (DESIGN_SYSTEM §7). In
+   classes - `duration-(--motion-modal)`, in styles - `var(--motion-modal)`, in JS -
+   `MOTION` from shared/lib/motion.ts (keep the values identical). Gestures are not
+   covered here: they use the spring in shared/lib/spring.ts, not a duration (§7.1). */
+:root {
+  /* Fast start, soft stop - for all ordinary interactions. */
+  --motion-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --motion-micro: 120ms; /* hover, focus, small responses */
+  --motion-control: 150ms; /* buttons, switches, color changes */
+  --motion-menu: 180ms; /* menus, dropdowns, popovers, tooltips */
+  --motion-exit: 150ms; /* exit of any layer - shorter than the entrance */
+  --motion-page: 200ms; /* screen or section change */
+  --motion-modal: 220ms; /* modal windows */
+  --motion-panel: 260ms; /* side panels and sheets */
+  --motion-large: 320ms; /* large content changes, data reveal */
+}
+
+button,
+a,
+[role='button'],
+[role='menuitem'],
+summary {
+  transition-property: background-color, color, border-color, box-shadow, transform, opacity;
+  transition-duration: var(--motion-control);
+  transition-timing-function: var(--motion-ease);
+}
+
+/* Dotted background of the sign-in screens (mobile): a soft dot grid with a slow drift
+   (unobtrusive). Only transform/background-position; disabled under prefers-reduced-motion. */
+.auth-dots {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background-image: radial-gradient(
+    circle at 1px 1px,
+    color-mix(in srgb, var(--foreground) 9%, transparent) 1px,
+    transparent 0
+  );
+  background-size: 22px 22px;
+  mask-image: radial-gradient(ellipse 95% 75% at 50% 38%, #000 55%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 95% 75% at 50% 38%, #000 55%, transparent 100%);
+  animation: auth-dots-drift 32s linear infinite;
+}
+
+@keyframes auth-dots-drift {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 44px 22px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .auth-dots {
+    animation: none;
+  }
+}
+
+/* iOS/Android: do not zoom the screen when an input is focused. Safari zooms if the
+   field text is < 16px (in the UI, fields are text-sm/14px). We set >=16px only on
+   touch devices (pointer: coarse) - desktop keeps the compact size. The rule is outside
+   @layer, so it overrides the text-sm utility. We do not touch checkboxes/radios
+   (separate components in shadcn). Pinch zoom is not disabled. */
+/* On-screen keyboard height (shared/lib/use-keyboard-inset.ts). Zero by default:
+   on desktop and on Android, where the browser shrinks the viewport itself, there is
+   nothing to subtract. */
+:root {
+  --kb-inset: 0px;
+  /* Bottom edge for everything that pops up above the mobile navigation (the "More"
+     menu, search results, the tab selector): 3.5rem island + 0.5rem gap above and below
+     it + safe-area. Computed here so the navigation geometry does not drift apart
+     across components. */
+  --bottom-nav-offset: calc(4.5rem + env(safe-area-inset-bottom));
+}
+
+/* From `lg` up there is no bottom navigation - the popup layer has nothing to rise above. */
+@media (min-width: 64rem) {
+  :root {
+    --bottom-nav-offset: 0.75rem;
+  }
+}
+
+@media (pointer: coarse) {
+  input:not([type='checkbox']):not([type='radio']),
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
+/* A long press on a message or a list row opens OUR menu, not the system one. On touch
+   devices Safari and Chrome use the same gesture to select a paragraph and show their
+   own "Copy - Look Up - Translate" bar with blue handles - it popped up over the
+   message menu, intercepted the gesture and copied text nobody asked for. We disable
+   selection inside the bubble on touch screens entirely (copy and quote are in the
+   menu itself); with a mouse on desktop the text is selectable as before.
+   The rule is outside @layer - otherwise the `select-text` utility on the message text
+   would override it. */
+@media (pointer: coarse) {
+  [data-long-press],
+  [data-long-press] *,
+  /* The menu itself: it pops up under a finger that is still held down, and without this
+     iOS started selecting the text of the item that happened to be under it. */
+  [role='menu'],
+  [role='menu'] * {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
+/* --- Scrollable area with space reserved for the scrollbar -------------------
+   The scrollbar styling is shared (see @layer base). Here only `scrollbar-gutter`:
+   it always reserves room for the scrollbar, so the appearance of scrolling does not
+   shift the content by its width. We do not do this globally - a gutter on every small
+   overflow block would eat useful width; we enable it where the content jumps. */
+.sh-scroll {
+  scrollbar-gutter: stable;
+}
+
+/* --- Field error in the label row --------------------------------------------
+   A field is a column "label -> control -> hints -> error" (DESIGN_SYSTEM §10.3). When
+   it contains an error (`FieldError`, `[data-field-error]`), the column becomes a grid:
+   the label and the error share the first row - label on the left, error on the
+   right, the rest goes in rows below at full width. It applies only to a field whose
+   label is the first child: so a whole form, whose error hangs at the form level, does
+   not fall apart. The label may shrink and wrap, the error keeps at least 6rem -
+   beyond that FieldError scrolls it itself. An error placed right after the label is
+   a row the author laid out by hand (label, error, "Forgot password?"), and the rule
+   leaves it alone.
+   Outside @layer: Tailwind utilities (`flex`, `flex-col`) live in a layer and would
+   otherwise override the grid. */
+:where(div, fieldset, section):has(> label:first-child):has(> [data-field-error]):not(
+    :has(> label:first-child + [data-field-error])
+  ) {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(6rem, 1fr);
+  align-items: center;
+  column-gap: 0.75rem;
+}
+:where(div, fieldset, section):has(> label:first-child):has(> [data-field-error]):not(
+    :has(> label:first-child + [data-field-error])
+  )
+  > * {
+  grid-column: 1 / -1;
+}
+:where(div, fieldset, section):has(> label:first-child):has(> [data-field-error]):not(
+    :has(> label:first-child + [data-field-error])
+  )
+  > label:first-child {
+  grid-column: 1;
+  grid-row: 1;
+}
+:where(div, fieldset, section):has(> label:first-child):has(> [data-field-error]):not(
+    :has(> label:first-child + [data-field-error])
+  )
+  > [data-field-error] {
+  grid-column: 2;
+  grid-row: 1;
+  text-align: right;
+}
+
+/* Marquee for an error that does not fit: pause at the start, scroll to the end, pause, back. */
+@keyframes sh-marquee {
+  0%,
+  15% {
+    transform: translateX(0);
+  }
+  85%,
+  100% {
+    transform: translateX(var(--sh-marquee-shift, 0));
+  }
+}
+[data-marquee] {
+  animation: sh-marquee var(--sh-marquee-duration, 6s) ease-in-out infinite alternate;
+  will-change: transform;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-marquee] {
+    animation: none;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+/* --- Full-height empty state ---------------------------------------------------
+   EmptyState (shared/ui/empty-state.tsx) stretches itself (`flex-1`), but only inside a
+   parent that has a height. The page root is a column with auto height, and the block
+   was squeezed into a strip under the heading. Here a page root (a direct child of the
+   content area) that contains an empty state takes the free height; EmptyState - its
+   direct child - reaches the bottom. Columns only (`.flex-col`): in a grid the extra
+   height would stretch the rows. A page with data is untouched by the rule - it has
+   no marker. */
+.sh-page-fill > .flex-col:has([data-empty-state]) {
+  flex: 1 1 auto;
+}
+
+/* --- Full-height skeleton -------------------------------------------------------
+   `Skeleton fill` (shared/ui/skeleton.tsx) is `flex-1`, but it has room to stretch only
+   if the whole chain of parents hands down height from the content area. While loading:
+     1) an ancestor of the placeholder that has no layout of its own (a plain block)
+        becomes a column - otherwise the chain breaks at the first wrapper, like the
+        body of SectionPanel;
+     2) an ancestor sitting in a vertical column takes its free height.
+   Once loaded there is no marker, and the layout is normal.
+
+   Exceptions. A grid does not stretch: all its rows would grow, including the metric
+   tiles. A column that sits side by side on a wide screen (`md:flex-row`) does not
+   pass the growth on: in a row it would go into width. We do not turn into a column
+   anything that lays out its children itself (flex, grid), is hidden (`hidden`,
+   `md:hidden`) or belongs to a table: the rule is outside the layers and would
+   override their utilities. */
+.sh-page-fill
+  :has([data-skeleton-fill]):not(
+    .flex,
+    .inline-flex,
+    .grid,
+    .hidden,
+    [class*=':hidden'],
+    [class*=':grid'],
+    [class*=':flex'],
+    table,
+    thead,
+    tbody,
+    tr,
+    td,
+    th
+  ) {
+  display: flex;
+  flex-direction: column;
+}
+.sh-page-fill.flex-col > :has([data-skeleton-fill]):not(.grid),
+.sh-page-fill .flex-col:not([class*='flex-row']) > :has([data-skeleton-fill]):not(.grid),
+.sh-page-fill
+  :has([data-skeleton-fill]):not(
+    .flex,
+    .inline-flex,
+    .grid,
+    .hidden,
+    [class*=':hidden'],
+    [class*=':grid'],
+    [class*=':flex'],
+    table,
+    thead,
+    tbody,
+    tr,
+    td,
+    th
+  )
+  > :has([data-skeleton-fill]):not(.grid) {
+  flex: 1 1 auto;
+}
+
+/* --- Motion and material accessibility (apple-design §14) -----------------------
+   Three independent system signals. Previously only the first was respected, and only
+   selectively: four hand-written animations were disabled, while fifty-odd
+   `animate-in`/`animate-out` from tw-animate-css (modals, popovers, sheets, the chat
+   panel slide-out) always ran. */
+
+/* Reduced motion is NOT "no animation" but a soft version without vestibular strain.
+   We remove offset, scale, rotation and blur, leaving an opacity crossfade: it helps
+   to see that an element appeared and does not cause motion sickness.
+   We work through the tw-animate-css variables - so the rule covers all its utilities
+   at once without touching the keyframes themselves. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    --tw-enter-translate-x: 0 !important;
+    --tw-enter-translate-y: 0 !important;
+    --tw-exit-translate-x: 0 !important;
+    --tw-exit-translate-y: 0 !important;
+    --tw-enter-scale: 1 !important;
+    --tw-exit-scale: 1 !important;
+    --tw-enter-rotate: 0 !important;
+    --tw-exit-rotate: 0 !important;
+    --tw-enter-blur: 0 !important;
+    --tw-exit-blur: 0 !important;
+    transition-duration: 150ms !important;
+    scroll-behavior: auto !important;
+  }
+  /* Duration is cut ONLY for enters/exits - and not to zero: an instant content swap
+     reads as a glitch, a short fade reads as a state change. A global
+     `animation-duration` here would be harmful: it would speed up cyclic animations
+     too, turning skeleton pulsing into a strobe - exactly what the person is
+     protecting themselves from. */
+  [class*='animate-in'],
+  [class*='animate-out'] {
+    animation-duration: 150ms !important;
+  }
+  /* Cyclic indicators are not turned off - without them it is unclear whether the
+     process is alive - but slowed down: it is the frequency that tires, not motion itself. */
+  .animate-spin {
+    animation-duration: 1.5s !important;
+  }
+  .animate-pulse {
+    animation-duration: 3s !important;
+  }
+}
+
+/* Floating chrome panel (apple-design §12): a translucent layer under which the content
+   scrolls, instead of an opaque strip that eats an edge of the screen. A separate class,
+   not Tailwind utilities: the surface must have a solid fallback look, and utility
+   transparency cannot be cancelled by a media query. */
+.material-chrome {
+  background: color-mix(in oklch, var(--background) 72%, transparent);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+}
+
+/* Floating islands (bottom navigation, chat input panel): same material, but denser.
+   A full-width strip sits at the screen edge, while an island lies right over the feed -
+   at 72% the text under the panel showed through, and the capsule stopped being a surface. */
+.material-island {
+  background: color-mix(in oklch, var(--background) 88%, transparent);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+}
+
+/* No backdrop-filter support - translucency would turn into a merely blurry background
+   with unreadable text over the content. We restore the solid backing. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .material-chrome,
+  .material-island {
+    background: var(--background);
+  }
+}
+
+/* The same two signals that turn off blur below must also restore density: a panel
+   without blur but at 72% transparency reads worse than either variant. */
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .material-chrome,
+  .material-island {
+    background: var(--background);
+  }
+}
+
+/* Reduced transparency: frosted surfaces become solid. We remove blur entirely - it is
+   the source of the "floating" effect that is being opted out of. */
+@media (prefers-reduced-transparency: reduce) {
+  *,
+  ::before,
+  ::after {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+
+/* Increased contrast: borders become visible, translucent backings become denser. */
+@media (prefers-contrast: more) {
+  :root {
+    --border: var(--foreground);
+  }
+  *,
+  ::before,
+  ::after {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+
+/* ─── Console: no flash of the light theme ──────────────────────────────────────
+   The theme class is set by the bundle (shared/lib/theme.ts; the node's CSP allows no
+   inline script), so before it runs a dark system gets the dark tokens from the media
+   query. An explicit light choice sets `.light` and opts out. Same values as `.dark`. */
+@media (prefers-color-scheme: dark) {
+  :root:not(.light):not(.dark) {
+    color-scheme: dark;
+    --background: oklch(0.177 0.009 264.3);
+    --foreground: oklch(0.967 0.003 264.5);
+    --card: oklch(0.214 0.019 266.1);
+    --card-foreground: oklch(0.967 0.003 264.5);
+    --popover: oklch(0.214 0.019 266.1);
+    --popover-foreground: oklch(0.967 0.003 264.5);
+    --overlay: oklch(0.09 0.008 264.3);
+    --primary: oklch(0.573 0.188 259.8);
+    --primary-foreground: oklch(1 0 0);
+    --secondary: oklch(0.261 0.024 267.1);
+    --secondary-foreground: oklch(0.967 0.003 264.5);
+    --muted: oklch(0.261 0.024 267.1);
+    --muted-foreground: oklch(0.714 0.019 261.3);
+    --accent: oklch(0.261 0.024 267.1);
+    --accent-foreground: oklch(0.967 0.003 264.5);
+    --destructive: oklch(0.711 0.166 22.2);
+    --border: oklch(0.311 0.022 259.4);
+    --input: oklch(0.49 0.025 260.1);
+    --ring: oklch(0.623 0.188 259.8);
+    --chart-1: oklch(0.623 0.188 259.8);
+    --chart-2: oklch(0.546 0.215 262.9);
+    --chart-3: oklch(0.696 0.149 162.5);
+    --chart-4: oklch(0.769 0.165 70.1);
+    --chart-5: oklch(0.711 0.166 22.2);
+    --sidebar: oklch(0.214 0.019 266.1);
+    --sidebar-foreground: oklch(0.967 0.003 264.5);
+    --sidebar-primary: oklch(0.623 0.188 259.8);
+    --sidebar-primary-foreground: oklch(1 0 0);
+    --sidebar-accent: oklch(0.261 0.024 267.1);
+    --sidebar-accent-foreground: oklch(0.967 0.003 264.5);
+    --sidebar-border: oklch(0.311 0.022 259.4);
+    --sidebar-ring: oklch(0.623 0.188 259.8);
+  }
+}
+.dark {
+  color-scheme: dark;
+}
