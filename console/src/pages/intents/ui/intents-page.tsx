@@ -178,11 +178,14 @@ function IntentsSection({
       <Hint title={t('intents.whatTitle')}>
         {rich('intents.what', { em: (chunks) => <em>{chunks}</em> })}
       </Hint>
-      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
+      {/* From `lg` both panels take the free height of the page: the list scrolls in its
+          panel, the policy document in the other. */}
+      <div className="grid grid-cols-1 items-start gap-4 lg:min-h-80 lg:flex-1 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] lg:items-stretch">
         <SectionPanel
+          className="lg:min-h-0"
           title={t('intents.list')}
           subtitle={t('intents.listSubtitle')}
-          bodyClassName="p-2"
+          bodyClassName="p-2 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col"
         >
           <QueryView
             query={intents}
@@ -202,7 +205,7 @@ function IntentsSection({
                   description={canManage ? t('intents.emptyDescription') : undefined}
                 />
               ) : (
-                <ul className="flex max-h-[32rem] flex-col gap-0.5 overflow-y-auto">
+                <ul className="flex max-h-[32rem] flex-col gap-0.5 overflow-y-auto lg:max-h-none lg:min-h-0 lg:flex-1">
                   {list.map((p) => {
                     const active = current === p.intent
                     return (
@@ -275,6 +278,8 @@ function IntentHistoryPanel({
   const [version, setVersion] = useState<number | null>(null)
   return (
     <SectionPanel
+      className="lg:min-h-0"
+      bodyClassName="lg:flex lg:min-h-0 lg:flex-1 lg:flex-col"
       title={t('intents.policyTitle', { name })}
       subtitle={t('intents.policySubtitle')}
       actions={
@@ -307,8 +312,12 @@ function IntentHistoryPanel({
           const shown =
             history.data.versions.find((v) => v.version === version) ?? history.data.current
           return (
-            <Tabs value={String(shown.version)} onValueChange={(v) => setVersion(Number(v))}>
-              <TabsList aria-label={t('intents.versionsLabel')}>
+            <Tabs
+              value={String(shown.version)}
+              onValueChange={(v) => setVersion(Number(v))}
+              className="lg:flex lg:min-h-0 lg:flex-1 lg:flex-col"
+            >
+              <TabsList aria-label={t('intents.versionsLabel')} className="lg:self-start">
                 {history.data.versions.map((v) => (
                   <TabsTrigger key={v.version} value={String(v.version)}>
                     {v.builtin ? t('intents.builtin') : `v${v.version}`}
@@ -320,14 +329,14 @@ function IntentHistoryPanel({
                 <TabsContent
                   key={v.version}
                   value={String(v.version)}
-                  className="flex flex-col gap-3"
+                  className="flex flex-col gap-3 lg:min-h-0 lg:flex-1"
                 >
                   <p className="text-xs text-muted-foreground">
                     {v.builtin
                       ? t('intents.builtinPolicy')
                       : rich('intents.storedAt', { time: <RelativeTime iso={v.createdAt} /> })}
                   </p>
-                  <JsonBlock value={v.policy} />
+                  <JsonBlock value={v.policy} className="lg:max-h-none lg:min-h-0 lg:flex-1" />
                 </TabsContent>
               ))}
             </Tabs>
