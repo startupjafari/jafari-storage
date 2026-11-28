@@ -6,8 +6,8 @@ description: >-
   PostgreSQL metadata store.
 type: application
 # Chart version (bump on every chart change) and the server version it deploys.
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.2.0
+appVersion: "0.2.0"
 kubeVersion: ">=1.25.0-0"
 home: https://github.com/startupjafari/jafari-storage
 sources:

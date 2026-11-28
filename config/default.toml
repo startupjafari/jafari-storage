@@ -45,9 +45,14 @@ reload_interval_secs = 300
 enabled = true
 listen = "127.0.0.1:9001"
 # Static admin token (JAFARI_ADMIN__TOKEN, >= 16 chars): every permission,
-# meant as break-glass once OIDC is set up. Unset it to allow OIDC sign-in
-# only; with neither a token nor OIDC, /admin/v1 is disabled.
+# meant as break-glass once admin accounts or OIDC are set up. Unset it to
+# allow account or OIDC sign-in only; with no token, no OIDC and no admin
+# account, /admin/v1 is disabled.
 # token = ""
+# Lifetime of sessions opened with an admin account's username and password
+# (60-604800). Sessions live in this node's memory; OIDC sessions use
+# admin.oidc.session_ttl_secs.
+session_ttl_secs = 43200
 # console_dir = "/usr/share/jafari-storage/console"   # built web console, served at /console/
 
 [admin.tls]
@@ -88,6 +93,45 @@ timeout_secs = 10
 # read-write, read-only (data plane, used by access keys).
 # "storage-admins" = ["admin"]
 # "storage-auditors" = ["auditor"]
+
+[sts]
+# AssumeRoleWithWebIdentity on the data-plane listener: clients trade a JWT
+# from this OpenID Connect provider (CI such as GitHub Actions, Kubernetes
+# service accounts, your IdP) for temporary S3 credentials that act with
+# one RBAC role (AWS SDKs: AWS_WEB_IDENTITY_TOKEN_FILE + AWS_ROLE_ARN, with
+# the STS endpoint set to this node). RoleArn: arn:jafari:iam::ten_default:role/<name>
+# or the bare role name. The request is unsigned: the token is the
+# credential, so trust only a provider and audience you control. See
+# SECURITY.md.
+enabled = false
+# issuer = "https://token.actions.githubusercontent.com"   # exactly the tokens' `iss`; https (http only on loopback)
+audiences = []           # required: accepted `aud` values
+user_claim = "sub"       # names the user in subject_roles (and oidc-user bindings)
+groups_claim = "groups"  # dotted path; "" = no groups
+# Also allow roles bound to the user (oidc-user) or its groups (oidc-group)
+# under /admin/v1/bindings. Only when `issuer` is the admin plane's provider.
+use_bindings = false
+min_duration_secs = 900       # DurationSeconds bounds (at most 43200)
+max_duration_secs = 43200
+default_duration_secs = 3600
+max_sessions_per_subject = 100   # active sessions one subject may hold
+requests_per_second = 5       # per client address (0 = unlimited)
+burst = 20
+max_request_bytes = 32768
+algorithms = []          # accepted JWS algorithms; empty = every asymmetric one
+clock_skew_secs = 60
+jwks_ttl_secs = 3600
+jwks_min_refresh_secs = 30
+timeout_secs = 10
+# ca_file = "/etc/ssl/private-ca.pem"
+
+[sts.subject_roles]
+# User claim value → roles it may assume.
+# "repo:example/app:ref:refs/heads/main" = ["ci-uploader"]
+
+[sts.group_roles]
+# Group (from groups_claim) → roles its members may assume.
+# "storage-readers" = ["read-only"]
 
 [storage]
 data_dir = "./data"
@@ -333,6 +377,12 @@ trust_client_context = true
 [bootstrap]
 # Owner key created on start if it does not exist (set via environment):
 #   JAFARI_BOOTSTRAP__ROOT_ACCESS_KEY / JAFARI_BOOTSTRAP__ROOT_SECRET_KEY
+# Admin account (username + password sign-in to the admin API and console)
+# created on start, bound to the built-in `admin` role, while no admin
+# account exists; never overwrites one. Password: 12-256 characters, not the
+# username. Set via environment:
+#   JAFARI_BOOTSTRAP__ADMIN_USERNAME / JAFARI_BOOTSTRAP__ADMIN_PASSWORD
+# More accounts: /admin/v1/users or `jafari-storage admin-user create`.
 
 [cluster]
 # Several nodes sharing a PostgreSQL metadata store (metadata.backend =
@@ -369,6 +419,15 @@ durability = "replicas"
 erasure_min_bytes = 1048576   # smaller blobs stay replicated
 erasure_cell_kib = 256        # stripe = K cells; memory per write ≈ 2·(K+M) cells
 erasure_write_extra = 1       # shards beyond K stored before a write is acknowledged
+# Transcoding: when a policy changes, existing blobs follow it in the
+# background (replicas <-> ec:K+M, ec:K+M -> ec:K'+M' through replicas).
+# A blob shared by several classes takes the most durable of their
+# policies. The old layout is dropped only after the new one is complete
+# and verified. Progress and pending counts: GET /admin/v1/cluster/transcoding.
+transcode_interval_secs = 300 # 0 = never
+transcode_paused = false      # true: only count what would change (dry run)
+transcode_batch = 500         # blobs examined per pass
+transcode_bytes_per_pass = 1073741824
 
 [cluster.storage_classes]
 # Per S3 storage class (x-amz-storage-class): HOW the class is stored in
@@ -441,3 +500,19 @@ ONEZONE_IA = "local"
 GLACIER_IR = "local"
 GLACIER = "local"
 DEEP_ARCHIVE = "local"
+
+# S3 RestoreObject for the archive classes GLACIER and DEEP_ARCHIVE.
+# By default (empty list) they read instantly like every class, and a
+# restore request completes at once (x-amz-restore, RestoreStatus as in S3).
+# Classes listed here behave like Amazon S3's archive tiers: GET, CopyObject
+# and UploadPartCopy of an object that is not restored answer 403
+# InvalidObjectState; RestoreObject starts a restore job that brings data
+# kept on the class's backend back as a temporary local copy, readable
+# until Days after completion (rounded up to midnight UTC). The tier
+# (Expedited / Standard / Bulk) only orders the queue.
+# Env: JAFARI_RESTORE__REQUIRED_CLASSES='["GLACIER","DEEP_ARCHIVE"]'
+[restore]
+required_classes = []
+interval_secs = 60               # restore worker (and expiry cleanup) period, 0 = never
+batch = 100                      # restores per pass
+bytes_per_pass = 1073741824      # recalled from backends per pass

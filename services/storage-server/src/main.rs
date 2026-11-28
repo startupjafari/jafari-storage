@@ -41,6 +41,12 @@ enum Command {
         #[command(subcommand)]
         command: KeysCommand,
     },
+    /// Manage admin accounts (username and password sign-in to the admin
+    /// API and console; safe while the server runs).
+    AdminUser {
+        #[command(subcommand)]
+        command: AdminUserCommand,
+    },
     /// Re-read stored blobs and verify their BLAKE3 checksums, recording
     /// each blob's health and quarantining corrupted files (safe while the
     /// server runs).
@@ -153,6 +159,24 @@ enum QuotaCommand {
         #[command(flatten)]
         target: QuotaTarget,
     },
+}
+
+#[derive(Subcommand)]
+enum AdminUserCommand {
+    /// Create an account. The password is read from standard input when it
+    /// is not a terminal, otherwise prompted for (twice, without echo).
+    Create {
+        username: String,
+        #[arg(long)]
+        display_name: Option<String>,
+        /// Role to bind to the account (repeatable), e.g. `admin`, `viewer`.
+        #[arg(long = "role")]
+        roles: Vec<String>,
+    },
+    /// Set an account's password (read like `create`); its sessions end.
+    ResetPassword { username: String },
+    /// List accounts with their roles (password hashes are never shown).
+    List,
 }
 
 #[derive(Subcommand)]
@@ -359,6 +383,7 @@ async fn execute(command: Command, config: Config) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Keys { command } => keys(command, config).await,
+        Command::AdminUser { command } => admin_users(command, config).await,
         Command::Lifecycle {
             bucket,
             at,
@@ -726,6 +751,96 @@ async fn execute(command: Command, config: Config) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+/// A new password: the first line of standard input when it is not a
+/// terminal, otherwise prompted for twice without echo.
+async fn read_new_password() -> anyhow::Result<String> {
+    tokio::task::spawn_blocking(|| {
+        use std::io::{BufRead, IsTerminal};
+        let stdin = std::io::stdin();
+        if !stdin.is_terminal() {
+            let mut line = String::new();
+            stdin
+                .lock()
+                .read_line(&mut line)
+                .context("cannot read the password from standard input")?;
+            return Ok(line.trim_end_matches(['\r', '\n']).to_owned());
+        }
+        let first = rpassword::prompt_password("New password: ")?;
+        let second = rpassword::prompt_password("Repeat it: ")?;
+        anyhow::ensure!(first == second, "the passwords do not match");
+        Ok(first)
+    })
+    .await?
+}
+
+async fn admin_users(command: AdminUserCommand, config: Config) -> anyhow::Result<ExitCode> {
+    use storage_server::accounts;
+    let rt = Runtime::open(config, false).await?;
+    let result = async {
+        match command {
+            AdminUserCommand::Create {
+                username,
+                display_name,
+                roles,
+            } => {
+                let password = read_new_password().await?;
+                let user = accounts::create_admin_user(
+                    &rt,
+                    accounts::NewAdminUser {
+                        username: &username,
+                        display_name: display_name.as_deref(),
+                        password: &password,
+                        roles: &roles,
+                    },
+                    cli_actor(),
+                    "cli",
+                )
+                .await?;
+                println!(
+                    "created admin account {} (roles: {})",
+                    user.username,
+                    if user.roles.is_empty() {
+                        "none; bind one with --role or /admin/v1/bindings".to_owned()
+                    } else {
+                        user.roles.join(", ")
+                    }
+                );
+            }
+            AdminUserCommand::ResetPassword { username } => {
+                let password = read_new_password().await?;
+                accounts::reset_admin_password(&rt, &username, &password, cli_actor()).await?;
+                println!(
+                    "password of {} changed; its sessions end",
+                    username.to_lowercase()
+                );
+            }
+            AdminUserCommand::List => {
+                let users = accounts::list_admin_users(&rt).await?;
+                if users.is_empty() {
+                    println!("no admin accounts");
+                }
+                for user in users {
+                    println!(
+                        "{:<24} {:<9} {:<25} {:<25} {}",
+                        user.username,
+                        if user.disabled { "disabled" } else { "enabled" },
+                        user.last_login_at.map_or_else(
+                            || "never signed in".to_owned(),
+                            |t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string()
+                        ),
+                        user.display_name,
+                        user.roles.join(",")
+                    );
+                }
+            }
+        }
+        anyhow::Ok(ExitCode::SUCCESS)
+    }
+    .await;
+    rt.close().await;
+    result
 }
 
 async fn keys(command: KeysCommand, config: Config) -> anyhow::Result<ExitCode> {

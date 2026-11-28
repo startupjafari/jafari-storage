@@ -1,9 +1,15 @@
-//! OpenID Connect for the admin plane.
+//! OpenID Connect: admin-plane sign-in and data-plane web identities.
 //!
 //! The admin listener is the OIDC client (authorization code flow with
 //! PKCE, RFC 7636): it sends the browser to the provider, exchanges the
 //! returned code for tokens at the token endpoint over a back channel, and
 //! validates the ID token here. Tokens never pass through the browser.
+//!
+//! The data-plane STS endpoint only validates tokens that clients bring
+//! (`AssumeRoleWithWebIdentity`): [`OidcProvider::validator`] builds a
+//! provider without client settings, and
+//! [`OidcProvider::validate_web_identity`] checks a token exactly like an ID
+//! token (without a nonce, and `azp` is not tied to a client id).
 //!
 //! * **Discovery:** `{issuer}/.well-known/openid-configuration`; the
 //!   document's `issuer` must equal the configured issuer exactly.
@@ -342,12 +348,33 @@ fn family_matches(jwk: &Jwk, alg: Algorithm) -> bool {
 }
 
 impl OidcProvider {
+    /// The admin plane's OIDC client.
     pub fn new(settings: OidcSettings) -> Result<Self> {
-        check_url("issuer", &settings.issuer)?;
         check_url("redirect_url", &settings.redirect_url)?;
         if settings.client_id.is_empty() {
             return Err(OidcError::Config("client_id is required".into()));
         }
+        Self::build(settings)
+    }
+
+    /// A token validator only (no client: `client_id`, `client_secret`,
+    /// `redirect_url` and `scopes` are ignored). `audiences` must name the
+    /// accepted `aud` values.
+    pub fn validator(mut settings: OidcSettings) -> Result<Self> {
+        if settings.audiences.is_empty() || settings.audiences.iter().any(String::is_empty) {
+            return Err(OidcError::Config(
+                "audiences must list the accepted aud values".into(),
+            ));
+        }
+        settings.client_id.clear();
+        settings.client_secret = None;
+        settings.redirect_url.clear();
+        settings.scopes.clear();
+        Self::build(settings)
+    }
+
+    fn build(settings: OidcSettings) -> Result<Self> {
+        check_url("issuer", &settings.issuer)?;
         if settings.algorithms.is_empty()
             || settings
                 .algorithms
@@ -614,6 +641,19 @@ impl OidcProvider {
         token: &str,
         nonce: Option<&str>,
     ) -> Result<OidcIdentity> {
+        self.validate(token, nonce)
+            .await
+            .map(|(identity, _)| identity)
+    }
+
+    /// Validate a web identity token (STS): signature, issuer, audience,
+    /// expiry as for ID tokens; no nonce. Returns the identity and the
+    /// accepted audience the token names.
+    pub async fn validate_web_identity(&self, token: &str) -> Result<(OidcIdentity, String)> {
+        self.validate(token, None).await
+    }
+
+    async fn validate(&self, token: &str, nonce: Option<&str>) -> Result<(OidcIdentity, String)> {
         let reject = OidcError::Token;
         let header = decode_header(token).map_err(|_| reject(TokenRejection::Malformed))?;
         if !self.settings.algorithms.contains(&header.alg) {
@@ -660,11 +700,26 @@ impl OidcProvider {
         {
             return Err(reject(TokenRejection::Nonce));
         }
+        // A validator has no client id: `azp` then names the client that
+        // requested the token, which the audience check already covers.
         if let Some(azp) = claims.get("azp").and_then(Value::as_str)
+            && !self.settings.client_id.is_empty()
             && azp != self.settings.client_id
         {
             return Err(reject(TokenRejection::AuthorizedParty));
         }
+        let audiences = self.audiences();
+        let audience = match claims.get("aud") {
+            Some(Value::String(aud)) => Some(aud.as_str()),
+            Some(Value::Array(auds)) => auds
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|aud| audiences.iter().any(|a| a == aud)),
+            _ => None,
+        }
+        .filter(|aud| audiences.iter().any(|a| a == aud))
+        .ok_or(reject(TokenRejection::Audience))?
+        .to_owned();
         let text = |path: &str| {
             claim(&claims, path)
                 .and_then(Value::as_str)
@@ -685,13 +740,16 @@ impl OidcProvider {
             .and_then(Value::as_i64)
             .and_then(|exp| chrono::DateTime::from_timestamp(exp, 0))
             .ok_or(reject(TokenRejection::Malformed))?;
-        Ok(OidcIdentity {
-            subject,
-            user,
-            name,
-            groups,
-            expires_at,
-        })
+        Ok((
+            OidcIdentity {
+                subject,
+                user,
+                name,
+                groups,
+                expires_at,
+            },
+            audience,
+        ))
     }
 }
 

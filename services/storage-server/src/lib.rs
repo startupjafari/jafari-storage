@@ -3,6 +3,7 @@
 //! Wires configuration, storage adapters, protocol front-ends and background
 //! maintenance into a running node (standalone mode).
 
+pub mod accounts;
 pub mod config;
 pub mod embedder;
 pub mod jobs;
@@ -70,6 +71,9 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
         "start-up recovery complete"
     );
     runtime.bootstrap_root_key().await?;
+    accounts::bootstrap_admin_user(&runtime).await?;
+    // The dummy hash that unknown usernames are checked against.
+    tokio::spawn(storage_auth::passwords::warm_up());
     // Register before serving, so placement sees this node from the start.
     storage_cluster::workers::heartbeat(&runtime.placement, VERSION, chrono::Utc::now())
         .await
@@ -121,6 +125,7 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
                 .collect(),
             ..S3Config::default()
         },
+        sts: config.sts.service(&runtime.tenant, &runtime.user)?,
     });
 
     let shutdown = CancellationToken::new();
@@ -193,6 +198,11 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
                 .map(|t| AdminState::hash_token(t.expose())),
             oidc: config.admin.oidc.login()?,
             sessions: Default::default(),
+            passwords: storage_api::PasswordLogin {
+                session_ttl: Duration::from_secs(config.admin.session_ttl_secs),
+                bootstrap: config.bootstrap.admin_username.is_some(),
+                ..Default::default()
+            },
             default_tenant: runtime.tenant.clone(),
             default_user: runtime.user.clone(),
             keys: runtime.keys.clone(),

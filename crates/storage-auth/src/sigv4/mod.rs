@@ -53,6 +53,13 @@ pub enum AuthError {
     InvalidContentSha256,
     #[error("access denied: {0}")]
     AccessDenied(String),
+    /// A session token that does not belong to the access key, or one sent
+    /// with long-term credentials.
+    #[error("the provided token is malformed or otherwise invalid")]
+    InvalidToken,
+    /// Temporary credentials past their expiry.
+    #[error("the provided token has expired")]
+    ExpiredToken,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +96,9 @@ pub struct SignedRequest {
     pub style: AuthStyle,
     /// The payload hash the client signed over.
     pub payload_hash: String,
+    /// `X-Amz-Security-Token` (header or presigned query parameter): the
+    /// session token of temporary credentials.
+    pub security_token: Option<String>,
 }
 
 /// How the request body is protected.
@@ -166,6 +176,10 @@ pub fn signing_key(secret: &str, scope: &CredentialScope) -> [u8; 32] {
 
 pub(crate) fn constant_time_eq(a: &str, b: &str) -> bool {
     a.as_bytes().ct_eq(b.as_bytes()).into()
+}
+
+pub(crate) fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    a.ct_eq(b).into()
 }
 
 fn parse_amz_date(raw: &str) -> Result<DateTime<Utc>, AuthError> {
@@ -277,6 +291,15 @@ fn parse_header(header: &str, parts: &Parts) -> Result<SignedRequest, AuthError>
     let payload_hash = header_str("x-amz-content-sha256")
         .ok_or(AuthError::MissingContentSha256)?
         .to_owned();
+    let security_token = match parts.headers.get("x-amz-security-token") {
+        None => None,
+        Some(value) => Some(
+            value
+                .to_str()
+                .map_err(|_| AuthError::InvalidToken)?
+                .to_owned(),
+        ),
+    };
     Ok(SignedRequest {
         access_key_id,
         scope,
@@ -286,6 +309,7 @@ fn parse_header(header: &str, parts: &Parts) -> Result<SignedRequest, AuthError>
         signature: signature.to_owned(),
         style: AuthStyle::Header,
         payload_hash,
+        security_token,
     })
 }
 
@@ -297,6 +321,7 @@ fn parse_presigned(query: &str) -> Result<SignedRequest, AuthError> {
     let mut signed_headers = None;
     let mut signature = None;
     let mut payload_hash = None;
+    let mut security_token = None;
     for (k, v) in query_pairs(query) {
         match k.as_str() {
             "X-Amz-Algorithm" => algorithm = Some(v),
@@ -306,6 +331,7 @@ fn parse_presigned(query: &str) -> Result<SignedRequest, AuthError> {
             "X-Amz-SignedHeaders" => signed_headers = Some(v),
             "X-Amz-Signature" => signature = Some(v),
             "X-Amz-Content-Sha256" => payload_hash = Some(v),
+            "X-Amz-Security-Token" => security_token = Some(v),
             _ => {}
         }
     }
@@ -340,6 +366,7 @@ fn parse_presigned(query: &str) -> Result<SignedRequest, AuthError> {
         signature,
         style: AuthStyle::Presigned { expires_secs },
         payload_hash: payload_hash.unwrap_or_else(|| UNSIGNED_PAYLOAD.to_owned()),
+        security_token,
     })
 }
 

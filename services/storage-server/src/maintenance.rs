@@ -161,6 +161,24 @@ pub async fn tiering_pass(
     Ok(report)
 }
 
+/// Finish running restores of archived objects (S3 RestoreObject) and
+/// clean up expired ones.
+pub async fn restore_pass(
+    runtime: &Runtime,
+) -> anyhow::Result<storage_cluster::restore::RestoreReport> {
+    let restore = &runtime.config.restore;
+    Ok(storage_cluster::restore::restore_pass(
+        &runtime.placement,
+        runtime.core.storage_classes(),
+        storage_cluster::restore::RestoreOptions {
+            max_restores: restore.batch.max(1),
+            max_bytes: restore.bytes_per_pass.max(1),
+        },
+        Utc::now(),
+    )
+    .await?)
+}
+
 /// Deliver pending outbox events to subscribers (at-least-once).
 pub async fn outbox_pass(
     meta: &dyn MetadataStore,
@@ -221,7 +239,15 @@ pub async fn scrub_pass(
 }
 
 /// Loops that wake every few seconds, mostly to find nothing to do.
-const POLLING_LOOPS: &[&str] = &["jobs", "outbox", "audit", "governor", "heartbeat", "gauges"];
+const POLLING_LOOPS: &[&str] = &[
+    "jobs",
+    "outbox",
+    "audit",
+    "governor",
+    "heartbeat",
+    "gauges",
+    "sts",
+];
 
 async fn every(
     period: Duration,
@@ -250,6 +276,28 @@ async fn every(
         }
     }
 }
+
+/// Delete STS sessions that expired before `now`: at most
+/// [`STS_SWEEP_BATCHES`] batches per pass.
+pub async fn sts_sweep(
+    metadata: &dyn MetadataStore,
+    now: chrono::DateTime<Utc>,
+) -> anyhow::Result<u64> {
+    let mut removed = 0;
+    for _ in 0..STS_SWEEP_BATCHES {
+        let batch = metadata
+            .delete_expired_sts_sessions(now, STS_SWEEP_BATCH)
+            .await?;
+        removed += batch;
+        if batch < u64::from(STS_SWEEP_BATCH) {
+            break;
+        }
+    }
+    Ok(removed)
+}
+
+const STS_SWEEP_BATCH: u32 = 1000;
+const STS_SWEEP_BATCHES: u32 = 20;
 
 /// Spawn all background loops on `tracker`.
 pub fn spawn(
@@ -334,6 +382,21 @@ pub fn spawn(
                 if removed > 0 {
                     tracing::info!(removed, "pruned old audit entries");
                 }
+            }
+            Ok(())
+        },
+    ));
+
+    // Expired STS sessions (temporary credentials), in bounded batches.
+    let rt = runtime.clone();
+    tracker.spawn(every(
+        Duration::from_secs(300),
+        shutdown.clone(),
+        "sts",
+        async move || {
+            let removed = sts_sweep(rt.metadata.as_ref(), Utc::now()).await?;
+            if removed > 0 {
+                tracing::info!(removed, "removed expired STS sessions");
             }
             Ok(())
         },
@@ -588,6 +651,63 @@ fn spawn_placement(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cance
             },
         ));
 
+        // Transcoding: existing blobs follow durability policy changes.
+        // Every node sweeps every blob (the counts feed the status) and
+        // works on the blobs it coordinates.
+        runtime.placement.transcoding().configure(
+            cluster.transcode_interval_secs > 0,
+            cluster.transcode_paused,
+        );
+        if cluster.transcode_interval_secs > 0 {
+            let rt = runtime.clone();
+            let stop = shutdown.clone();
+            let mut cursor: Option<storage_core::types::BlobId> = None;
+            tracker.spawn(every(
+                Duration::from_secs(cluster.transcode_interval_secs),
+                shutdown.clone(),
+                "transcode",
+                async move || {
+                    let Some(_slot) = rt
+                        .governor
+                        .adaptive()
+                        .background(Priority::Maintenance, &stop)
+                        .await
+                    else {
+                        return Ok(());
+                    };
+                    let residency = ResidencyIndex::load(rt.core.metadata()).await?;
+                    let c = &rt.config.cluster;
+                    let mut options = storage_cluster::transcode::TranscodeOptions {
+                        limit: c.transcode_batch.max(1),
+                        max_bytes: c.transcode_bytes_per_pass,
+                        paused: c.transcode_paused,
+                        stop_before_switch: false,
+                    };
+                    // One full sweep per pass at most; a spent byte budget
+                    // only stops the work, the counting goes on.
+                    loop {
+                        let report = storage_cluster::transcode::transcode_pass(
+                            &rt.placement,
+                            &residency,
+                            cursor.as_ref(),
+                            &options,
+                        )
+                        .await?;
+                        options.max_bytes = options.max_bytes.saturating_sub(report.bytes);
+                        cursor = report.next.clone();
+                        if report.to_shards + report.to_copies + report.errors + report.blocked > 0
+                        {
+                            tracing::info!(?report, "transcoding pass");
+                        }
+                        if cursor.is_none() || stop.is_cancelled() {
+                            break;
+                        }
+                    }
+                    Ok(())
+                },
+            ));
+        }
+
         let rt = runtime.clone();
         let stop = shutdown.clone();
         tracker.spawn(every(
@@ -722,6 +842,31 @@ fn spawn_placement(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cance
                     return Ok(());
                 };
                 tiering_pass(&rt).await.map(|_| ())
+            },
+        ));
+    }
+
+    // Restores of archived objects: one node at a time. Restores are
+    // client-facing (someone waits for them), so they do not wait for the
+    // maintenance slot; the pass is bounded by `restore.bytes_per_pass`.
+    let restore = &runtime.config.restore;
+    if restore.interval_secs > 0 {
+        let rt = runtime.clone();
+        let holder = node.clone();
+        let period = Duration::from_secs(restore.interval_secs);
+        tracker.spawn(every(
+            period,
+            shutdown.clone(),
+            "restore",
+            async move || {
+                if !rt
+                    .metadata
+                    .try_lease("restore", &holder, period * 5)
+                    .await?
+                {
+                    return Ok(());
+                }
+                restore_pass(&rt).await.map(|_| ())
             },
         ));
     }

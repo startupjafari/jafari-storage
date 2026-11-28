@@ -3,7 +3,8 @@
 Jafari Storage does **not** claim full Amazon S3 compatibility. This table
 lists what is implemented, how it is verified, and what is missing.
 
-**Verified with:** AWS SDK for Rust (`aws-sdk-s3` 1.162, `tests/s3-compatibility`),
+**Verified with:** AWS SDK for Rust (`aws-sdk-s3` 1.162 and `aws-sdk-sts`
+1.129, `tests/s3-compatibility`),
 the Ceph s3-tests suite (boto3), AWS CLI, rclone, the MinIO client and
 StudentHub's `minio` 8.0.7 (see [Test suites](#test-suites)). Addressing is
 **path style** (`http://host:9000/bucket/key`) everywhere and, for the base
@@ -26,6 +27,7 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 | `STREAMING-UNSIGNED-PAYLOAD-TRAILER` | ✅ | Default for current AWS SDKs |
 | Signature Version 2 (header or presigned) | ⛔ | Rejected on purpose. boto3: set `Config(signature_version="s3v4")` for presigning |
 | SigV4a (ECDSA) | ⛔ | |
+| Temporary credentials (`X-Amz-Security-Token`) | ✅ | Credentials from [STS](#sts-assumerolewithwebidentity): the session token as a header, presigned query parameter or POST form field (which the POST policy must cover). Without the token `InvalidAccessKeyId`, with another token `InvalidToken`, after expiry `ExpiredToken`, after revocation `InvalidAccessKeyId`. Long-term keys sent with a token get `InvalidToken`. JTP accepts them too |
 | Anonymous access / public buckets | ✅ | Only where a bucket policy allows `Principal: "*"`; unsigned bodies must be plain or carry a literal SHA-256 (no aws-chunked) |
 | Virtual-hosted-style addressing | ✅ | `bucket.<domain>` for each configured base domain (`server.virtual_host_domains`; any port, case-insensitive, longest domain wins); path style keeps working on every host and is the only style when none is configured. SigV4 headers, presigned URLs, POST policies and CORS work in both styles. A host label that is not a valid bucket name answers `InvalidBucketName`. Bucket hosts take precedence over the `/jtp/` routes, so such keys stay objects. Needs wildcard DNS (and a wildcard certificate for TLS) |
 
@@ -63,13 +65,14 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 | DeleteObject | ✅ | Delete markers in versioned buckets |
 | DeleteObjects | ✅ | Up to 1000 keys, quiet mode, per-key errors |
 | CopyObject | ✅ | Zero-copy (shared, reference-counted blobs); `COPY`/`REPLACE` directives; `x-amz-copy-source-if-*`; `x-amz-storage-class` (the copy is `STANDARD` without it, as in S3; changing only the class makes a copy onto itself legal) |
-| ListObjects (V1) | ✅ | `marker`, `delimiter`, `encoding-type=url` |
-| ListObjectsV2 | ✅ | `continuation-token`, `start-after`, `fetch-owner`, `encoding-type=url` |
+| ListObjects (V1) | ✅ | `marker`, `delimiter`, `encoding-type=url`, `x-amz-optional-object-attributes: RestoreStatus` |
+| ListObjectsV2 | ✅ | `continuation-token`, `start-after`, `fetch-owner`, `encoding-type=url`, `x-amz-optional-object-attributes: RestoreStatus` |
+| RestoreObject | ✅ | `POST /{bucket}/{key}?restore[&versionId]` for `GLACIER` / `DEEP_ARCHIVE`: `Days` 1–36500, `GlacierJobParameters/Tier` `Expedited` / `Standard` (default) / `Bulk`. `202` for a new restore, `200` when already restored (the expiry is extended), `409 RestoreAlreadyInProgress`, `403 InvalidObjectState` for other classes (also `GLACIER_IR`). `x-amz-restore` on HEAD/GET. Instant by default; AWS archive semantics per class with `[restore] required_classes` (see [Restores](#restores)). `Type=SELECT` ⛔. Action `s3:RestoreObject` |
 | Get/Put/DeleteObjectTagging | ✅ | Up to 10 tags |
 | Object checksums (`x-amz-checksum-mode`) | 🟡 | CRC32, CRC32C, CRC64NVME, SHA1, SHA256 stored and returned for single-part objects; multipart objects get the S3 composite checksum (`ChecksumType: COMPOSITE`) except CRC64NVME, which S3 defines as full-object only |
 | Server-side encryption headers (SSE-S3/KMS/C) | ⛔ | Rejected rather than ignored, so nothing claims encryption that does not exist |
 | Object Lock / Legal Hold / Retention | ⛔ | |
-| SelectObjectContent, RestoreObject, GetObjectAttributes, ACLs | ⛔ | |
+| SelectObjectContent, GetObjectAttributes, ACLs | ⛔ | |
 
 ## Multipart uploads
 
@@ -91,7 +94,7 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 | Unversioned / Enabled / Suspended semantics (`null` version) | ✅ |
 | GET/HEAD/DELETE by `versionId` | ✅ |
 | Delete markers, `x-amz-delete-marker` | ✅ |
-| ListObjectVersions with markers and delimiter | ✅ |
+| ListObjectVersions with markers and delimiter (and `RestoreStatus` on request) | ✅ |
 
 ## Bucket policies
 
@@ -99,10 +102,10 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 |---|---|
 | `Version` | `2012-10-17`, `2008-10-17` |
 | `Effect` | `Allow`, `Deny` (an explicit deny always wins) |
-| `Principal` | `"*"`, `{"AWS": "*"}`, `{"AWS": ["<access key id>", …]}`. ARNs, `Service`, `Federated`, `CanonicalUser` and `NotPrincipal` are rejected |
+| `Principal` | `"*"`, `{"AWS": "*"}`, `{"AWS": ["<access key id>", …]}`, role ARNs `arn:jafari:iam::<tenant>:role/<name>` (every STS session of the role) and assumed-role ARNs `arn:jafari:sts::<tenant>:assumed-role/<role>/<session name>`. Other ARNs, `Service`, `Federated`, `CanonicalUser` and `NotPrincipal` are rejected |
 | `Action` / `NotAction` | `s3:*`-style names with `*` and `?` wildcards (case-insensitive) |
 | `Resource` / `NotResource` | `arn:aws:s3:::<this bucket>` and `arn:aws:s3:::<this bucket>/<key pattern>` with wildcards |
-| `Condition` | `StringEquals`, `StringNotEquals`, `StringEqualsIgnoreCase`, `StringNotEqualsIgnoreCase`, `StringLike`, `StringNotLike` on `aws:Referer`, `aws:UserAgent`, `s3:prefix`; `IpAddress` / `NotIpAddress` on `aws:SourceIp` (IPv4/IPv6 CIDR); `Bool` on `aws:SecureTransport`. Other keys, operators and `…IfExists` are rejected |
+| `Condition` | `StringEquals`, `StringNotEquals`, `StringEqualsIgnoreCase`, `StringNotEqualsIgnoreCase`, `StringLike`, `StringNotLike` on `aws:Referer`, `aws:UserAgent`, `s3:prefix`, `aws:PrincipalArn` (the role ARN of an STS session; absent for access keys); `IpAddress` / `NotIpAddress` on `aws:SourceIp` (IPv4/IPv6 CIDR); `Bool` on `aws:SecureTransport`. Other keys, operators and `…IfExists` are rejected |
 
 Decision order: a bucket-scoped key stays inside its scope; an explicit
 `Deny` refuses; an `Allow` or the key's role permits; anything else is
@@ -117,6 +120,32 @@ or when `server.trust_forwarded_for` is set and the proxy sends
 
 Verified with StudentHub's provisioning code (`minio` 8.0.7
 `setBucketPolicy` / `getBucketPolicy` with its public-read policy).
+
+## STS (AssumeRoleWithWebIdentity)
+
+With `[sts] enabled = true` the data-plane listener also answers the AWS
+STS Query API at `/`, so `aws sts assume-role-with-web-identity`,
+`AWS_WEB_IDENTITY_TOKEN_FILE` + `AWS_ROLE_ARN` in the SDKs and similar
+tooling work against Jafari Storage (point the STS endpoint at the node's
+base URL, not at a virtual-hosted bucket host).
+
+| Feature | Status | Notes |
+|---|---|---|
+| `AssumeRoleWithWebIdentity` (`POST /` form, `GET /?Action=…`) | ✅ | Unsigned, as in AWS; `Version=2011-06-15`. Verified with `aws-sdk-sts` |
+| `RoleArn` | ✅ | `arn:jafari:iam::<tenant>:role/<name>` (standalone: tenant `ten_default`, which may be left empty), the same with `arn:aws:`, or the bare RBAC role name |
+| `RoleSessionName`, `WebIdentityToken`, `DurationSeconds` | ✅ | 2–64 characters of `[\w+=,.@-]`; JWTs up to 20,000 characters; duration within `sts.min_duration_secs`–`sts.max_duration_secs` (default 1 h) |
+| Response | ✅ | `Credentials` (`AccessKeyId` `JT…`, `SecretAccessKey`, `SessionToken`, `Expiration`), `SubjectFromWebIdentityToken`, `AssumedRoleUser` (`arn:jafari:sts::<tenant>:assumed-role/<role>/<session>`, `<role>:<session>`), `Audience`, `Provider` (the issuer) |
+| Errors | ✅ | `ErrorResponse` XML: `InvalidIdentityToken`, `ExpiredTokenException`, `IDPCommunicationError`, `AccessDenied` (403), `ValidationError`, `MissingAction`, `InvalidAction`, `Throttling` (with `Retry-After`) |
+| Session policies (`Policy`, `PolicyArns`), `ProviderId` | ⛔ | Refused with `ValidationError` rather than ignored: scope the RBAC role instead |
+| `AssumeRole`, `GetSessionToken`, `GetCallerIdentity`, `AssumeRoleWithSAML` | ⛔ | `InvalidAction` |
+| Source identity, session tags, transitive tags | — | Not issued |
+
+Who may assume which role is configuration (`sts.subject_roles`,
+`sts.group_roles`) and, with `sts.use_bindings`, the RBAC bindings of the
+user (`oidc-user`) and its groups (`oidc-group`). The credentials act with
+the role's permissions alone (no access-key role, no bucket scope) plus
+bucket policies. Sessions are listed and revoked through
+`/admin/v1/sts/sessions` (see [SECURITY.md](../../SECURITY.md)).
 
 ## Lifecycle
 
@@ -183,15 +212,76 @@ backend, then drops the node copies of blobs that nothing else needs
 them; residency rules can keep a blob here). Moves are idempotent and
 retried with back-off until they succeed.
 
-Differences from S3: every class is *instant retrieval* — `GLACIER` and
-`DEEP_ARCHIVE` objects are read directly (through the Smart Cache), so
-RestoreObject is neither needed nor implemented and no `x-amz-restore`
-header is returned. There is no 128 KiB minimum object size for
-transitions (use `ObjectSizeGreaterThan` to get one) and no minimum
-storage duration charge. Copying a tiered object to `STANDARD` does not
-bring its data back; use a Portable Objects `recall` migration for that.
-Changing a class's backend later leaves already-moved data where it is
-(still readable).
+Differences from S3: by default every class is *instant retrieval* —
+`GLACIER` and `DEEP_ARCHIVE` objects are read directly (through the Smart
+Cache); RestoreObject is accepted and completes at once (see
+[Restores](#restores), which also describes the opt-in AWS behaviour).
+There is no 128 KiB minimum object size for transitions (use
+`ObjectSizeGreaterThan` to get one) and no minimum storage duration
+charge. Copying a tiered object to `STANDARD` does not bring its data
+back; use a Portable Objects `recall` migration for that. Changing a
+class's backend later leaves already-moved data where it is (still
+readable).
+
+## Restores
+
+`RestoreObject` applies to the archive classes `GLACIER` and
+`DEEP_ARCHIVE` (other classes, including `STANDARD` and the instant
+`GLACIER_IR`, answer `403 InvalidObjectState`, as in S3). Each class
+behaves in one of two ways:
+
+```toml
+[restore]
+required_classes = []                 # default: every class reads instantly
+# required_classes = ["GLACIER", "DEEP_ARCHIVE"]   # AWS archive semantics
+```
+
+* **Instant (default).** Archived objects are read like any other. A
+  restore request is accepted with `202 Accepted` and completes at once:
+  HEAD/GET return `x-amz-restore: ongoing-request="false",
+  expiry-date="…"` until the expiry, so clients written for S3 (restore,
+  poll HEAD, then GET) work unchanged.
+* **Restore required** (the class is listed in `required_classes`). GET,
+  the source of CopyObject and UploadPartCopy, and JTP chunk downloads and
+  original deliveries of an object that is not restored answer
+  `403 InvalidObjectState`; HEAD and the listings keep working (HEAD
+  returns `x-amz-storage-class` and no `x-amz-restore`). RestoreObject
+  starts a restore job (`x-amz-restore: ongoing-request="true"`): the
+  restore worker (`[restore] interval_secs`) brings data that the class
+  keeps on a backend back as a temporary copy on the nodes (verified, like
+  a Portable Objects recall); data kept locally only changes state. The
+  object is then readable until the expiry, after which a maintenance pass
+  removes the temporary copy (the data stays on the backend) and the
+  object is unreadable again until the next restore. The rule applies to
+  every version in the class: objects already stored in it, and objects a
+  lifecycle transition moves into it, become unreadable (until restored)
+  as soon as the class is listed or the transition is applied.
+
+Both modes share the request rules: `Days` is required and 1–36500;
+`GlacierJobParameters/Tier` is `Expedited`, `Standard` (default) or
+`Bulk` (anything else is `MalformedXML`); the expiry is `Days` after
+completion, rounded up to the next midnight UTC. A new restore answers
+`202`, a request for a version that is restored answers `200` and moves
+the expiry to `Days` from now, a request while a restore runs answers
+`409 RestoreAlreadyInProgress`. `versionId` restores a specific version;
+missing keys, versions and buckets answer the usual 404s, a delete marker
+addressed by `versionId` `405 MethodNotAllowed`. Restores of the `SELECT` type (`Type`, `SelectParameters`,
+`OutputLocation`) answer `501 NotImplemented`. The action is
+`s3:RestoreObject` (granted to `owner` and `read-write` keys and to the
+built-in `read-write` role, not to `read-only`; usable in bucket
+policies).
+
+ListObjects, ListObjectsV2 and ListObjectVersions return `RestoreStatus`
+(`IsRestoreInProgress`, `RestoreExpiryDate`) for objects with a running or
+valid restore when the request carries
+`x-amz-optional-object-attributes: RestoreStatus` (any other attribute is
+`InvalidArgument`).
+
+Differences from S3: the tier does not change how long a restore takes;
+it only orders the queue (Expedited first, Bulk last), and a restore
+takes as long as copying the data from the backend (local data: one worker
+pass). Deleting a version (or a lifecycle expiration) drops its restore.
+There are no restore notification events and no restore charges.
 
 ## Quotas
 

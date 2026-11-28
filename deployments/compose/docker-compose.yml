@@ -12,7 +12,7 @@ services:
     build:
       context: ../..
       dockerfile: deployments/docker/Dockerfile
-    image: jafari-storage:0.1.0
+    image: ghcr.io/startupjafari/jafari-storage:0.2.0
     restart: unless-stopped
     environment:
       JAFARI_SERVER__REGION: ${JAFARI_SERVER__REGION:-us-east-1}

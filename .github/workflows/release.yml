@@ -1,0 +1,250 @@
+name: Release
+
+# A tag vX.Y.Z (matching the workspace version, the chart's appVersion and a
+# CHANGELOG.md section) publishes Jafari Storage:
+#
+#   * the container image ghcr.io/startupjafari/jafari-storage:X.Y.Z and
+#     :latest for linux/amd64 and linux/arm64, each built natively on its own
+#     architecture and joined into one multi-arch tag;
+#   * the Helm chart as an OCI artifact:
+#       helm install jafari oci://ghcr.io/startupjafari/charts/jafari-storage --version X.Y.Z
+#   * server archives for Linux x86_64 and aarch64 (binary, web console,
+#     config, systemd unit, README, LICENSE, NOTICE, CHANGELOG) with
+#     SHA256SUMS, on the GitHub release whose notes are the CHANGELOG section.
+#
+# A manual run builds and checks everything and publishes nothing.
+
+on:
+  push:
+    tags: ["v[0-9]*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  IMAGE: ghcr.io/startupjafari/jafari-storage
+  CHARTS: oci://ghcr.io/startupjafari/charts
+  PUBLISH: ${{ github.event_name == 'push' }}
+
+jobs:
+  version:
+    name: Version checks
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          chart=$(sed -n 's/^appVersion: "\(.*\)"/\1/p' deployments/helm/jafari-storage/Chart.yaml)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          test -n "$version" || { echo "::error::no workspace version"; exit 1; }
+          test "$chart" = "$version" || { echo "::error::Chart appVersion $chart is not $version"; exit 1; }
+          grep -q "^## \[$version\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no [$version] section"; exit 1; }
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match the workspace version $version"; exit 1
+          fi
+
+  binaries:
+    name: Archive ${{ matrix.target }}
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - name: Web console
+        working-directory: console
+        run: npm ci && npm run build
+      - name: Server
+        run: cargo build --release --locked -p storage-server
+      - name: Package
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          name="jafari-storage-$VERSION-$TARGET"
+          mkdir -p "dist/$name/share"
+          cp target/release/jafari-storage "dist/$name/"
+          strip "dist/$name/jafari-storage"
+          cp README.md LICENSE NOTICE CHANGELOG.md "dist/$name/"
+          cp -r config "dist/$name/config"
+          cp -r deployments/systemd "dist/$name/systemd"
+          cp -r console/dist "dist/$name/share/console"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+          "dist/$name/jafari-storage" --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive-${{ matrix.target }}
+          path: dist/*.tar.gz*
+
+  image:
+    name: Image ${{ matrix.platform }}
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, platform: linux/amd64, arch: amd64 }
+          - { runner: ubuntu-24.04-arm, platform: linux/arm64, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: env.PUBLISH == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deployments/docker/Dockerfile
+          platforms: ${{ matrix.platform }}
+          build-args: VERSION=${{ needs.version.outputs.version }}
+          # Pushed by digest; the manifest job puts both architectures under one tag.
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=${{ env.PUBLISH }}
+          cache-from: type=gha,scope=release-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=release-${{ matrix.arch }}
+      - name: Keep the digest
+        if: env.PUBLISH == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@v4
+        if: env.PUBLISH == 'true'
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          retention-days: 1
+
+  image-tags:
+    name: Image tags
+    if: github.event_name == 'push'
+    needs: [version, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digest-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag the multi-arch image
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          refs=()
+          for d in *; do refs+=("$IMAGE@sha256:$d"); done
+          docker buildx imagetools create -t "$IMAGE:$VERSION" -t "$IMAGE:latest" "${refs[@]}"
+          docker buildx imagetools inspect "$IMAGE:$VERSION"
+
+  chart:
+    name: Helm chart
+    needs: version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.22.1
+      - name: Package
+        run: |
+          helm lint --strict deployments/helm/jafari-storage
+          helm package deployments/helm/jafari-storage -d dist
+      - name: Push to GHCR
+        if: env.PUBLISH == 'true'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm push dist/jafari-storage-*.tgz "$CHARTS"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chart
+          path: dist/*.tgz
+
+  release:
+    name: GitHub release
+    if: github.event_name == 'push'
+    needs: [version, binaries, image-tags, chart]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: archive-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: chart
+          path: dist
+      - name: Notes and checksums
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          awk -v v="$VERSION" '
+            index($0, "## [" v "]") == 1 { on = 1; next }
+            on && (/^## \[/ || /^\[[^]]+\]: /) { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          {
+            echo
+            echo "## Install"
+            echo
+            echo '```bash'
+            echo "docker run -d -p 9000:9000 -p 127.0.0.1:9001:9001 -v jafari-data:/var/lib/jafari/data \\"
+            echo "  -e JAFARI_ADMIN__LISTEN=0.0.0.0:9001 \\"
+            echo "  -e JAFARI_BOOTSTRAP__ADMIN_USERNAME=admin -e JAFARI_BOOTSTRAP__ADMIN_PASSWORD='choose-a-long-password' \\"
+            echo "  $IMAGE:$VERSION"
+            echo "helm install jafari $CHARTS/jafari-storage --version $VERSION"
+            echo '```'
+            echo
+            echo "Server archives for Linux x86_64 and aarch64 are attached (checksums in SHA256SUMS)."
+          } >> notes.md
+          (cd dist && cat ./*.sha256 > SHA256SUMS && rm ./*.sha256)
+          ls -l dist
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "Jafari Storage $VERSION" --notes-file notes.md dist/*

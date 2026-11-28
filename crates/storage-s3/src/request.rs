@@ -223,6 +223,7 @@ pub enum Operation {
     CompleteMultipartUpload,
     AbortMultipartUpload,
     ListParts,
+    RestoreObject,
     /// A bucket sub-resource we do not store yet; reads answer "not configured".
     UnconfiguredBucketSubresource(&'static str),
 }
@@ -281,7 +282,6 @@ const UNSUPPORTED_OBJECT: &[&str] = &[
     "retention",
     "legal-hold",
     "torrent",
-    "restore",
     "select",
     "attributes",
     "renameObject",
@@ -378,6 +378,7 @@ impl Operation {
                     Method::DELETE => Self::DeleteObject,
                     Method::POST if q.has("uploads") => Self::CreateMultipartUpload,
                     Method::POST if q.has("uploadId") => Self::CompleteMultipartUpload,
+                    Method::POST if q.has("restore") => Self::RestoreObject,
                     _ => return Err(not_allowed()),
                 }
             }
@@ -423,6 +424,7 @@ impl Operation {
             Self::CompleteMultipartUpload => "CompleteMultipartUpload",
             Self::AbortMultipartUpload => "AbortMultipartUpload",
             Self::ListParts => "ListParts",
+            Self::RestoreObject => "RestoreObject",
             Self::UnconfiguredBucketSubresource(_) => "GetBucketSubresource",
         }
     }
@@ -467,6 +469,8 @@ impl Operation {
             Self::DeleteObjectTagging => S3Action::DeleteObjectTagging,
             Self::AbortMultipartUpload => S3Action::AbortMultipartUpload,
             Self::ListParts => S3Action::ListMultipartUploadParts,
+            // Versioned or not (S3 has no separate version action).
+            Self::RestoreObject => S3Action::RestoreObject,
             Self::UnconfiguredBucketSubresource(_) => S3Action::ListBucket,
         }
     }
@@ -624,5 +628,15 @@ mod tests {
                 .unwrap(),
             Operation::UploadPartCopy
         );
+        assert_eq!(
+            id(Method::POST, "/b/k?restore&versionId=v1"),
+            Operation::RestoreObject
+        );
+        assert_eq!(
+            Operation::RestoreObject.action(&target("/b/k?restore&versionId=v1").query),
+            S3Action::RestoreObject
+        );
+        assert!(Operation::identify(&Method::GET, &target("/b/k?restore"), &h).is_ok());
+        assert!(Operation::identify(&Method::POST, &target("/b/k?select"), &h).is_err());
     }
 }

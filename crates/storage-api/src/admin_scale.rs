@@ -29,6 +29,7 @@ pub(super) fn routes() -> Router<Shared> {
     Router::new()
         .route("/admin/v1/cluster", get(cluster))
         .route("/admin/v1/cluster/nodes/{id}/state", post(node_state))
+        .route("/admin/v1/cluster/transcoding", get(transcoding))
         .route(
             "/admin/v1/backends",
             get(list_backends).post(create_backend),
@@ -136,6 +137,41 @@ async fn cluster(State(state): State<Shared>) -> Response {
             v
         }).collect::<Vec<_>>(),
         "locations": usage,
+    }))
+    .into_response()
+}
+
+/// Transcoding of existing blobs on this node: the policies in force, the
+/// blobs whose layout differs from them (by from → to layout, counted by
+/// the last complete sweep and the one in progress; with
+/// `cluster.transcode_paused` this is a dry run) and the work done.
+async fn transcoding(State(state): State<Shared>) -> Response {
+    let store = match placement(&state) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let config = store.config();
+    let erasure = &config.erasure;
+    let mut classes: Vec<(&String, String)> = erasure
+        .classes
+        .iter()
+        .map(|(class, policy)| (class, policy.to_string()))
+        .collect();
+    classes.sort();
+    let status = store.transcoding().snapshot();
+    Json(json!({
+        "cluster": config.cluster,
+        "node": config.node.id,
+        "policies": {
+            "default": erasure.default.to_string(),
+            "classes": classes
+                .into_iter()
+                .map(|(class, policy)| (class.clone(), json!(policy)))
+                .collect::<serde_json::Map<_, _>>(),
+            "replicas": config.replicas,
+            "minBytes": erasure.min_bytes,
+        },
+        "status": status,
     }))
     .into_response()
 }

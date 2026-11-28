@@ -72,6 +72,29 @@ impl Policy {
     }
 }
 
+impl Policy {
+    /// How durable the policy is, as a sort key (greater is stronger):
+    /// node losses survived first (`R − 1` for `R` replicas, `M` for
+    /// `ec:K+M`), then redundancy (stored bytes per byte: `R` against
+    /// `(K+M)/K`), then replicas before erasure coding (cheaper reads).
+    /// Distinct policies never tie, so the strongest of a set is unique.
+    pub fn durability(&self, replicas: usize) -> (u32, u64, bool) {
+        // Redundancy in parts per 2^20, exact enough to order K, M ≤ 64.
+        const SCALE: u64 = 1 << 20;
+        match *self {
+            Self::Replicas => {
+                let r = replicas.max(1) as u64;
+                ((r - 1) as u32, r * SCALE, true)
+            }
+            Self::Erasure { data, parity } => (
+                u32::from(parity),
+                u64::from(data + parity) * SCALE / u64::from(data),
+                false,
+            ),
+        }
+    }
+}
+
 impl std::fmt::Display for Policy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -122,6 +145,32 @@ impl ErasureSettings {
     /// Shards that must be stored before a write is acknowledged.
     pub fn write_quorum(&self, data: u16, parity: u16) -> u16 {
         data + self.write_extra.min(parity)
+    }
+
+    /// The policy an existing blob should have now. A blob is one set of
+    /// bytes whatever uses it (deduplication), so it gets the **most
+    /// durable** policy (see [`Policy::durability`]) among the storage
+    /// classes of the versions and uploads using it, renditions counting
+    /// as written without a class. Blobs whose stored size is below
+    /// `min_bytes` stay replicated, as at write time. `None` when nothing
+    /// uses the blob (it waits for garbage collection).
+    pub fn target(
+        &self,
+        classes: &[String],
+        renditions: bool,
+        stored_size: u64,
+        replicas: usize,
+    ) -> Option<Policy> {
+        let strongest = classes
+            .iter()
+            .map(|c| self.policy(Some(c)))
+            .chain(renditions.then(|| self.policy(None)))
+            .max_by_key(|p| p.durability(replicas))?;
+        Some(if stored_size < self.min_bytes {
+            Policy::Replicas
+        } else {
+            strongest
+        })
     }
 }
 
@@ -366,6 +415,53 @@ mod tests {
         assert_eq!(settings.write_quorum(4, 2), 5);
         settings.write_extra = 9;
         assert_eq!(settings.write_quorum(4, 2), 6, "capped at K + M");
+    }
+
+    #[test]
+    fn shared_blobs_take_the_most_durable_policy() {
+        let ec = |data, parity| Policy::Erasure { data, parity };
+        let stronger = |a: Policy, b: Policy, r| a.durability(r) > b.durability(r);
+        // Losses survived first.
+        assert!(stronger(ec(4, 2), Policy::Replicas, 2));
+        assert!(stronger(Policy::Replicas, ec(4, 2), 4));
+        assert!(stronger(ec(6, 3), ec(4, 2), 2));
+        // Then redundancy, then replicas over erasure coding.
+        assert!(stronger(ec(4, 2), ec(8, 2), 2));
+        assert!(stronger(Policy::Replicas, ec(4, 2), 3));
+        assert!(stronger(ec(2, 1), ec(4, 1), 2));
+        assert_eq!(ec(4, 2).durability(2), ec(4, 2).durability(2));
+
+        let mut s = ErasureSettings {
+            min_bytes: 1000,
+            ..ErasureSettings::default()
+        };
+        s.classes.insert("STANDARD_IA".into(), ec(4, 2));
+        s.classes.insert("GLACIER_IR".into(), ec(8, 3));
+        let classes = |list: &[&str]| list.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>();
+        assert_eq!(s.target(&[], false, 5000, 2), None, "unused");
+        assert_eq!(
+            s.target(&classes(&["STANDARD"]), false, 5000, 2),
+            Some(Policy::Replicas)
+        );
+        assert_eq!(s.target(&[], true, 5000, 2), Some(Policy::Replicas));
+        assert_eq!(
+            s.target(&classes(&["STANDARD", "STANDARD_IA"]), false, 5000, 2),
+            Some(ec(4, 2))
+        );
+        assert_eq!(
+            s.target(&classes(&["STANDARD", "STANDARD_IA"]), false, 5000, 3),
+            Some(Policy::Replicas),
+            "3 replicas: as many losses, more redundancy"
+        );
+        assert_eq!(
+            s.target(&classes(&["GLACIER_IR", "STANDARD_IA"]), true, 5000, 2),
+            Some(ec(8, 3))
+        );
+        assert_eq!(
+            s.target(&classes(&["GLACIER_IR"]), false, 999, 2),
+            Some(Policy::Replicas),
+            "small blobs stay replicated"
+        );
     }
 
     #[test]

@@ -11,3 +11,4 @@ node_modules/
 /console/dist
 /.build
 /.swiftpm
+/.dev-stand/

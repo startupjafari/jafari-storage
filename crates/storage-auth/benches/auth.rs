@@ -124,6 +124,8 @@ fn policy(c: &mut Criterion) {
         b.iter(|| {
             policy.evaluate(black_box(&RequestFacts {
                 access_key_id: None,
+                role_arn: None,
+                session_arn: None,
                 action: S3Action::GetObject,
                 resource: &resource,
                 source_ip: Some("10.1.2.3".parse().unwrap()),

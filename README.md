@@ -29,6 +29,8 @@ delivery, delta transfer), within the limits of the hardware it runs on
   `aws-chunked` streaming with trailers), verified as the payload streams.
   Secrets are sealed with AES-256-GCM. Roles and per-key bucket scopes are
   enforced, the admin plane is separate, and secrets never reach the logs.
+  STS `AssumeRoleWithWebIdentity` trades OpenID Connect tokens for
+  temporary credentials scoped to an RBAC role.
 * **Integrity first:** streaming writes are hashed with BLAKE3, fsynced and
   atomically placed behind a journal, with crash recovery on start-up.
   Verify-on-read refuses to serve corrupted bytes, and a throttled background
@@ -91,6 +93,12 @@ cargo build --release -p storage-server
 Data plane: `http://127.0.0.1:9000` (S3 and JTP). Control plane:
 `http://127.0.0.1:9001` (`/health/ready`, `/metrics`, `/admin/v1/*`).
 
+To try every feature with data already in place, start the local demo stand
+instead: `scripts/dev-stand.sh start && scripts/dev-seed.sh` (a primary
+node, an archive node as tiering backend, SSO and STS through a mock OIDC
+provider, and a few hundred seeded objects; see
+[DEVELOPMENT.md](DEVELOPMENT.md#local-demo-stand)).
+
 ### Use it from S3 clients
 
 AWS CLI:
@@ -142,6 +150,23 @@ See each SDK's README in [sdks/](sdks/).
 
 ### Docker
 
+The image is published for linux/amd64 and linux/arm64 as
+`ghcr.io/startupjafari/jafari-storage` (tags `X.Y.Z` and `latest`):
+
+```bash
+docker run -d --name jafari-storage -p 9000:9000 -p 127.0.0.1:9001:9001 \
+  -v jafari-data:/var/lib/jafari/data \
+  -e JAFARI_ADMIN__LISTEN=0.0.0.0:9001 \
+  -e JAFARI_BOOTSTRAP__ADMIN_USERNAME=admin \
+  -e JAFARI_BOOTSTRAP__ADMIN_PASSWORD='choose-a-long-password' \
+  -e JAFARI_BOOTSTRAP__ROOT_ACCESS_KEY=JSROOTKEY0000000001 \
+  -e JAFARI_BOOTSTRAP__ROOT_SECRET_KEY='choose-a-40-character-secret-key-0000000' \
+  ghcr.io/startupjafari/jafari-storage:latest
+# S3 on http://localhost:9000, the console on http://127.0.0.1:9001/console/
+```
+
+Or with Compose:
+
 ```bash
 cp .env.example .env    # set real secrets
 docker compose -f deployments/compose/docker-compose.yml --env-file .env up -d
@@ -156,9 +181,12 @@ external PostgreSQL (`cluster.enabled=true`), with optional TLS
 NetworkPolicy and `helm test`:
 
 ```bash
-helm install storage deployments/helm/jafari-storage --namespace storage --create-namespace
+helm install storage oci://ghcr.io/startupjafari/charts/jafari-storage \
+  --namespace storage --create-namespace
 helm test storage -n storage
 ```
+
+(or `helm install storage deployments/helm/jafari-storage …` from a checkout).
 
 A minimal kustomize base for a single node is in
 [deployments/kubernetes](deployments/kubernetes/README.md).
@@ -194,8 +222,11 @@ and key. Every key is documented in [config/default.toml](config/default.toml).
 
 ```bash
 JAFARI_SERVER__LISTEN=0.0.0.0:9000
-JAFARI_ADMIN__TOKEN=…                      # enables /admin/v1 (break-glass once OIDC is set up)
+JAFARI_ADMIN__TOKEN=…                      # enables /admin/v1 (break-glass once accounts or OIDC are set up)
+JAFARI_BOOTSTRAP__ADMIN_USERNAME=admin     # first admin account (username + password sign-in), bound to `admin`
+JAFARI_BOOTSTRAP__ADMIN_PASSWORD=…         # 12-256 characters; or: jafari-storage admin-user create
 JAFARI_ADMIN__OIDC__ENABLED=true           # sign-in through OpenID Connect, roles from bindings ([admin.oidc])
+JAFARI_STS__ENABLED=true                   # AssumeRoleWithWebIdentity on the data plane ([sts])
 JAFARI_BOOTSTRAP__ROOT_ACCESS_KEY=…        # optional bootstrap owner key
 JAFARI_BOOTSTRAP__ROOT_SECRET_KEY=…
 JAFARI_SECURITY__MASTER_KEY=…              # base64, 32 bytes (else a key file is generated)

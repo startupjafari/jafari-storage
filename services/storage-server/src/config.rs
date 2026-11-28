@@ -14,7 +14,10 @@ use serde::{Deserialize, Serialize};
 
 #[path = "config_scale.rs"]
 mod scale;
-pub use scale::{CacheConfig, ClusterConfig, PortableConfig, SearchSection};
+pub use scale::{CacheConfig, ClusterConfig, PortableConfig, RestoreConfig, SearchSection};
+#[path = "config_sts.rs"]
+mod sts;
+pub use sts::StsConfig;
 #[path = "config_telemetry.rs"]
 mod telemetry;
 pub use telemetry::TelemetryConfig;
@@ -63,7 +66,12 @@ pub struct Config {
     /// S3 storage classes accepted besides `STANDARD` and where their data
     /// lives: `"local"`, `"off"` or the name of a registered backend.
     pub storage_classes: std::collections::BTreeMap<String, String>,
+    /// S3 RestoreObject: classes that must be restored before reads, and
+    /// the restore worker.
+    pub restore: RestoreConfig,
     pub telemetry: TelemetryConfig,
+    /// Temporary credentials for OpenID Connect identities (data plane).
+    pub sts: StsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,9 +147,12 @@ pub struct AdminConfig {
     /// Control-plane listener. Keep it on loopback or a private network.
     pub listen: String,
     /// Static bearer token for `/admin/v1` with every permission
-    /// (break-glass). Unset it to allow OpenID Connect sign-in only; with
-    /// neither, the admin API is disabled.
+    /// (break-glass). Unset it to allow OpenID Connect or admin account
+    /// sign-in only; with none of them, the admin API is disabled.
     pub token: Option<Secret>,
+    /// Lifetime of a session opened with an admin account's username and
+    /// password (OIDC sessions use `admin.oidc.session_ttl_secs`).
+    pub session_ttl_secs: u64,
     /// Native TLS for the control plane (when it is not on loopback).
     pub tls: TlsConfig,
     /// Built web console (`console/dist`) served under `/console/`.
@@ -705,6 +716,10 @@ pub struct BootstrapConfig {
     /// Owner credentials provisioned on start if the key does not exist yet.
     pub root_access_key: Option<String>,
     pub root_secret_key: Option<Secret>,
+    /// Admin account created on start, bound to the built-in `admin` role,
+    /// when no admin account exists yet (never overwrites one).
+    pub admin_username: Option<String>,
+    pub admin_password: Option<Secret>,
 }
 
 impl Default for Config {
@@ -724,6 +739,7 @@ impl Default for Config {
                 enabled: true,
                 listen: "127.0.0.1:9001".into(),
                 token: None,
+                session_ttl_secs: 12 * 3600,
                 tls: TlsConfig::default(),
                 console_dir: None,
                 oidc: OidcConfig::default(),
@@ -798,7 +814,9 @@ impl Default for Config {
             search: SearchSection::default(),
             portable: PortableConfig::default(),
             storage_classes: scale::default_storage_classes(),
+            restore: RestoreConfig::default(),
             telemetry: TelemetryConfig::default(),
+            sts: StsConfig::default(),
         }
     }
 }
@@ -931,6 +949,21 @@ impl Config {
         if self.bootstrap.root_access_key.is_some() != self.bootstrap.root_secret_key.is_some() {
             bail!("bootstrap.root_access_key and bootstrap.root_secret_key must be set together");
         }
+        if self.bootstrap.admin_username.is_some() != self.bootstrap.admin_password.is_some() {
+            bail!("bootstrap.admin_username and bootstrap.admin_password must be set together");
+        }
+        if let (Some(username), Some(password)) = (
+            &self.bootstrap.admin_username,
+            &self.bootstrap.admin_password,
+        ) {
+            let username = storage_core::admin_users::normalize_username(username)
+                .map_err(|e| anyhow::anyhow!("bootstrap.admin_username: {e}"))?;
+            storage_auth::passwords::check_policy(&username, password.expose())
+                .map_err(|e| anyhow::anyhow!("bootstrap.admin_password: {e}"))?;
+        }
+        if !(60..=7 * 24 * 3600).contains(&self.admin.session_ttl_secs) {
+            bail!("admin.session_ttl_secs must be 60-604800");
+        }
         if self.limits.auth_failure_threshold > 0
             && (self.limits.auth_failure_window_secs == 0
                 || self.limits.auth_failure_block_secs == 0)
@@ -943,6 +976,7 @@ impl Config {
             bail!("admin.token must be at least 16 characters");
         }
         self.admin.oidc.validate()?;
+        self.sts.validate()?;
         self.server.tls.settings().context("server.tls")?;
         self.admin.tls.settings().context("admin.tls")?;
         let encryption = &self.encryption;
@@ -1038,6 +1072,25 @@ mod tests {
         let rendered = format!("{config:?}");
         assert!(!rendered.contains("super-secret"));
         assert!(rendered.contains("<redacted>"));
+    }
+
+    #[test]
+    fn bootstrap_admin_account_is_checked_and_redacted() {
+        let mut config = Config::default();
+        config.bootstrap.admin_username = Some("Admin".into());
+        assert!(config.validate().is_err(), "both or neither");
+        config.bootstrap.admin_password = Some(Secret::new("short"));
+        assert!(config.validate().is_err(), "password policy");
+        config.bootstrap.admin_password = Some(Secret::new("admin"));
+        assert!(config.validate().is_err());
+        config.bootstrap.admin_password = Some(Secret::new("a long dev password"));
+        config.validate().unwrap();
+        assert!(!format!("{config:?}").contains("long dev"));
+        config.bootstrap.admin_username = Some("no spaces allowed".into());
+        assert!(config.validate().is_err());
+        config.bootstrap.admin_username = Some("admin".into());
+        config.admin.session_ttl_secs = 10;
+        assert!(config.validate().is_err());
     }
 
     #[test]
@@ -1150,5 +1203,23 @@ mod tests {
             .storage_classes
             .insert("STANDARD_IA".into(), "ec:4+2".into());
         assert!(config.validate().is_err(), "policy for a class that is off");
+    }
+
+    #[test]
+    fn restore_required_classes() {
+        let config = Config::default();
+        let classes = config.storage_classes().unwrap();
+        assert!(!classes.requires_restore("GLACIER"), "instant by default");
+        let mut config = Config::default();
+        config.restore.required_classes = vec!["glacier".into(), "DEEP_ARCHIVE".into()];
+        config.validate().unwrap();
+        let classes = config.storage_classes().unwrap();
+        assert!(classes.requires_restore("GLACIER"));
+        assert!(classes.requires_restore("DEEP_ARCHIVE"));
+        for bad in ["GLACIER_IR", "STANDARD", "COLD"] {
+            let mut config = Config::default();
+            config.restore.required_classes = vec![bad.into()];
+            assert!(config.validate().is_err(), "{bad}");
+        }
     }
 }

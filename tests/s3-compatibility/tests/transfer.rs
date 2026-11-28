@@ -96,6 +96,110 @@ async fn delta_uploads_send_only_new_chunks() {
     assert!(down.reused_bytes > 1_000_000);
 }
 
+/// The sum of the `/metrics` samples `name{…}` carrying every label.
+fn sample(metrics: &str, name: &str, labels: &[(&str, &str)]) -> f64 {
+    metrics
+        .lines()
+        .filter(|l| l.starts_with(&format!("{name}{{")))
+        .filter(|l| {
+            labels
+                .iter()
+                .all(|(k, v)| l.contains(&format!("{k}=\"{v}\"")))
+        })
+        .filter_map(|l| l.rsplit(' ').next())
+        .map(|v| v.parse::<f64>().unwrap())
+        .sum()
+}
+
+#[tokio::test]
+async fn delta_commits_export_reuse_metrics() {
+    let node = TestNode::start().await;
+    node.bucket("dbs").await;
+    let client = sdk(&node);
+    // Only this test uses the `database` family, so the global recorder's
+    // values are exact.
+    let options = WriteOptions {
+        content_type: Some("application/vnd.sqlite3".into()),
+        ..Default::default()
+    };
+    let v1 = cdc::test_data(21, 1_200_000);
+    let first = client
+        .upload_delta("dbs", "app.db", &v1, &options)
+        .await
+        .unwrap();
+    let mut v2 = v1.clone();
+    v2[300_000..300_064].copy_from_slice(&[0x5A; 64]);
+    let second = client
+        .upload_delta("dbs", "app.db", &v2, &options)
+        .await
+        .unwrap();
+    assert!(second.uploaded_chunks < second.chunks);
+
+    let metrics = reqwest::get(format!("{}/metrics", node.admin))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let db = ("family", "database");
+    let value = |name: &str, labels: &[(&str, &str)]| sample(&metrics, name, labels);
+    assert_eq!(
+        value("jafari_delta_bytes_total", &[db, ("kind", "uploaded")]),
+        (first.uploaded_bytes + second.uploaded_bytes) as f64
+    );
+    assert_eq!(
+        value("jafari_delta_bytes_total", &[db, ("kind", "reused")]),
+        (v2.len() as u64 - second.uploaded_bytes) as f64
+    );
+    assert_eq!(
+        value(
+            "jafari_delta_commit_chunks_total",
+            &[db, ("kind", "uploaded")]
+        ),
+        (first.uploaded_chunks + second.uploaded_chunks) as f64
+    );
+    assert_eq!(
+        value(
+            "jafari_delta_commit_chunks_total",
+            &[db, ("kind", "reused")]
+        ),
+        (second.chunks - second.uploaded_chunks) as f64
+    );
+    assert_eq!(
+        value("jafari_delta_commits_total", &[db, ("update", "false")]),
+        1.0
+    );
+    assert_eq!(
+        value("jafari_delta_commits_total", &[db, ("update", "true")]),
+        1.0
+    );
+    // The edit reused most of the object; the first upload nothing.
+    let update = ("update", "true");
+    assert_eq!(value("jafari_delta_reuse_ratio_count", &[db, update]), 1.0);
+    assert_eq!(
+        value(
+            "jafari_delta_reuse_ratio_bucket",
+            &[db, update, ("le", "0.5")]
+        ),
+        0.0
+    );
+    assert_eq!(
+        value(
+            "jafari_delta_reuse_ratio_bucket",
+            &[db, update, ("le", "1")]
+        ),
+        1.0
+    );
+    assert_eq!(
+        value(
+            "jafari_delta_reuse_ratio_bucket",
+            &[db, ("update", "false"), ("le", "0")]
+        ),
+        1.0
+    );
+    assert_eq!(value("jafari_delta_object_bytes_count", &[db]), 2.0);
+}
+
 #[tokio::test]
 async fn chunks_are_verified_and_scoped() {
     let node = TestNode::start().await;

@@ -92,6 +92,8 @@ pub struct GetObjectOutput {
     pub range: Option<ByteRange>,
     pub content_length: u64,
     pub body: ByteStream,
+    /// Restore of an archived version (`x-amz-restore`).
+    pub restore: Option<crate::restore::RestoreState>,
 }
 
 #[derive(Debug, Clone)]
@@ -100,6 +102,8 @@ pub struct HeadObjectOutput {
     pub version: ObjectVersion,
     pub range: Option<ByteRange>,
     pub content_length: u64,
+    /// Restore of an archived version (`x-amz-restore`).
+    pub restore: Option<crate::restore::RestoreState>,
 }
 
 #[derive(Debug, Clone)]
@@ -232,7 +236,7 @@ impl StorageCore {
 
     /// Resolve the version addressed by a read request, applying S3's
     /// delete-marker semantics.
-    async fn resolve_version(
+    pub(crate) async fn resolve_version(
         &self,
         bucket: &Bucket,
         key: &str,
@@ -284,11 +288,13 @@ impl StorageCore {
             .evaluate(&version.etag, version.last_modified)?;
         let range = input.range.map(|r| r.resolve(version.size)).transpose()?;
         let content_length = range.map_or(version.size, |r| r.len());
+        let restore = self.restore_state(&version).await?;
         Ok(HeadObjectOutput {
             bucket,
             version,
             range,
             content_length,
+            restore,
         })
     }
 
@@ -298,19 +304,21 @@ impl StorageCore {
         input: GetObjectInput,
     ) -> Result<GetObjectOutput> {
         let head = self.head_object(ctx, &input).await?;
-        let body = self.open_version(&head.version, head.range)?;
+        self.check_readable(&head.version, head.restore.as_ref())?;
+        let body = self.open_version(&head.version, head.range).await?;
         Ok(GetObjectOutput {
             bucket: head.bucket,
             version: head.version,
             range: head.range,
             content_length: head.content_length,
             body,
+            restore: head.restore,
         })
     }
 
     /// Build a lazy stream over the version's segments, restricted to `range`.
     /// Segment files are opened one at a time as the client consumes data.
-    pub fn open_version(
+    pub async fn open_version(
         &self,
         version: &ObjectVersion,
         range: Option<ByteRange>,
@@ -361,13 +369,21 @@ impl StorageCore {
         }
         let store = self.blobs.clone();
         let verify = self.limits.verify_on_read;
-        let stream = futures::stream::iter(plan)
+        let mut plan = plan.into_iter();
+        // Open the first segment before the caller answers: a blob with no
+        // reachable copy then fails the request (503) instead of a 200 whose
+        // body is cut off after the headers. Later segments open lazily.
+        let first = match plan.next() {
+            Some((segment, sub)) => Some(store.open(&segment, sub, verify).await?),
+            None => None,
+        };
+        let rest = futures::stream::iter(plan)
             .then(move |(segment, sub)| {
                 let store = store.clone();
                 async move { store.open(&segment, sub, verify).await }
             })
             .try_flatten();
-        Ok(Box::pin(stream))
+        Ok(Box::pin(futures::stream::iter(first).flatten().chain(rest)))
     }
 
     // -----------------------------------------------------------------------
@@ -439,6 +455,9 @@ impl StorageCore {
                 StorageError::NotModified { .. } => StorageError::PreconditionFailed,
                 other => other,
             })?;
+        // An archived source that must be restored first is not copied
+        // (even when only its class would change), as in S3.
+        self.ensure_readable(&source).await?;
         Ok(source)
     }
 

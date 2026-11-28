@@ -466,7 +466,7 @@ impl StorageCore {
         if version.size > max_bytes {
             return Err(StorageError::EntityTooLarge { max: max_bytes });
         }
-        let mut stream = self.open_version(version, None)?;
+        let mut stream = self.open_version(version, None).await?;
         let mut file = tokio::fs::File::create(path).await?;
         while let Some(chunk) = futures::StreamExt::next(&mut stream).await {
             file.write_all(&chunk?).await?;

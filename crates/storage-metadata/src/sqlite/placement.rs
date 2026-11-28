@@ -8,10 +8,11 @@ use sqlx::sqlite::SqliteRow;
 use sqlx::{AssertSqlSafe, Row};
 use storage_core::errors::{Result, StorageError};
 use storage_core::ports::{
-    BackendRecord, BlobLocation, BlobTierRefs, ErasureBlob, ErasureLayout, LocatedBlob, Location,
-    LocationHealth, LocationState, LocationUsage, MAX_HEALTH_LOCATIONS, MigrationMode,
-    MigrationProgress, MigrationRecord, MigrationState, NodeInfo, NodeState, PlacementStore,
-    ShardCandidate, ShardLocation, TierMove, TransitionVersion, VersionBlobs, VersionHealthFacts,
+    BackendRecord, BlobLocation, BlobTierRefs, ErasureBlob, ErasureLayout, LayoutCandidate,
+    LocatedBlob, Location, LocationHealth, LocationState, LocationUsage, MAX_HEALTH_LOCATIONS,
+    MigrationMode, MigrationProgress, MigrationRecord, MigrationState, NodeInfo, NodeState,
+    PlacementStore, ShardCandidate, ShardLocation, TierMove, TransitionVersion, VersionBlobs,
+    VersionHealthFacts,
 };
 use storage_core::types::{BlobId, BlobRecord, BucketId, TenantId};
 
@@ -494,6 +495,31 @@ impl PlacementStore for SqliteMetadataStore {
             .await
     }
 
+    async fn layout_candidates(
+        &self,
+        after: Option<&BlobId>,
+        limit: u32,
+    ) -> Result<Vec<LayoutCandidate>> {
+        self.ec_layout_candidates(after, limit).await
+    }
+
+    async fn switch_to_shards(
+        &self,
+        blob_id: &BlobId,
+        layout: &ErasureLayout,
+    ) -> Result<Option<Vec<Location>>> {
+        self.ec_switch_to_shards(blob_id, layout).await
+    }
+
+    async fn switch_to_copies(
+        &self,
+        blob_id: &BlobId,
+        layout: &ErasureLayout,
+        min_copies: u32,
+    ) -> Result<Option<Vec<ShardLocation>>> {
+        self.ec_switch_to_copies(blob_id, layout, min_copies).await
+    }
+
     async fn try_lease(&self, name: &str, holder: &str, ttl: std::time::Duration) -> Result<bool> {
         let now = now_ms();
         let expires = now + ttl.as_millis() as i64;
@@ -509,6 +535,16 @@ impl PlacementStore for SqliteMetadataStore {
         .execute(&self.writer)
         .await
         .map_err(db)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn release_lease(&self, name: &str, holder: &str) -> Result<bool> {
+        let done = sqlx::query("DELETE FROM leases WHERE name = ? AND holder = ?")
+            .bind(name)
+            .bind(holder)
+            .execute(&self.writer)
+            .await
+            .map_err(db)?;
         Ok(done.rows_affected() > 0)
     }
 
@@ -889,7 +925,20 @@ impl PlacementStore for SqliteMetadataStore {
         .fetch_one(&self.reader)
         .await
         .map_err(db)?;
-        Ok(BlobTierRefs { classes, other })
+        let restored: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM version_segments s
+                              JOIN object_restores r ON r.version_seq = s.version_seq
+                            WHERE s.blob_id = ?)",
+        )
+        .bind(blob_id.as_str())
+        .fetch_one(&self.reader)
+        .await
+        .map_err(db)?;
+        Ok(BlobTierRefs {
+            classes,
+            other,
+            restored,
+        })
     }
 }
 

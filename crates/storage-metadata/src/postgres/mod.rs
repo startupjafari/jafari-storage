@@ -163,10 +163,13 @@ macro_rules! write_tx {
     }};
 }
 
+mod admin_users;
 mod erasure;
 mod placement;
 mod rbac;
+mod restore;
 mod search;
+mod sts;
 
 impl PgMetadataStore {
     pub async fn open(config: PgConfig) -> Result<Self> {

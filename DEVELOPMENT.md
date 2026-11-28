@@ -65,14 +65,39 @@ no PostgreSQL. `crates/storage-cluster/tests/erasure.rs` does the same for
 erasure coding (`ec:4+2` over eight nodes in four zones: degraded and
 range reads, corrupt shards, repair, draining, write quorum) on SQLite,
 and again on PostgreSQL when `JAFARI_TEST_POSTGRES_URL` is set.
+`crates/storage-cluster/tests/transcode.rs` changes durability policies
+under existing blobs (replicas ⇄ `ec:4+2`, `ec:4+2` → `ec:6+3`, shared
+blobs, small blobs), with a shard target failing, a crash before the
+switch (`TranscodeOptions::stop_before_switch`), a restart and a node
+loss in between, on both backends the same way.
 
 ### Console
 
 ```bash
 cd console && npm ci
 JAFARI_ADMIN_URL=http://127.0.0.1:9001 npm run dev   # proxies /admin to a running node
-npm test && npm run build                            # dist/ is what the server serves
+npm run lint && npm test && npm run build           # dist/ is what the server serves
+npm run format                                       # prettier, StudentHub's settings
 ```
+
+To sign in with a username and password locally, let the node create the
+first admin account (bound to the built-in `admin` role) on start-up; it
+is created only while no admin account exists:
+
+```bash
+JAFARI_BOOTSTRAP__ADMIN_USERNAME=admin JAFARI_BOOTSTRAP__ADMIN_PASSWORD='dev password 123' \
+  cargo run -- --config config/development.toml serve
+# or, any time (password from stdin or a prompt):
+echo 'another password 1' | cargo run -- --config config/development.toml admin-user create ops --role viewer
+cargo run -- --config config/development.toml admin-user list
+```
+
+Argon2id is slow when unoptimized, so `argon2` and `blake2` are built with
+`opt-level = 3` in the dev profile.
+
+The console is built from StudentHub's design system and components; read
+[console/README.md](console/README.md) ("Design system" and "Layout")
+before adding a screen.
 
 ### SDKs
 
@@ -109,6 +134,88 @@ from `values.config`, whose keys mirror `config/default.toml`: when you add,
 rename or remove a config key, check the chart's `values.yaml`,
 `values.schema.json` and the managed/secret key lists in
 `templates/_helpers.tpl` (the server rejects unknown keys).
+
+`scripts/kind-smoke.sh` installs the chart into a real cluster: it builds
+the image from `deployments/docker/Dockerfile`, creates a
+[kind](https://kind.sigs.k8s.io) cluster (control plane + two workers),
+and runs a standalone release (restricted Pod Security Standard, `helm
+test`, AWS CLI smoke with multipart and presigned URLs through a
+port-forward, `/health/ready`, `/metrics`, an upgrade that must keep the
+generated secrets and the master key, uninstall + reinstall on the kept
+Secret and PVC) and a three-pod cluster release on an in-cluster
+PostgreSQL (NetworkPolicy with restricted egress, cross-pod reads, a
+deleted pod rejoining, reads and writes with one kind node paused). It
+needs docker, kind, kubectl, helm, curl and openssl, takes about 5 minutes
+plus the image build, and deletes the cluster at the end:
+
+```bash
+scripts/kind-smoke.sh                                         # build + test
+SKIP_BUILD=1 IMAGE=jafari-storage:dev KEEP=1 scripts/kind-smoke.sh  # reuse an image, keep the cluster
+```
+
+The `Kind` workflow runs it on demand (`workflow_dispatch`).
+
+## Local demo stand
+
+Two scripts bring up a stand where every console screen has data to look
+at and every feature can be tried by hand. Everything listens on
+127.0.0.1 with fixed, public development credentials; data, logs and pids
+live in `.dev-stand/` (git-ignored).
+
+```bash
+scripts/dev-stand.sh start     # build (SKIP_BUILD=1 to skip), start, wait for /health/ready
+scripts/dev-seed.sh            # seed through S3, JTP and the admin API (safe to re-run)
+scripts/dev-stand.sh status    # URLs, pids and every credential
+scripts/dev-stand.sh stop      # or: restart, reset (stop and delete .dev-stand/), logs [node]
+```
+
+| What | Where | Notes |
+|---|---|---|
+| primary | S3/JTP `:9000`, console `http://127.0.0.1:9001/console/` | encryption (local KEKs), `GLACIER` and `DEEP_ARCHIVE` on the archive node, `DEEP_ARCHIVE` restore-required, SSO and STS, short maintenance intervals |
+| archive | S3 `:9300`, console `:9301` | second node, registered by the seed as Portable Objects backend `archive` (jurisdiction `eu-archive`) |
+| OIDC mock | `http://127.0.0.1:8090/jafari` | `ghcr.io/navikt/mock-oauth2-server` in Docker; `DEV_STAND_OIDC=0` skips it |
+
+Console sign-in: `admin` / `jafari-admin-2026` or the admin token
+`dev-admin-token-change-me`; the seed adds `operator`, `auditor`, `viewer`,
+`maria` (custom role `media-editor`), `backup-bot` and a disabled
+`contractor`, all with password `jafari-demo-2026`. "Mock SSO (dev)" accepts
+any username; the login form's claims field picks the groups, e.g.
+`{"groups":["jafari-auditors"]}` (without claims: `jafari-admins` → admin).
+
+The seed creates seven buckets (versioning on/suspended/off, CORS, bucket
+policies with Allow and Deny, lifecycle rules with expirations and
+transitions, quotas, a residency rule), about 300 objects (documents in
+English and Russian for search, invoices with tags and metadata, images and a
+video with intents, versions and a delete marker, a 64 MiB multipart object,
+UploadPartCopy, `STANDARD_IA`, `GLACIER` and `DEEP_ARCHIVE` objects with one
+restore), access keys of every role (one scoped, one disabled), roles and
+bindings, intent policy versions, object relations, delta and resumable
+uploads, a KEK rotation, a copy migration to the archive node, lifecycle,
+reindex, reconciliation and scrub runs, cache traffic, denied requests and an
+STS session. Its summary (and `.dev-stand/seed-credentials.txt`) lists the
+generated keys. One-off steps are recorded in `.dev-stand/seed-state/`;
+`scripts/dev-seed.sh --force` repeats them.
+
+STS with a token from the mock (client credentials carry `aud` `jafari-sts`
+and group `jafari-ci`, which may assume `read-only` and `media-editor`):
+
+```bash
+TOKEN=$(curl -s http://127.0.0.1:8090/jafari/token -d grant_type=client_credentials \
+  -d client_id=ci -d client_secret=ci | jq -r .access_token)
+curl "http://127.0.0.1:9000/?Action=AssumeRoleWithWebIdentity&Version=2011-06-15&RoleArn=media-editor&RoleSessionName=me&WebIdentityToken=$TOKEN"
+```
+
+`scripts/dev-stand.sh cluster-start` adds a three-node cluster on PostgreSQL
+(container `jafari-pg`, database `jafari_devstand`): zones a/b/c, replicas
+2, write quorum 2, `STANDARD_IA` as `ec:2+1`; S3 on 9400/9410/9420, consoles
+on 9401/9411/9421 (port 9400 is also the SDK end-to-end server's; run one at
+a time). `cluster-stop` stops it. `scripts/dev-stand.sh config <node>` prints
+a node's effective configuration and `scripts/dev-stand.sh cli <node> <command>`
+runs a CLI command with its settings (e.g. `cli primary verify`).
+
+To keep the stand's data in another checkout (e.g. when the scripts run from
+a worktree), set `JAFARI_STAND_ROOT=<checkout>`: `.dev-stand/`,
+`console/dist` and `target/` are then taken from there.
 
 ## Where things live
 
@@ -190,6 +297,7 @@ feed untrusted bytes through the same parsers a request takes:
 | `request_headers` | routing (`Target::from_request`: path and virtual-hosted style via `Host`, `Operation::identify`), ranges, copy-source ranges, conditional and metadata headers |
 | `bucket_policy` | bucket policy parsing and evaluation |
 | `post_policy` | browser POST policy decoding, conditions and signature fields |
+| `sts_request` | STS `AssumeRoleWithWebIdentity` form decoding, parameter validation and `RoleArn` parsing |
 
 ```bash
 rustup toolchain install nightly --profile minimal
