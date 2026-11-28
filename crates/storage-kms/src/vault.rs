@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 use storage_core::errors::{Result, StorageError};
 use storage_core::ports::KeyProvider;
 use storage_core::types::WrappedKey;
+use tracing::Instrument as _;
 
 #[derive(Clone)]
 pub struct VaultConfig {
@@ -110,7 +111,7 @@ impl VaultTransit {
     ) -> Result<Value> {
         let mut request = self
             .http
-            .request(method, self.url(path))
+            .request(method.clone(), self.url(path))
             .header("X-Vault-Token", &self.config.token);
         if let Some(ns) = &self.config.namespace {
             request = request.header("X-Vault-Namespace", ns);
@@ -118,8 +119,31 @@ impl VaultTransit {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let response = request.send().await.map_err(|e| err(e.to_string()))?;
+        // Client span: method and status only (no paths, tokens or keys).
+        let span = tracing::info_span!(
+            "vault request",
+            otel.name = %format_args!("vault {method}"),
+            otel.kind = "client",
+            otel.status_code = tracing::field::Empty,
+            http.response.status_code = tracing::field::Empty,
+        );
+        let sent = async {
+            request
+                .headers(storage_telemetry::current_headers())
+                .send()
+                .await
+        }
+        .instrument(span.clone())
+        .await;
+        let response = sent.map_err(|e| {
+            span.record("otel.status_code", "error");
+            err(e.to_string())
+        })?;
         let status = response.status();
+        span.record("http.response.status_code", status.as_u16());
+        if !status.is_success() {
+            span.record("otel.status_code", "error");
+        }
         let text = response.text().await.map_err(|e| err(e.to_string()))?;
         if !status.is_success() {
             // Vault error bodies never contain key material.

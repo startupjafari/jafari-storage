@@ -7,6 +7,7 @@ use futures::TryStreamExt;
 use storage_core::errors::{Result, StorageError};
 use storage_core::ports::ReadRange;
 use storage_core::types::{BlobId, ByteStream};
+use tracing::Instrument as _;
 
 use crate::auth;
 
@@ -53,8 +54,32 @@ impl PeerClient {
         node: &str,
         builder: reqwest::RequestBuilder,
     ) -> Result<reqwest::Response> {
-        let response = builder.send().await.map_err(|e| unavailable(node, e))?;
+        // A client span per call; the peer continues the trace from the
+        // propagated `traceparent`. The span ends with the response head.
+        let span = tracing::info_span!(
+            "cluster request",
+            otel.kind = "client",
+            otel.status_code = tracing::field::Empty,
+            jafari.peer_node = node,
+            http.response.status_code = tracing::field::Empty,
+        );
+        let sent = async {
+            builder
+                .headers(storage_telemetry::current_headers())
+                .send()
+                .await
+        }
+        .instrument(span.clone())
+        .await;
+        let response = sent.map_err(|e| {
+            span.record("otel.status_code", "error");
+            unavailable(node, e)
+        })?;
         let status = response.status();
+        span.record("http.response.status_code", status.as_u16());
+        if status.is_server_error() {
+            span.record("otel.status_code", "error");
+        }
         if status.is_success() {
             return Ok(response);
         }

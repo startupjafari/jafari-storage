@@ -80,6 +80,11 @@ pub struct S3State {
     pub config: S3Config,
 }
 
+/// The S3 operation that produced a response (a response extension; the
+/// request span is named after it).
+#[derive(Debug, Clone, Copy)]
+pub struct OperationName(pub &'static str);
+
 /// Build the S3 router. Mount it as the *fallback* of the data-plane router so
 /// that protocol prefixes (`/jtp/...`) take precedence.
 pub fn router(state: Arc<S3State>) -> Router {
@@ -138,6 +143,16 @@ pub async fn handle(State(state): State<Arc<S3State>>, request: Request<Body>) -
         Err(err) => ("Unknown", Err(err)),
     };
 
+    // The request span (see storage-api's tracing) learns the operation and
+    // the bucket — never the key, which can hold personal data.
+    let span = tracing::Span::current();
+    if !span.is_disabled() {
+        span.record("s3.operation", operation);
+        if let Some(bucket) = &cors_bucket {
+            span.record("aws.s3.bucket", bucket.as_str());
+        }
+    }
+
     let mut response = match result {
         Ok(response) => response,
         Err(err) => {
@@ -160,6 +175,7 @@ pub async fn handle(State(state): State<Arc<S3State>>, request: Request<Body>) -
         )
         .await;
     }
+    response.extensions_mut().insert(OperationName(operation));
     let headers = response.headers_mut();
     if let Ok(value) = HeaderValue::from_str(&request_id) {
         headers.insert("x-amz-request-id", value.clone());
