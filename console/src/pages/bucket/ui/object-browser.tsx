@@ -4,10 +4,10 @@ import { getRouteApi } from '@tanstack/react-router'
 import { ChevronLeft, ChevronRight, File, Folder, FolderOpen, RefreshCw, X } from 'lucide-react'
 import { api, keys } from 'shared/api/endpoints'
 import type { ObjectDetail } from 'shared/api/types'
-import { SectionPanel } from 'shared/ui/section-panel'
-import { Badge, type BadgeVariant } from 'shared/ui/badge'
-import { Button } from 'shared/ui/button'
-import { EmptyState } from 'shared/ui/empty-state'
+import { SectionPanel } from 'shared/ui/legacy/section-panel'
+import { Badge, type BadgeVariant } from 'shared/ui/legacy/badge'
+import { Button } from 'shared/ui/legacy/button'
+import { EmptyState } from 'shared/ui/legacy/empty-state'
 import {
   Table,
   TableBody,
@@ -16,9 +16,9 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from 'shared/ui/table'
-import { QueryView } from 'shared/ui/query-state'
-import { Bytes, Code, Facts, None, RelativeTime } from 'shared/ui/legacy-data'
+} from 'shared/ui/legacy/table'
+import { QueryView } from 'shared/ui/legacy/query-state'
+import { Bytes, Code, Facts, None, RelativeTime } from 'shared/ui/legacy/legacy-data'
 import { formatBytes } from 'shared/lib/format'
 import { useI18n } from 'shared/i18n'
 import { cn } from 'shared/lib/utils'

@@ -1,10 +1,10 @@
 import { useId } from 'react'
-import { cn } from 'shared/lib/utils'
+import { cn } from '../lib/utils'
 
 export type FlagCode = 'ru' | 'kz' | 'en'
 
-// StudentHub's flags (shared/ui/flag.tsx): inline SVG, because emoji flags do not render
-// on Windows (Chrome draws the letter code). A rounded ~4:3 tile.
+// Инлайн-SVG флаги: emoji-флаги на Windows не отображаются (Chrome рисует буквенный код),
+// поэтому рисуем векторно — одинаково во всех ОС. Скруглённый прямоугольник ~4:3.
 export function Flag({ code, className }: { code: FlagCode; className?: string }) {
   const uid = useId()
   const cls = cn('inline-block h-3.5 w-5 shrink-0 rounded-[3px] ring-1 ring-black/10', className)
@@ -34,7 +34,7 @@ export function Flag({ code, className }: { code: FlagCode; className?: string }
     )
   }
 
-  // en: the United Kingdom (Union Jack), compact standard layout.
+  // en → флаг Великобритании (Union Jack), компактная стандартная разметка.
   const s = `s-${uid}`
   const t = `t-${uid}`
   return (

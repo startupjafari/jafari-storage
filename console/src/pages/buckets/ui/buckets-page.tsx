@@ -4,12 +4,12 @@ import { Link } from '@tanstack/react-router'
 import { Boxes, ChevronRight, Search, SearchX } from 'lucide-react'
 import { api, keys } from 'shared/api/endpoints'
 import type { Quota, UsageEntry } from 'shared/api/types'
-import { Page, PageHeader } from 'shared/ui/page-header'
-import { SectionPanel } from 'shared/ui/section-panel'
-import { Badge } from 'shared/ui/badge'
-import { Button } from 'shared/ui/button'
-import { Input } from 'shared/ui/input'
-import { EmptyState } from 'shared/ui/empty-state'
+import { Page, PageHeader } from 'shared/ui/legacy/page-header'
+import { SectionPanel } from 'shared/ui/legacy/section-panel'
+import { Badge } from 'shared/ui/legacy/badge'
+import { Button } from 'shared/ui/legacy/button'
+import { Input } from 'shared/ui/legacy/input'
+import { EmptyState } from 'shared/ui/legacy/empty-state'
 import {
   Table,
   TableActions,
@@ -19,12 +19,12 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from 'shared/ui/table'
-import { QueryView } from 'shared/ui/query-state'
-import { Bytes, Code, None, RelativeTime } from 'shared/ui/legacy-data'
+} from 'shared/ui/legacy/table'
+import { QueryView } from 'shared/ui/legacy/query-state'
+import { Bytes, Code, None, RelativeTime } from 'shared/ui/legacy/legacy-data'
 import { QuotaEditor, QuotaUsage } from 'features/edit-quota/ui/quota-editor'
-import { Modal } from 'shared/ui/legacy-dialog'
-import { useToast } from 'shared/ui/legacy-toast'
+import { Modal } from 'shared/ui/legacy/legacy-dialog'
+import { useToast } from 'shared/ui/legacy/legacy-toast'
 import { formatNumber } from 'shared/lib/format'
 import { useI18n } from 'shared/i18n'
 

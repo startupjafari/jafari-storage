@@ -4,17 +4,23 @@ import { FileCog, ListChecks, Plus, RotateCcw, Workflow } from 'lucide-react'
 import { api, keys } from 'shared/api/endpoints'
 import { ApiError, errorMessage, isNotFound } from 'shared/api/client'
 import type { Job, JobState, ResolvedPolicy } from 'shared/api/types'
-import { Page, PageHeader } from 'shared/ui/page-header'
-import { SectionPanel } from 'shared/ui/section-panel'
-import { Badge, type BadgeVariant } from 'shared/ui/badge'
-import { Button } from 'shared/ui/button'
-import { Input } from 'shared/ui/input'
-import { Textarea } from 'shared/ui/textarea'
-import { Label } from 'shared/ui/label'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from 'shared/ui/select'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from 'shared/ui/tabs'
-import { Field } from 'shared/ui/field'
-import { EmptyState } from 'shared/ui/empty-state'
+import { Page, PageHeader } from 'shared/ui/legacy/page-header'
+import { SectionPanel } from 'shared/ui/legacy/section-panel'
+import { Badge, type BadgeVariant } from 'shared/ui/legacy/badge'
+import { Button } from 'shared/ui/legacy/button'
+import { Input } from 'shared/ui/legacy/input'
+import { Textarea } from 'shared/ui/legacy/textarea'
+import { Label } from 'shared/ui/legacy/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from 'shared/ui/legacy/select'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from 'shared/ui/legacy/tabs'
+import { Field } from 'shared/ui/legacy/field'
+import { EmptyState } from 'shared/ui/legacy/empty-state'
 import {
   Table,
   TableActions,
@@ -24,11 +30,11 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from 'shared/ui/table'
-import { ErrorState, LoadingState, QueryView } from 'shared/ui/query-state'
-import { Hint, JsonBlock, RelativeTime } from 'shared/ui/legacy-data'
-import { Modal } from 'shared/ui/legacy-dialog'
-import { useToast } from 'shared/ui/legacy-toast'
+} from 'shared/ui/legacy/table'
+import { ErrorState, LoadingState, QueryView } from 'shared/ui/legacy/query-state'
+import { Hint, JsonBlock, RelativeTime } from 'shared/ui/legacy/legacy-data'
+import { Modal } from 'shared/ui/legacy/legacy-dialog'
+import { useToast } from 'shared/ui/legacy/legacy-toast'
 import { formatNumber } from 'shared/lib/format'
 import { cn } from 'shared/lib/utils'
 import { useI18n } from 'shared/i18n'

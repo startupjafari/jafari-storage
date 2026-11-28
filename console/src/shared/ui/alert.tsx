@@ -1,51 +1,64 @@
-import type { ComponentProps, ReactNode } from 'react'
+import * as React from 'react'
 import { cva, type VariantProps } from 'class-variance-authority'
-import { CircleAlert, CircleCheck, Info, TriangleAlert } from 'lucide-react'
+
 import { cn } from 'shared/lib/utils'
 
 const alertVariants = cva(
-  'flex items-start gap-3 rounded-xl px-4 py-3 text-sm [&>svg]:mt-0.5 [&>svg]:size-4 [&>svg]:shrink-0',
+  'relative grid w-full grid-cols-[0_1fr] items-start gap-y-0.5 rounded-lg border px-4 py-3 text-sm has-[>svg]:grid-cols-[calc(var(--spacing)*4)_1fr] has-[>svg]:gap-x-3 [&>svg]:size-4 [&>svg]:translate-y-0.5 [&>svg]:text-current',
   {
     variants: {
       variant: {
-        info: 'bg-info/10 text-foreground [&>svg]:text-info',
-        success: 'bg-success/10 text-foreground [&>svg]:text-success',
-        warning: 'bg-warning/15 text-foreground [&>svg]:text-warning',
-        destructive: 'bg-destructive/10 text-foreground [&>svg]:text-destructive',
-        muted: 'bg-muted/60 text-muted-foreground [&>svg]:text-muted-foreground',
+        default: 'bg-card text-card-foreground',
+        destructive:
+          'border-destructive/30 bg-destructive/10 text-destructive [&>svg]:text-current *:data-[slot=alert-description]:text-destructive/90',
+        // Статусные варианты повторяют пару Badge: заливка токена + текст тем же токеном.
+        warning:
+          'border-warning/30 bg-warning/10 text-warning [&>svg]:text-current *:data-[slot=alert-description]:text-warning/90',
+        success:
+          'border-success/30 bg-success/10 text-success [&>svg]:text-current *:data-[slot=alert-description]:text-success/90',
+        info: 'border-info/30 bg-info/10 text-info [&>svg]:text-current *:data-[slot=alert-description]:text-info/90',
       },
     },
-    defaultVariants: { variant: 'info' },
+    defaultVariants: { variant: 'default' },
   },
 )
 
-const ICONS = {
-  info: Info,
-  success: CircleCheck,
-  warning: TriangleAlert,
-  destructive: CircleAlert,
-  muted: Info,
-}
-
-/** A lasting status in the flow of the page (not an answer to a click). */
-export function Alert({
-  variant = 'info',
-  title,
-  children,
-  action,
+function Alert({
   className,
+  variant,
   ...props
-}: Omit<ComponentProps<'div'>, 'title'> &
-  VariantProps<typeof alertVariants> & { title?: ReactNode; action?: ReactNode }) {
-  const Icon = ICONS[variant ?? 'info']
+}: React.ComponentProps<'div'> & VariantProps<typeof alertVariants>) {
   return (
-    <div data-slot="alert" className={cn(alertVariants({ variant }), className)} {...props}>
-      <Icon aria-hidden />
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        {title && <p className="font-medium">{title}</p>}
-        {children && <div className={cn(title && 'text-muted-foreground')}>{children}</div>}
-      </div>
-      {action && <div className="shrink-0 self-center">{action}</div>}
-    </div>
+    <div
+      data-slot="alert"
+      role="alert"
+      className={cn(alertVariants({ variant }), className)}
+      {...props}
+    />
   )
 }
+
+function AlertTitle({ className, ...props }: React.ComponentProps<'div'>) {
+  return (
+    <div
+      data-slot="alert-title"
+      className={cn('col-start-2 min-h-4 font-medium tracking-tight', className)}
+      {...props}
+    />
+  )
+}
+
+function AlertDescription({ className, ...props }: React.ComponentProps<'div'>) {
+  return (
+    <div
+      data-slot="alert-description"
+      className={cn(
+        'col-start-2 grid justify-items-start gap-1 text-sm text-muted-foreground [&_p]:leading-relaxed',
+        className,
+      )}
+      {...props}
+    />
+  )
+}
+
+export { Alert, AlertTitle, AlertDescription, alertVariants }

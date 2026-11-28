@@ -1,11 +1,28 @@
 import { useCallback, useSyncExternalStore } from 'react'
 
-// A reactive media query (StudentHub shared/lib/use-media-query.ts).
-// Without `matchMedia` (old webviews, jsdom) the query simply does not match.
+/**
+ * Реактивный медиазапрос.
+ *
+ * Через `useSyncExternalStore`, а не `useState` + `useEffect`: React обязан отрисовать при
+ * гидрации ровно то же, что пришло с сервера. Прежняя версия читала `window.matchMedia`
+ * синхронно в ленивом инициализаторе состояния — на широком экране первый клиентский рендер
+ * получал `true` против серверного `false`, и React ронял «Hydration failed…», перерисовывая
+ * поддерево целиком (в чатах это `<aside>` с деталями диалога).
+ *
+ * `getServerSnapshot` возвращает то же `false`, что и SSR, поэтому разметка совпадает.
+ * Настоящее значение React забирает сразу после гидрации, до отрисовки кадра, — раскладка
+ * не «мелькает», ради чего инициализатор и появился.
+ */
 
+/** Стабильная ссылка: React сравнивает `getServerSnapshot` между рендерами. */
 const serverSnapshot = (): boolean => false
-const supported = (): boolean =>
-  typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+
+// matchMedia есть не везде: старые вебвью и jsdom в тестах его не реализуют. Хук общий —
+// без проверки любой рендер его потребителя (табы, чаты, журнал) падал бы там целиком,
+// поэтому в таком окружении отдаём то же `false`, что и SSR: запрос просто не совпал.
+const supported = (): boolean => typeof window.matchMedia === 'function'
+
+/** Отписка для случая без `matchMedia`: подписываться было не на что. */
 const noop = (): void => undefined
 
 export function useMediaQuery(query: string): boolean {

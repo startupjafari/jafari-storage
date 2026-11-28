@@ -1,10 +1,10 @@
-import type { ComponentProps } from 'react'
+import * as React from 'react'
 import { cva, type VariantProps } from 'class-variance-authority'
+
 import { cn } from 'shared/lib/utils'
 
-// Status = color AND text: a badge always carries a word, never just a dot.
-export const badgeVariants = cva(
-  'inline-flex max-w-full items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap [&_svg]:size-3 [&_svg]:shrink-0',
+const badgeVariants = cva(
+  'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap',
   {
     variants: {
       variant: {
@@ -21,12 +21,10 @@ export const badgeVariants = cva(
   },
 )
 
-export type BadgeVariant = NonNullable<VariantProps<typeof badgeVariants>['variant']>
+export type BadgeProps = React.ComponentProps<'span'> & VariantProps<typeof badgeVariants>
 
-export function Badge({
-  className,
-  variant,
-  ...props
-}: ComponentProps<'span'> & VariantProps<typeof badgeVariants>) {
+function Badge({ className, variant, ...props }: BadgeProps) {
   return <span data-slot="badge" className={cn(badgeVariants({ variant }), className)} {...props} />
 }
+
+export { Badge, badgeVariants }

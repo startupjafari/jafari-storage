@@ -11,14 +11,14 @@ import {
 } from 'lucide-react'
 import { api, keys } from 'shared/api/endpoints'
 import type { RewrapReport } from 'shared/api/types'
-import { Page, PageHeader } from 'shared/ui/page-header'
-import { SectionPanel } from 'shared/ui/section-panel'
-import { MetricTile } from 'shared/ui/metric-tile'
-import { Badge } from 'shared/ui/badge'
-import { Button } from 'shared/ui/button'
-import { Alert } from 'shared/ui/alert'
-import { EmptyState } from 'shared/ui/empty-state'
-import { Progress } from 'shared/ui/progress'
+import { Page, PageHeader } from 'shared/ui/legacy/page-header'
+import { SectionPanel } from 'shared/ui/legacy/section-panel'
+import { MetricTile } from 'shared/ui/legacy/metric-tile'
+import { Badge } from 'shared/ui/legacy/badge'
+import { Button } from 'shared/ui/legacy/button'
+import { Alert } from 'shared/ui/legacy/alert'
+import { EmptyState } from 'shared/ui/legacy/empty-state'
+import { Progress } from 'shared/ui/legacy/progress'
 import {
   Table,
   TableBody,
@@ -27,11 +27,11 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from 'shared/ui/table'
-import { LoadingState, QueryView } from 'shared/ui/query-state'
-import { Bytes, Code, Hint, None } from 'shared/ui/legacy-data'
-import { ConfirmDialog } from 'shared/ui/legacy-dialog'
-import { useToast } from 'shared/ui/legacy-toast'
+} from 'shared/ui/legacy/table'
+import { LoadingState, QueryView } from 'shared/ui/legacy/query-state'
+import { Bytes, Code, Hint, None } from 'shared/ui/legacy/legacy-data'
+import { ConfirmDialog } from 'shared/ui/legacy/legacy-dialog'
+import { useToast } from 'shared/ui/legacy/legacy-toast'
 import { formatBytes, formatNumber, formatPercent } from 'shared/lib/format'
 import { translate, useI18n } from 'shared/i18n'
 

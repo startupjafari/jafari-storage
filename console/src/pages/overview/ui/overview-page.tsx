@@ -22,17 +22,17 @@ import type {
   Integrity,
   Usage,
 } from 'shared/api/types'
-import { Page, PageHeader } from 'shared/ui/page-header'
-import { MetricTile } from 'shared/ui/metric-tile'
-import { SectionPanel } from 'shared/ui/section-panel'
-import { Badge, type BadgeVariant } from 'shared/ui/badge'
-import { Button, buttonVariants } from 'shared/ui/button'
-import { Progress, usageTone } from 'shared/ui/progress'
-import { Alert } from 'shared/ui/alert'
-import { ErrorState, LoadingState, NotConfigured, QueryView } from 'shared/ui/query-state'
-import { Code, Facts, Hint, RelativeTime, Stat } from 'shared/ui/legacy-data'
-import { ConfirmDialog } from 'shared/ui/legacy-dialog'
-import { useToast } from 'shared/ui/legacy-toast'
+import { Page, PageHeader } from 'shared/ui/legacy/page-header'
+import { MetricTile } from 'shared/ui/legacy/metric-tile'
+import { SectionPanel } from 'shared/ui/legacy/section-panel'
+import { Badge, type BadgeVariant } from 'shared/ui/legacy/badge'
+import { Button, buttonVariants } from 'shared/ui/legacy/button'
+import { Progress, usageTone } from 'shared/ui/legacy/progress'
+import { Alert } from 'shared/ui/legacy/alert'
+import { ErrorState, LoadingState, NotConfigured, QueryView } from 'shared/ui/legacy/query-state'
+import { Code, Facts, Hint, RelativeTime, Stat } from 'shared/ui/legacy/legacy-data'
+import { ConfirmDialog } from 'shared/ui/legacy/legacy-dialog'
+import { useToast } from 'shared/ui/legacy/legacy-toast'
 import {
   formatBytes,
   formatDuration,

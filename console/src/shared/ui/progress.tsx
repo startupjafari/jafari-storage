@@ -1,45 +1,33 @@
+import * as React from 'react'
+import { Progress as ProgressPrimitive } from 'radix-ui'
+
 import { cn } from 'shared/lib/utils'
 
-/**
- * A share of a whole (disk used, quota used, hit rate). `value` is 0..100.
- * Rendered as a `meter`: it reports a level, not the progress of a task.
- */
-export function Progress({
-  value,
-  label,
-  className,
-  indicatorClassName,
-}: {
-  value: number | null
-  label: string
-  className?: string
+// Индикатор прогресса (radix-ui): прогресс дисциплины, кредиты учебного плана,
+// заполнение журнала, посещаемость. Цвет полосы задаётся через `indicatorClassName`
+// (по умолчанию — primary; для статусов — bg-success/bg-warning/bg-destructive).
+export interface ProgressProps extends React.ComponentProps<typeof ProgressPrimitive.Root> {
   indicatorClassName?: string
-}) {
-  const pct = value === null ? 0 : Math.max(0, Math.min(100, value))
+}
+
+function Progress({ className, value, indicatorClassName, ...props }: ProgressProps) {
   return (
-    <div
-      role="meter"
-      aria-label={label}
-      aria-valuemin={0}
-      aria-valuemax={100}
-      aria-valuenow={value === null ? undefined : Math.round(pct)}
+    <ProgressPrimitive.Root
+      data-slot="progress"
       className={cn('relative h-2 w-full overflow-hidden rounded-full bg-muted', className)}
+      value={value}
+      {...props}
     >
-      <div
+      <ProgressPrimitive.Indicator
+        data-slot="progress-indicator"
         className={cn(
-          'h-full w-full rounded-full bg-primary transition-transform duration-(--motion-large)',
+          'h-full w-full flex-1 rounded-full bg-primary transition-all',
           indicatorClassName,
         )}
-        style={{ transform: `translateX(-${100 - pct}%)` }}
+        style={{ transform: `translateX(-${100 - (value ?? 0)}%)` }}
       />
-    </div>
+    </ProgressPrimitive.Root>
   )
 }
 
-/** Tone for a "used" share: calm below 75 %, warning from 75 %, alarm from 90 %. */
-export function usageTone(pct: number | null): string {
-  if (pct === null) return 'bg-muted-foreground/40'
-  if (pct >= 90) return 'bg-destructive'
-  if (pct >= 75) return 'bg-warning'
-  return 'bg-primary'
-}
+export { Progress }

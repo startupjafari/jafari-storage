@@ -3,14 +3,20 @@ import { useInfiniteQuery } from '@tanstack/react-query'
 import { Filter, RotateCcw, ScrollText } from 'lucide-react'
 import { api, keys } from 'shared/api/endpoints'
 import type { AuditEvent, AuditOutcome } from 'shared/api/types'
-import { Page, PageHeader } from 'shared/ui/page-header'
-import { SectionPanel } from 'shared/ui/section-panel'
-import { Badge, type BadgeVariant } from 'shared/ui/badge'
-import { Button } from 'shared/ui/button'
-import { Input } from 'shared/ui/input'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from 'shared/ui/select'
-import { Field } from 'shared/ui/field'
-import { EmptyState } from 'shared/ui/empty-state'
+import { Page, PageHeader } from 'shared/ui/legacy/page-header'
+import { SectionPanel } from 'shared/ui/legacy/section-panel'
+import { Badge, type BadgeVariant } from 'shared/ui/legacy/badge'
+import { Button } from 'shared/ui/legacy/button'
+import { Input } from 'shared/ui/legacy/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from 'shared/ui/legacy/select'
+import { Field } from 'shared/ui/legacy/field'
+import { EmptyState } from 'shared/ui/legacy/empty-state'
 import {
   Table,
   TableBody,
@@ -19,9 +25,9 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from 'shared/ui/table'
-import { ErrorState, LoadingState } from 'shared/ui/query-state'
-import { Code, None, RelativeTime } from 'shared/ui/legacy-data'
+} from 'shared/ui/legacy/table'
+import { ErrorState, LoadingState } from 'shared/ui/legacy/query-state'
+import { Code, None, RelativeTime } from 'shared/ui/legacy/legacy-data'
 import { useI18n } from 'shared/i18n'
 
 /** Actions recorded by the server (storage_core::audit::actions). */

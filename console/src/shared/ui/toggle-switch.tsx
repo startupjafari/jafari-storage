@@ -1,20 +1,21 @@
-import type { ReactNode } from 'react'
-import { cn } from 'shared/lib/utils'
+import { cn } from '../lib/utils'
 
-/**
- * StudentHub's setting switch (the `ToggleSwitch` of widgets/account-settings): an on/off
- * setting that applies at once. `role="switch"` + `aria-checked`, not a styled checkbox.
- */
+// StudentHub's settings switch (widgets/account-settings: `ToggleSwitch`), lifted into
+// shared/ui as DESIGN_SYSTEM §9 "What the system lacks" asks for the second use: here the
+// access keys, backends and the account settings all need it. An on/off state that applies
+// at once; `role="switch"` + `aria-checked`, the name from `label`.
 export function ToggleSwitch({
   checked,
   onChange,
   disabled,
   label,
+  className,
 }: {
   checked: boolean
   onChange: (value: boolean) => void
   disabled?: boolean
   label: string
+  className?: string
 }) {
   return (
     <button
@@ -27,6 +28,7 @@ export function ToggleSwitch({
       className={cn(
         'relative h-6 w-11 shrink-0 rounded-full outline-none transition-colors focus-visible:ring-4 focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50',
         checked ? 'bg-primary' : 'bg-muted',
+        className,
       )}
     >
       <span
@@ -36,29 +38,5 @@ export function ToggleSwitch({
         )}
       />
     </button>
-  )
-}
-
-/**
- * A settings row (StudentHub §10.6 `SettingRow`): name and explanation on the left, the
- * control on the right, rows divided by a line inside one card.
- */
-export function SettingRow({
-  title,
-  desc,
-  children,
-}: {
-  title: string
-  desc?: string
-  children: ReactNode
-}) {
-  return (
-    <div className="flex items-center gap-4 border-b border-border py-3.5 last:border-b-0">
-      <div className="min-w-0 flex-1">
-        <p className="text-sm font-medium">{title}</p>
-        {desc && <p className="text-xs text-muted-foreground">{desc}</p>}
-      </div>
-      <div className="shrink-0">{children}</div>
-    </div>
   )
 }

@@ -4,18 +4,24 @@ import { BarChart3, Cloud, Plug, Plus, Trash2 } from 'lucide-react'
 import { api, keys } from 'shared/api/endpoints'
 import { ApiError, errorMessage, isNotConfigured } from 'shared/api/client'
 import type { Backend, BackendKind, NewBackend } from 'shared/api/types'
-import { Page, PageHeader } from 'shared/ui/page-header'
-import { SectionPanel } from 'shared/ui/section-panel'
-import { Badge } from 'shared/ui/badge'
-import { Button } from 'shared/ui/button'
-import { Input } from 'shared/ui/input'
-import { Field } from 'shared/ui/field'
-import { Checkbox } from 'shared/ui/checkbox'
-import { Label } from 'shared/ui/label'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from 'shared/ui/select'
-import { ToggleSwitch } from 'shared/ui/toggle-switch'
-import { Alert } from 'shared/ui/alert'
-import { EmptyState } from 'shared/ui/empty-state'
+import { Page, PageHeader } from 'shared/ui/legacy/page-header'
+import { SectionPanel } from 'shared/ui/legacy/section-panel'
+import { Badge } from 'shared/ui/legacy/badge'
+import { Button } from 'shared/ui/legacy/button'
+import { Input } from 'shared/ui/legacy/input'
+import { Field } from 'shared/ui/legacy/field'
+import { Checkbox } from 'shared/ui/legacy/checkbox'
+import { Label } from 'shared/ui/legacy/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from 'shared/ui/legacy/select'
+import { ToggleSwitch } from 'shared/ui/legacy/toggle-switch'
+import { Alert } from 'shared/ui/legacy/alert'
+import { EmptyState } from 'shared/ui/legacy/empty-state'
 import {
   ActionLabel,
   Table,
@@ -26,11 +32,11 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from 'shared/ui/table'
-import { QueryView } from 'shared/ui/query-state'
-import { Facts, Hint, RelativeTime } from 'shared/ui/legacy-data'
-import { ConfirmDialog, Modal } from 'shared/ui/legacy-dialog'
-import { useToast } from 'shared/ui/legacy-toast'
+} from 'shared/ui/legacy/table'
+import { QueryView } from 'shared/ui/legacy/query-state'
+import { Facts, Hint, RelativeTime } from 'shared/ui/legacy/legacy-data'
+import { ConfirmDialog, Modal } from 'shared/ui/legacy/legacy-dialog'
+import { useToast } from 'shared/ui/legacy/legacy-toast'
 import { formatBytes, formatNumber } from 'shared/lib/format'
 import { translate, useI18n } from 'shared/i18n'
 

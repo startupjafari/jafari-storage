@@ -3,18 +3,18 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { KeyRound, Plus, Trash2 } from 'lucide-react'
 import { api, keys } from 'shared/api/endpoints'
 import type { AccessKey, CreatedKey, Role } from 'shared/api/types'
-import { Page, PageHeader } from 'shared/ui/page-header'
-import { SectionPanel } from 'shared/ui/section-panel'
-import { Badge, type BadgeVariant } from 'shared/ui/badge'
-import { Button } from 'shared/ui/button'
-import { Input } from 'shared/ui/input'
-import { Field } from 'shared/ui/field'
-import { Checkbox } from 'shared/ui/checkbox'
-import { Label } from 'shared/ui/label'
-import { SegmentedTabs } from 'shared/ui/segmented-tabs'
-import { ToggleSwitch } from 'shared/ui/toggle-switch'
-import { Alert } from 'shared/ui/alert'
-import { EmptyState } from 'shared/ui/empty-state'
+import { Page, PageHeader } from 'shared/ui/legacy/page-header'
+import { SectionPanel } from 'shared/ui/legacy/section-panel'
+import { Badge, type BadgeVariant } from 'shared/ui/legacy/badge'
+import { Button } from 'shared/ui/legacy/button'
+import { Input } from 'shared/ui/legacy/input'
+import { Field } from 'shared/ui/legacy/field'
+import { Checkbox } from 'shared/ui/legacy/checkbox'
+import { Label } from 'shared/ui/legacy/label'
+import { SegmentedTabs } from 'shared/ui/legacy/segmented-tabs'
+import { ToggleSwitch } from 'shared/ui/legacy/toggle-switch'
+import { Alert } from 'shared/ui/legacy/alert'
+import { EmptyState } from 'shared/ui/legacy/empty-state'
 import {
   ActionLabel,
   Table,
@@ -25,11 +25,11 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from 'shared/ui/table'
-import { QueryView } from 'shared/ui/query-state'
-import { Code, CopyButton, Hint, None, RelativeTime } from 'shared/ui/legacy-data'
-import { ConfirmDialog, Modal } from 'shared/ui/legacy-dialog'
-import { useToast } from 'shared/ui/legacy-toast'
+} from 'shared/ui/legacy/table'
+import { QueryView } from 'shared/ui/legacy/query-state'
+import { Code, CopyButton, Hint, None, RelativeTime } from 'shared/ui/legacy/legacy-data'
+import { ConfirmDialog, Modal } from 'shared/ui/legacy/legacy-dialog'
+import { useToast } from 'shared/ui/legacy/legacy-toast'
 import { useI18n } from 'shared/i18n'
 
 const ROLES: Role[] = ['read-write', 'read-only', 'owner']

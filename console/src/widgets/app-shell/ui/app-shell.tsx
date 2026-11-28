@@ -28,12 +28,18 @@ import { api, keys } from 'shared/api/endpoints'
 import { signOut } from 'shared/api/auth'
 import { useTheme, type ThemeChoice } from 'shared/lib/theme'
 import { LOCALE_INFO, useI18n, type Key, type Locale } from 'shared/i18n'
-import { Flag, type FlagCode } from 'shared/ui/flag'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from 'shared/ui/select'
+import { Flag, type FlagCode } from 'shared/ui/legacy/flag'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from 'shared/ui/legacy/select'
 import { cn } from 'shared/lib/utils'
 import { formatDateTime } from 'shared/lib/format'
-import { Button } from 'shared/ui/button'
-import { Sheet, SheetClose, SheetContent } from 'shared/ui/sheet'
+import { Button } from 'shared/ui/legacy/button'
+import { Sheet, SheetClose, SheetContent } from 'shared/ui/legacy/sheet'
 
 interface NavItem {
   to: string

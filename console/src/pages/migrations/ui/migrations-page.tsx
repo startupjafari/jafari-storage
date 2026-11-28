@@ -16,16 +16,22 @@ import {
 import { api, keys } from 'shared/api/endpoints'
 import { errorMessage, isNotConfigured } from 'shared/api/client'
 import type { Migration, MigrationAction, MigrationMode, MigrationState } from 'shared/api/types'
-import { Page, PageHeader } from 'shared/ui/page-header'
-import { SectionPanel } from 'shared/ui/section-panel'
-import { Badge, type BadgeVariant } from 'shared/ui/badge'
-import { Button } from 'shared/ui/button'
-import { Input } from 'shared/ui/input'
-import { Field } from 'shared/ui/field'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from 'shared/ui/select'
-import { SegmentedTabs } from 'shared/ui/segmented-tabs'
-import { Alert } from 'shared/ui/alert'
-import { EmptyState } from 'shared/ui/empty-state'
+import { Page, PageHeader } from 'shared/ui/legacy/page-header'
+import { SectionPanel } from 'shared/ui/legacy/section-panel'
+import { Badge, type BadgeVariant } from 'shared/ui/legacy/badge'
+import { Button } from 'shared/ui/legacy/button'
+import { Input } from 'shared/ui/legacy/input'
+import { Field } from 'shared/ui/legacy/field'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from 'shared/ui/legacy/select'
+import { SegmentedTabs } from 'shared/ui/legacy/segmented-tabs'
+import { Alert } from 'shared/ui/legacy/alert'
+import { EmptyState } from 'shared/ui/legacy/empty-state'
 import {
   ActionLabel,
   Table,
@@ -36,11 +42,11 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from 'shared/ui/table'
-import { QueryView } from 'shared/ui/query-state'
-import { RelativeTime } from 'shared/ui/legacy-data'
-import { ConfirmDialog, Modal } from 'shared/ui/legacy-dialog'
-import { useToast } from 'shared/ui/legacy-toast'
+} from 'shared/ui/legacy/table'
+import { QueryView } from 'shared/ui/legacy/query-state'
+import { RelativeTime } from 'shared/ui/legacy/legacy-data'
+import { ConfirmDialog, Modal } from 'shared/ui/legacy/legacy-dialog'
+import { useToast } from 'shared/ui/legacy/legacy-toast'
 import { formatBytes, formatNumber } from 'shared/lib/format'
 import { useI18n } from 'shared/i18n'
 

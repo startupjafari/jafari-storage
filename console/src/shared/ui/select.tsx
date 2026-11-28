@@ -1,12 +1,13 @@
-import { Children, type ComponentProps } from 'react'
+import * as React from 'react'
 import { Select as SelectPrimitive } from 'radix-ui'
-import { Check, ChevronDown } from 'lucide-react'
-import { cn } from 'shared/lib/utils'
 import { useI18n } from 'shared/i18n'
+import { Check, ChevronDown } from 'lucide-react'
+
+import { cn } from 'shared/lib/utils'
 import { FIELD_SIZE, type ControlSize } from './control-size'
 
-// StudentHub's Select (shared/ui/select.tsx, radix-ui): a trigger styled as Input, a soft
-// focus, a rounded animated popover and a blue check on the chosen option.
+// Современный Select (radix-ui): триггер в стиле кастомного Input, мягкий фокус,
+// скруглённый поповер с анимацией и синим индикатором выбора.
 const Select = SelectPrimitive.Root
 const SelectGroup = SelectPrimitive.Group
 const SelectValue = SelectPrimitive.Value
@@ -16,13 +17,13 @@ function SelectTrigger({
   children,
   size = 'lg',
   ...props
-}: ComponentProps<typeof SelectPrimitive.Trigger> & { size?: ControlSize }) {
+}: React.ComponentProps<typeof SelectPrimitive.Trigger> & { size?: ControlSize }) {
   return (
     <SelectPrimitive.Trigger
       data-slot="select-trigger"
       className={cn(
-        // Height from the control scale: a select lines up with a button and a field of
-        // the same size.
+        // Высота — из общей шкалы контролов (control-size.ts): селект встаёт в одну
+        // строку с кнопкой и полем того же размера.
         'flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-input bg-background py-2 transition-[color,box-shadow,border-color] outline-none hover:border-ring/50 focus-visible:border-ring focus-visible:ring-4 focus-visible:ring-ring/15 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-4 aria-invalid:ring-destructive/15 data-[placeholder]:text-muted-foreground/70 dark:bg-input/30 [&>span]:truncate',
         FIELD_SIZE[size],
         className,
@@ -38,19 +39,23 @@ function SelectTrigger({
 }
 
 /**
- * The list popover. An empty list says "Empty": an open frame without a single row reads
- * as broken ("did it not load?"), not as "nothing to choose". Emptiness is counted on the
- * rendered children, so `{items.map(...)}` with no items and `{cond && <SelectItem/>}`
- * both count right.
+ * Поповер списка. Пустой список подписывается «Пусто» — раскрытая пустая рамка без
+ * единой строки читается как поломка («не загрузилось?»), а не как «выбирать нечего».
+ * Строка живёт здесь, а не на каждом экране: селект в системе один, и повторять проверку
+ * в двух десятках вызовов означало бы, что где-то её забудут (DESIGN_SYSTEM §17).
+ *
+ * Пустота считается по отрисованным детям: `{items.map(...)}` с пустым массивом даёт
+ * ноль элементов после `Children.toArray` (он разворачивает массивы и выбрасывает
+ * `null`/`false`), поэтому условные `{cond && <SelectItem/>}` тоже учитываются верно.
  */
 function SelectContent({
   className,
   children,
   position = 'popper',
   ...props
-}: ComponentProps<typeof SelectPrimitive.Content>) {
+}: React.ComponentProps<typeof SelectPrimitive.Content>) {
   const { t } = useI18n()
-  const isEmpty = Children.toArray(children).length === 0
+  const isEmpty = React.Children.toArray(children).length === 0
   return (
     <SelectPrimitive.Portal>
       <SelectPrimitive.Content
@@ -70,9 +75,9 @@ function SelectContent({
           )}
         >
           {isEmpty ? (
-            // Not a SelectItem: a caption of the state, not an option to choose or reach
-            // with the arrow keys.
-            <p className="px-2.5 py-2 text-sm text-muted-foreground">{t('common.empty')}</p>
+            // Не `SelectItem`: строка не выбирается и не должна попадать в навигацию
+            // стрелками — это подпись состояния, а не вариант.
+            <p className="px-2.5 py-2 text-sm text-muted-foreground">{t('ui.empty')}</p>
           ) : (
             children
           )}
@@ -86,7 +91,7 @@ function SelectItem({
   className,
   children,
   ...props
-}: ComponentProps<typeof SelectPrimitive.Item>) {
+}: React.ComponentProps<typeof SelectPrimitive.Item>) {
   return (
     <SelectPrimitive.Item
       data-slot="select-item"

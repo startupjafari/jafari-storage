@@ -2,8 +2,10 @@ import { useState } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider, type RouterHistory } from '@tanstack/react-router'
 import { ApiError } from 'shared/api/client'
-import { ToastProvider } from 'shared/ui/legacy-toast'
-import { TooltipProvider } from 'shared/ui/tooltip'
+import { ConfirmProvider, OverflowHint, Toaster, TooltipProvider } from 'shared/ui'
+// For its side effect: remembers what was pressed, so windows grow out of that element
+// (shared/lib/modal-origin.ts). Must be listening before the first click.
+import 'shared/lib/modal-origin'
 import { createAppRouter } from './router'
 
 export function createQueryClient(): QueryClient {
@@ -36,10 +38,14 @@ export function App({
   const [router] = useState(() => createAppRouter(history))
   return (
     <QueryClientProvider client={client}>
-      <TooltipProvider delayDuration={300}>
-        <ToastProvider>
+      <TooltipProvider delayDuration={200}>
+        <ConfirmProvider>
           <RouterProvider router={router} />
-        </ToastProvider>
+          {/* Toasts follow the chosen theme (shared/lib/theme). */}
+          <Toaster />
+          {/* The full text, with Copy, of any text cut off with an ellipsis. */}
+          <OverflowHint />
+        </ConfirmProvider>
       </TooltipProvider>
     </QueryClientProvider>
   )

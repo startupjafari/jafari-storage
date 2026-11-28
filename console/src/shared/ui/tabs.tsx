@@ -1,16 +1,19 @@
-import type { ComponentProps } from 'react'
+import * as React from 'react'
 import { Tabs as TabsPrimitive } from 'radix-ui'
+
 import { useScrollRow } from 'shared/lib/use-scroll-row'
 import { cn } from 'shared/lib/utils'
 
-// StudentHub's Tabs (shared/ui/tabs.tsx, radix-ui), in the same visual language as
-// SegmentedTabs: a visible track `bg-muted/50` and a raised active tab `bg-background`.
-// On phones the tab list scrolls.
+// Единый Tabs (radix-ui) в визуальном языке StudentHub — том же, что у SegmentedTabs:
+// видимая дорожка `bg-muted/50` и «приподнятая» активная вкладка `bg-background`.
+// Вариант без дорожки (одна подсветка `bg-primary/10`) пробовали и откатили: на
+// поверхности шапки `bg-sidebar` такие табы почти не читались.
+// На мобильном список вкладок скроллится.
 const Tabs = TabsPrimitive.Root
 
-function TabsList({ className, style, ...props }: ComponentProps<typeof TabsPrimitive.List>) {
-  // A long tab list drags with the mouse, fades at its edges and knows it scrolls
-  // (lib/use-scroll-row). Touch scrolling is native.
+function TabsList({ className, style, ...props }: React.ComponentProps<typeof TabsPrimitive.List>) {
+  // Длинный список вкладок тянется мышью, у краёв затухает и знает, что прокручивается
+  // (shared/lib/use-scroll-row). На тач-экране прокрутка нативная.
   const row = useScrollRow<HTMLDivElement>()
   return (
     <TabsPrimitive.List
@@ -28,7 +31,7 @@ function TabsList({ className, style, ...props }: ComponentProps<typeof TabsPrim
   )
 }
 
-function TabsTrigger({ className, ...props }: ComponentProps<typeof TabsPrimitive.Trigger>) {
+function TabsTrigger({ className, ...props }: React.ComponentProps<typeof TabsPrimitive.Trigger>) {
   return (
     <TabsPrimitive.Trigger
       data-slot="tabs-trigger"
@@ -41,7 +44,7 @@ function TabsTrigger({ className, ...props }: ComponentProps<typeof TabsPrimitiv
   )
 }
 
-function TabsContent({ className, ...props }: ComponentProps<typeof TabsPrimitive.Content>) {
+function TabsContent({ className, ...props }: React.ComponentProps<typeof TabsPrimitive.Content>) {
   return (
     <TabsPrimitive.Content
       data-slot="tabs-content"

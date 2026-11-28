@@ -1,28 +1,39 @@
-import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronDown, type LucideIcon } from 'lucide-react'
+import { Check, ChevronDown } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 import { useMediaQuery } from 'shared/lib/use-media-query'
 import { useScrollRow } from 'shared/lib/use-scroll-row'
 import { cn } from 'shared/lib/utils'
 
-// StudentHub's section switch (shared/ui/segmented-tabs.tsx): a track `bg-muted/50` with
-// the active item raised `bg-background shadow-sm`, the others muted.
+// Переключатель разделов страницы для шапки (PageHeader). Раньше каждый экран
+// собирал такие табы вручную: контейнер `bg-muted/50` + активная вкладка сплошным
+// `bg-primary` — тяжёлый синий блок внутри шапки. Здесь единый компонент в том же
+// визуальном языке, что пункты сайдбара: подсветка активного `bg-primary/10 text-primary`,
+// неактивные — приглушённые, без обводки-контейнера.
 //
-// A row that does not fit a phone has two modes:
-//  · It (nearly) fits: a scrolling track, dragged by finger (native) and mouse
-//    (`useScrollRow`), fading at its edges; the active item slides into view.
-//  · A narrow screen and a row wider than the track: it collapses into one selector, a
-//    line with the current item; pressing it brings the list up as an island at the bottom.
+// Ряд не влезает в телефон почти никогда не в одиночку: у него два режима.
+//  · Влезает или почти влезает — дорожка с прокруткой: тянется пальцем (нативно) и мышью
+//    (`useScrollRow`), у краёв затухание «есть ещё», активный таб сам подъезжает в видимую
+//    зону после смены значения.
+//  · Узкий экран и ряд шире дорожки — сворачивается в один селектор: строка с текущим
+//    разделом, по нажатию список разделов приходит островом над нижней навигацией (там же,
+//    где меню «Ещё»). Искать раздел перетаскиванием 44-пиксельной полосы — работа, которой
+//    не должно быть.
 
-/** Narrower than this a list is more honest than scrolling: two or three chips fit. */
+/** Уже этого выбор из списка честнее прокрутки: в дорожку влезает два-три чипа. */
 const COLLAPSE_QUERY = '(max-width: 25rem)'
 
 export interface SegmentedTabItem<T extends string> {
   value: T
   label: ReactNode
-  /** A counter right of the label. 0 is not shown. */
+  /** Счётчик справа от подписи (например число новых жалоб). 0 не показывается. */
   count?: number
-  /** The counter's tone: `accent` (waiting for an answer) or `muted`. Neutral by default. */
+  /**
+   * Тон счётчика. Без него — прежний нейтральный (в активной вкладке — оттенок акцента).
+   * `accent` — сплошной акцент: «здесь ждут ответа» (папки чатов, как в Telegram);
+   * `muted` — сплошной серый: непрочитанное есть, но всё оно в заглушённых чатах.
+   */
   countTone?: 'accent' | 'muted'
   icon?: LucideIcon
 }
@@ -31,15 +42,30 @@ export interface SegmentedTabsProps<T extends string> {
   items: readonly SegmentedTabItem<T>[]
   value: T
   onChange: (value: T) => void
-  /** The accessible name of the group. */
+  /** Доступное имя группы переключателей. */
   'aria-label'?: string
-  /** Collapse into a selector on a narrow screen. Off where the whole list must be visible. */
+  /**
+   * Сворачивать ряд в селектор на узком экране. Выключать там, где ряда всё равно два
+   * пункта или где список обязан быть виден целиком.
+   */
   collapsible?: boolean
-  /** A denser row, one step down the scale (40 px for a finger, 28 px for a pointer). */
+  /**
+   * Плотный ряд: на шкалу ниже по высоте (40 px под палец, 28 px под курсор). Для рядов,
+   * которые стоят не в шапке страницы, а полосой над списком — папки чатов, фильтры
+   * уведомлений: там таб соседствует со строками списка, и рост в 52 px съедает экран.
+   */
   compact?: boolean
-  /** Right click (and the context-menu key) on an item; the row draws no menu itself. */
-  onItemContextMenu?: (value: T, event: MouseEvent<HTMLElement>) => void
-  /** Items share the row's width equally: a switch spanning a dialog's width. */
+  /**
+   * Правый клик (и клавиша «контекстное меню») по вкладке. Ряд сам меню не рисует — он
+   * только сообщает, по какой вкладке нажали: содержимое меню зависит от того, что за ряд,
+   * а разбирать это внутри общего компонента значило бы тянуть в него чужие домены.
+   */
+  onItemContextMenu?: (value: T, event: React.MouseEvent<HTMLElement>) => void
+  /**
+   * Вкладки делят ширину ряда поровну — переключатель внутри окна (друзья и заявки), где
+   * ряд стоит во всю ширину: пункты одной ширины, и активная подложка не прыгает по длине
+   * подписи при переключении.
+   */
   stretch?: boolean
   className?: string
 }
@@ -60,8 +86,8 @@ export function SegmentedTabs<T extends string>({
   const narrow = useMediaQuery(COLLAPSE_QUERY)
   const activeRef = useRef<HTMLButtonElement | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
-  // "The row did not fit" is remembered: collapsed there is nothing to measure, and the
-  // decision must be stable or the selector and the track would flicker into each other.
+  // «Ряд не влез» запоминаем: в свёрнутом виде мерить уже нечего, а решение должно быть
+  // устойчивым — иначе селектор и дорожка мигали бы друг в друга.
   const [tooWide, setTooWide] = useState(false)
   useEffect(() => {
     if (row.overflowing) setTooWide(true)
@@ -70,7 +96,8 @@ export function SegmentedTabs<T extends string>({
   const collapsed = collapsible && narrow && tooWide
   const active = items.find((item) => item.value === value)
 
-  // The active item never stays cut off: after a change the track brings it into view.
+  // Активный раздел не остаётся за обрезом: после смены значения (в том числе из селектора)
+  // дорожка подвозит его в видимую зону.
   useEffect(() => {
     if (!collapsed) reveal(activeRef.current)
   }, [value, collapsed, reveal])
@@ -127,14 +154,21 @@ export function SegmentedTabs<T extends string>({
           typeof document !== 'undefined' &&
           createPortal(
             <>
-              {/* Click catcher: the list closes on a tap elsewhere, without dimming. Both
-                  layers take pointer events: inside a Radix dialog the body has
-                  pointer-events: none. */}
+              {/* Ловушка нажатий: список закрывается тапом мимо, без затемнения — он
+                  поповер, а не модальный лист. */}
+              {/* data-overlay — маркер для глобального Esc (shared/lib/use-escape-back):
+                  пока список открыт, Esc закрывает его, а не уводит назад. */}
+              {/* pointer-events-auto у обоих слоёв: внутри модалки (Radix Dialog) у body
+                  стоит pointer-events: none, портал его наследовал, и нажатие по разделу
+                  проходило на подложку диалога — окно закрывалось. */}
               <div
                 data-overlay
                 className="pointer-events-auto fixed inset-0 z-[199]"
                 onClick={() => setMenuOpen(false)}
               />
+              {/* Остров над нижней навигацией — то же место и тот же материал, что у меню
+                  «Ещё». Слой как у `DropdownMenu` (§5.3): селектор открывается и из шапки
+                  страницы, и из модалки. */}
               <div
                 className={cn(
                   'material-island pointer-events-auto fixed inset-x-3 bottom-[calc(var(--bottom-nav-offset)+var(--kb-inset,0px))] z-[200]',
@@ -192,8 +226,8 @@ export function SegmentedTabs<T extends string>({
       ref={row.ref}
       role="group"
       aria-label={ariaLabel}
-      // The row may not fit a narrow screen: it scrolls without a visible bar, with an edge
-      // fade and mouse dragging (see useScrollRow).
+      // Список может не влезть в узкий экран — прокрутка без видимой полосы, зато с
+      // затуханием у краёв и перетаскиванием (см. useScrollRow).
       className={cn(
         'flex min-w-0 max-w-full items-center gap-1 overflow-x-auto rounded-2xl border border-border bg-muted/50 lg:rounded-xl',
         compact ? 'p-0.5' : 'p-1',
@@ -213,14 +247,15 @@ export function SegmentedTabs<T extends string>({
             key={item.value}
             ref={isActive ? activeRef : undefined}
             type="button"
-            // aria-pressed, not role="tab": a filter switch with no tabpanel; partial tab
-            // semantics are worse than an honest button.
+            // aria-pressed, а не role="tab": это фильтр-переключатель, а связанной
+            // tabpanel-области с id здесь нет — неполная tab-семантика хуже честной кнопки.
             aria-pressed={isActive}
             onClick={() => onChange(item.value)}
             onContextMenu={onItemContextMenu ? (e) => onItemContextMenu(item.value, e) : undefined}
             className={cn(
-              // 44 px for a finger (§13), a compact 32 px for a pointer; `compact` takes both
-              // one step down, to 40 and 28 px.
+              // 44 px под палец (§13) и компактные 32 px там, где курсор: одна и та же
+              // строка табов служит и шапкой мобильного экрана, и фильтром на десктопе.
+              // `compact` опускает обе ступени на шкалу ниже — 40 и 28 px.
               'flex shrink-0 cursor-pointer items-center gap-2 rounded-xl text-sm font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-4 focus-visible:ring-ring/20 lg:rounded-lg',
               compact ? 'min-h-10 px-3 lg:min-h-7 lg:px-2.5' : 'min-h-11 px-3.5 lg:min-h-8 lg:px-3',
               stretch && 'flex-1 justify-center',

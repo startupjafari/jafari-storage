@@ -1,21 +1,21 @@
 /*
- * Jafari Storage console: design tokens and base styles.
- *
- * The visual language is StudentHub's ("education blue" oklch palette, Inter,
- * one radius root, motion tokens): see studenthub/docs/DESIGN_SYSTEM.md.
- * Colors are semantic tokens; screens never use raw Tailwind palette colors.
+ * Jafari Storage console: the design tokens and global styles of StudentHub
+ * (apps/web/src/app/globals.css), without its product-specific sections (season palette,
+ * launch splash, student card, QR print sheet, rich text, spoilers). Change tokens only here
+ * and only as a light/dark pair.
  */
 @import 'tailwindcss';
 @import 'tw-animate-css';
+@import './shadcn.css';
 @import '@fontsource-variable/inter';
 
-/* Dark theme: the `.dark` class on <html> (set by lib/theme.ts). */
-@custom-variant dark (&:where(.dark, .dark *));
+@custom-variant dark (&:is(.dark *));
 
 @theme inline {
   --font-sans:
     'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue',
     Arial, sans-serif;
+  --font-heading: var(--font-sans);
   --font-mono:
     ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
   --color-sidebar-ring: var(--sidebar-ring);
@@ -64,10 +64,14 @@
   --radius-3xl: calc(var(--radius) * 2.2);
   --radius-4xl: calc(var(--radius) * 2.6);
 
-  /* Motion: utilities and tw-animate-css default to the token curve and durations. */
+  /* Движение (DESIGN_SYSTEM §7): утилиты Tailwind и tw-animate-css по умолчанию едут по
+     кривой и длительности из токенов ниже. Кривая и длительность в классе (`ease-*`,
+     `duration-*`) по-прежнему перекрывают умолчание. */
   --ease-out: var(--motion-ease);
   --default-transition-timing-function: var(--motion-ease);
   --default-transition-duration: var(--motion-control);
+  /* Те же строки, что в tw-animate-css, — меняются только запасные значения: вход парящего
+     слоя по умолчанию длится как меню, уход короче входа. */
   --animate-in: enter var(--tw-animation-duration, var(--tw-duration, var(--motion-menu)))
     var(--tw-ease, var(--motion-ease)) var(--tw-animation-delay, 0s)
     var(--tw-animation-iteration-count, 1) var(--tw-animation-direction, normal)
@@ -79,13 +83,14 @@
 }
 
 :root {
-  color-scheme: light;
+  /* Образовательная синяя палитра (дизайн-система StudentHub). */
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.145 0 0);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.145 0 0);
+  /* Подложка модальных окон: всегда затемняет фон, в обеих темах. */
   --overlay: oklch(0.145 0 0);
   --primary: oklch(0.546 0.215 262.9);
   --primary-foreground: oklch(1 0 0);
@@ -119,24 +124,9 @@
   --sidebar-accent-foreground: oklch(0.205 0 0);
   --sidebar-border: oklch(0.928 0.006 264.5);
   --sidebar-ring: oklch(0.546 0.215 262.9);
-
-  --motion-ease: cubic-bezier(0.16, 1, 0.3, 1);
-  --motion-micro: 120ms;
-  --motion-control: 150ms;
-  --motion-menu: 180ms;
-  --motion-exit: 150ms;
-  --motion-page: 200ms;
-  --motion-modal: 220ms;
-  --motion-panel: 260ms;
-  --motion-large: 320ms;
 }
 
-/* The dark palette: StudentHub's, with status colors lifted so that status
-   text stays readable (AA) on dark surfaces. Chosen explicitly (`.dark`), or by the system before the
-   script has run (`:root:not(.light)` under the media query). Both blocks
-   must stay identical. */
 .dark {
-  color-scheme: dark;
   --background: oklch(0.177 0.009 264.3);
   --foreground: oklch(0.967 0.003 264.5);
   --card: oklch(0.214 0.019 266.1);
@@ -153,11 +143,6 @@
   --accent: oklch(0.261 0.024 267.1);
   --accent-foreground: oklch(0.967 0.003 264.5);
   --destructive: oklch(0.711 0.166 22.2);
-  --success: oklch(0.696 0.149 162.5);
-  --success-foreground: oklch(0.177 0.009 264.3);
-  --warning: oklch(0.769 0.165 70.1);
-  --info: oklch(0.707 0.165 254.6);
-  --info-foreground: oklch(0.177 0.009 264.3);
   --border: oklch(0.311 0.022 259.4);
   --input: oklch(0.49 0.025 260.1);
   --ring: oklch(0.623 0.188 259.8);
@@ -176,73 +161,38 @@
   --sidebar-ring: oklch(0.623 0.188 259.8);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not(.light) {
-    color-scheme: dark;
-    --background: oklch(0.177 0.009 264.3);
-    --foreground: oklch(0.967 0.003 264.5);
-    --card: oklch(0.214 0.019 266.1);
-    --card-foreground: oklch(0.967 0.003 264.5);
-    --popover: oklch(0.214 0.019 266.1);
-    --popover-foreground: oklch(0.967 0.003 264.5);
-    --overlay: oklch(0.09 0.008 264.3);
-    --primary: oklch(0.573 0.188 259.8);
-    --primary-foreground: oklch(1 0 0);
-    --secondary: oklch(0.261 0.024 267.1);
-    --secondary-foreground: oklch(0.967 0.003 264.5);
-    --muted: oklch(0.261 0.024 267.1);
-    --muted-foreground: oklch(0.714 0.019 261.3);
-    --accent: oklch(0.261 0.024 267.1);
-    --accent-foreground: oklch(0.967 0.003 264.5);
-    --destructive: oklch(0.711 0.166 22.2);
-    --success: oklch(0.696 0.149 162.5);
-    --success-foreground: oklch(0.177 0.009 264.3);
-    --warning: oklch(0.769 0.165 70.1);
-    --info: oklch(0.707 0.165 254.6);
-    --info-foreground: oklch(0.177 0.009 264.3);
-    --border: oklch(0.311 0.022 259.4);
-    --input: oklch(0.49 0.025 260.1);
-    --ring: oklch(0.623 0.188 259.8);
-    --chart-1: oklch(0.623 0.188 259.8);
-    --chart-2: oklch(0.546 0.215 262.9);
-    --chart-3: oklch(0.696 0.149 162.5);
-    --chart-4: oklch(0.769 0.165 70.1);
-    --chart-5: oklch(0.711 0.166 22.2);
-    --sidebar: oklch(0.214 0.019 266.1);
-    --sidebar-foreground: oklch(0.967 0.003 264.5);
-    --sidebar-primary: oklch(0.623 0.188 259.8);
-    --sidebar-primary-foreground: oklch(1 0 0);
-    --sidebar-accent: oklch(0.261 0.024 267.1);
-    --sidebar-accent-foreground: oklch(0.967 0.003 264.5);
-    --sidebar-border: oklch(0.311 0.022 259.4);
-    --sidebar-ring: oklch(0.623 0.188 259.8);
-  }
-}
-
 @layer base {
   * {
     @apply border-border outline-ring/50;
   }
+  body {
+    @apply bg-background text-foreground;
+  }
   html {
     @apply font-sans;
+    /* Оптический размер (apple-design §15): Inter подставляет начертание под кегль —
+       крупный текст становится плотнее, мелкий — просторнее и читаемее. Требует сборки
+       шрифта с осью opsz (импорт в layout.tsx), иначе свойство молча ничего не делает. */
     font-optical-sizing: auto;
-    -webkit-text-size-adjust: 100%;
-    text-rendering: optimizeLegibility;
-    -webkit-font-smoothing: antialiased;
   }
+  /* Гасим iOS Safari pull-to-refresh и «резиновое» цепное прокручивание viewport:
+     жест на любой шторке/модалке не должен тянуть системный refresh или двигать страницу.
+     overscroll-behavior:none на корне обрывает цепочку прокрутки на уровне документа. */
   html,
   body {
     overscroll-behavior: none;
   }
-  body {
-    @apply bg-background text-foreground;
-  }
-  code,
-  kbd,
-  pre {
-    font-family: var(--font-mono);
-  }
-  /* Scrollbars in the system's tone: thin, rounded, the border color. */
+
+  /* ── Полоса прокрутки в языке системы ──────────────────────────────────────
+     Одна полоса на всё приложение: тонкая, тоном границы, скруглённая, темнеет
+     на наведении. Системная полоса ОС не знает про тему — в тёмном интерфейсе
+     она оставалась светлой плашкой, а на macOS вообще пропадала до начала
+     прокрутки, и было не понять, что область прокручивается.
+
+     Правила живут в @layer base, а не снаружи: точечные утилиты, которые прячут
+     полосу у горизонтальных лент вкладок ([&::-webkit-scrollbar]:hidden), лежат
+     в слое utilities и обязаны перебивать общий стиль. Нестилизованное правило
+     вне слоёв выиграло бы у них по каскаду. */
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--border) transparent;
@@ -255,6 +205,8 @@
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
+    /* Отступ рисуем прозрачной рамкой с background-clip: своих полей у полосы нет,
+       а ползунок вплотную к краю выглядит грубо. */
     background-color: var(--border);
     border: 2px solid transparent;
     background-clip: content-box;
@@ -263,27 +215,367 @@
   ::-webkit-scrollbar-thumb:hover {
     background-color: var(--muted-foreground);
   }
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
 }
 
-/* Clickable things: pointer cursor and a soft color transition. */
+/* Интерактивная меш-сетка брендовой панели auth (позиция мыши — в --mx/--my).
+   Базовый слой — тусклые точки; яркий слой раскрывается маской-«прожектором»
+   только вокруг курсора; halo — мягкое свечение под курсором. Сетки совмещены
+   (одинаковый размер тайла), поэтому яркие точки ложатся ровно на базовые. */
+.mesh-base {
+  background-image: radial-gradient(
+    circle at 1px 1px,
+    rgba(255, 255, 255, 0.13) 1px,
+    transparent 0
+  );
+  background-size: 24px 24px;
+}
+
+.mesh-glow {
+  background-image: radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.9) 1px, transparent 0);
+  background-size: 24px 24px;
+  --mesh-mask: radial-gradient(
+    240px circle at var(--mx, -9999px) var(--my, -9999px),
+    #000 0%,
+    rgba(0, 0, 0, 0.35) 45%,
+    transparent 72%
+  );
+  -webkit-mask-image: var(--mesh-mask);
+  mask-image: var(--mesh-mask);
+  transition: opacity var(--motion-large) var(--motion-ease);
+}
+
+.mesh-halo {
+  background: radial-gradient(
+    220px circle at var(--mx, -9999px) var(--my, -9999px),
+    rgba(255, 255, 255, 0.14),
+    transparent 65%
+  );
+}
+
+/* Подложка системных экранов статуса: та же точечная сетка, что на брендовой панели
+   входа, плюс мягкое свечение брендовым тоном сверху. Нужна не для красоты: на подложке
+   приложения (bg-muted/30) карточка (bg-card) в тёмной теме почти не отличается по
+   светлоте, и экран читается как пустой холст с текстом посередине.
+
+   Точки — токеном текста (на брендовой панели они белые, потому что лежат на синем),
+   маска гасит сетку к краям, чтобы она не спорила с содержимым карточки. */
+.status-backdrop::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(circle at 1px 1px, var(--foreground) 1px, transparent 0);
+  background-size: 28px 28px;
+  opacity: 0.05;
+  --status-mask: radial-gradient(70% 60% at 50% 42%, #000 0%, transparent 100%);
+  -webkit-mask-image: var(--status-mask);
+  mask-image: var(--status-mask);
+}
+
+.status-backdrop::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(64% 48% at 50% 22%, var(--primary), transparent 70%);
+  opacity: 0.09;
+}
+
+/* Оба слоя — чистая декорация поверх фона. Кто просил плотных поверхностей или убрал
+   полупрозрачность, получает ровную подложку: контраст текста от этого только выигрывает. */
+@media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
+  .status-backdrop::before,
+  .status-backdrop::after {
+    display: none;
+  }
+}
+
+/* Экран статуса берёт высоту у места, где отрисован, а не у окна. Самостоятельной
+   страницей (404, offline, публичный профиль) он держит высоту окна; внутри оболочки
+   приложения растягивается на свободную высоту `main.sh-scroll`, у которого свои
+   отступы — жёсткий `100dvh` там давал прокрутку ровно на их величину. */
+.status-screen {
+  min-height: 100dvh;
+}
+
+.sh-scroll .status-screen {
+  min-height: 100%;
+  flex: 1 1 auto;
+  /* Внутри оболочки это панель уровня контента — со скруглением и контуром, как у
+     остальных поверхностей. На весь экран (404, offline) рамка по краям не нужна. */
+  border-radius: var(--radius-2xl, 1rem);
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--foreground) 10%, transparent);
+}
+
+/* Рядом с сайдбаром подпись продукта дублирует логотип в шапке оболочки. */
+.sh-scroll .status-brand {
+  display: none;
+}
+
+/* Внешнее кольцо ореола медленно дышит — единственное движение на статичном экране.
+   Декорация: для prefers-reduced-motion гасится вместе с появлением панели. */
+@keyframes status-halo {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 0.5;
+  }
+}
+
+.status-halo {
+  animation: status-halo 4s ease-in-out infinite;
+}
+
+/* Появление системных экранов статуса (403/404/ошибка). Классом, а не инлайн-стилем:
+   инлайн не выключишь медиазапросом, а декоративная анимация обязана уважать
+   prefers-reduced-motion. */
+@keyframes status-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.status-in {
+  animation: status-in var(--motion-large) var(--motion-ease);
+}
+
+/* Бейдж счётчика вырос (useBumpKey): короткий «щелчок» масштабом — новое заметно, но не
+   мигает. Уменьшенное движение — без анимации. */
+@keyframes sh-badge-pop {
+  0% {
+    transform: scale(0.6);
+  }
+  60% {
+    transform: scale(1.18);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+.sh-badge-pop {
+  animation: sh-badge-pop var(--motion-panel) var(--motion-ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .sh-badge-pop {
+    animation: none;
+  }
+}
+
+/* Новый элемент списка, пришедший по сокету (useFreshIds): въезжает и коротко подсвечивается
+   цветом акцента, который гаснет к фону. Подсветка — фоном через box-shadow inset, чтобы не
+   спорить со своим фоном строки. Уменьшенное движение — без въезда, только подсветка. */
+@keyframes sh-live-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}
+@keyframes sh-live-glow {
+  from {
+    box-shadow: inset 0 0 0 999px color-mix(in oklab, var(--primary) 14%, transparent);
+  }
+  to {
+    box-shadow: inset 0 0 0 999px transparent;
+  }
+}
+.sh-live-in {
+  animation:
+    sh-live-in var(--motion-panel) var(--motion-ease),
+    sh-live-glow 1600ms var(--motion-ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .sh-live-in {
+    animation: sh-live-glow 1600ms var(--motion-ease);
+  }
+}
+
+/* Каскад появления блоков экрана (панели чата, экраны управления): дети въезжают по очереди
+   с шагом 40 мс и потолком на восьмом — длинный каскад заставлял бы ждать уже пришедшее
+   (тот же шаг, что staggerDelay в shared/lib/motion.ts). `backwards` держит блок невидимым
+   до его очереди. Уменьшенное движение гасит сдвиг глобальным правилом ниже — остаётся
+   кроссфейд. */
+@keyframes sh-stagger-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.sh-stagger > * {
+  animation: sh-stagger-in var(--motion-page) var(--motion-ease) backwards;
+}
+.sh-stagger > :nth-child(2) {
+  animation-delay: 40ms;
+}
+.sh-stagger > :nth-child(3) {
+  animation-delay: 80ms;
+}
+.sh-stagger > :nth-child(4) {
+  animation-delay: 120ms;
+}
+.sh-stagger > :nth-child(5) {
+  animation-delay: 160ms;
+}
+.sh-stagger > :nth-child(n + 6) {
+  animation-delay: 160ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sh-stagger > * {
+    animation-name: fade-only-in;
+  }
+}
+@keyframes fade-only-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-in,
+  .status-halo {
+    animation: none;
+  }
+}
+
+/* Убираем тени у тостов sonner (в системе тени не используются). */
+[data-sonner-toast] {
+  box-shadow: none;
+}
+
+/* Цветная полоса статуса сверху тоста: ошибка — красная, предупреждение — оранжевая,
+   успех — зелёная, инфо — синяя. Тип берётся из data-type, который проставляет sonner. */
+.cn-toast {
+  position: relative;
+  overflow: hidden;
+  /* Текст тоста не выделяется, и нажатие по нему ничем не отзывается.
+     Своё `user-select: none` sonner ставит только ПОСЛЕ свайпа, поэтому до первого
+     смахивания тост вёл себя как абзац текста: клик по нему выделял слово, протяжка —
+     весь тост синим. Выделять там нечего — уведомление живёт четыре секунды и исчезает
+     раньше, чем выделенное успеют скопировать.
+     `-webkit-tap-highlight-color` гасит синюю вспышку под пальцем на мобильных. */
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.cn-toast::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 3px;
+  background: var(--muted-foreground);
+}
+.cn-toast[data-type='success']::before {
+  background: var(--success);
+}
+.cn-toast[data-type='error']::before {
+  background: var(--destructive);
+}
+.cn-toast[data-type='warning']::before {
+  background: var(--warning);
+}
+.cn-toast[data-type='info']::before {
+  background: var(--info);
+}
+
+/* Кликабельные элементы: курсор-указатель + плавный переход фона/цвета при наведении. */
 button:not(:disabled):not([aria-disabled='true']),
 a[href],
 [role='button']:not([aria-disabled='true']),
-summary,
-label[for] {
+[role='menuitem'],
+label[for],
+summary {
   cursor: pointer;
+}
+
+/* Токены движения — единый источник кривой и длительностей (DESIGN_SYSTEM §7). В классах —
+   `duration-(--motion-modal)`, в стилях — `var(--motion-modal)`, в JS — `MOTION` из
+   shared/lib/motion.ts (держать значения одинаковыми). Жесты сюда не относятся: у них
+   пружина shared/lib/spring.ts, а не длительность (§7.1). */
+:root {
+  /* Быстрый старт, мягкая остановка — для всех обычных взаимодействий. */
+  --motion-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --motion-micro: 120ms; /* наведение, фокус, мелкие отклики */
+  --motion-control: 150ms; /* кнопки, переключатели, смена цвета */
+  --motion-menu: 180ms; /* меню, выпадающие списки, поповеры, подсказки */
+  --motion-exit: 150ms; /* уход любого слоя — короче входа */
+  --motion-page: 200ms; /* смена экрана или раздела */
+  --motion-modal: 220ms; /* модальные окна */
+  --motion-panel: 260ms; /* боковые панели и шторки */
+  --motion-large: 320ms; /* крупные содержательные изменения, оживление данных */
 }
 
 button,
 a,
 [role='button'],
+[role='menuitem'],
 summary {
-  transition-property: background-color, color, border-color, box-shadow, opacity;
+  transition-property: background-color, color, border-color, box-shadow, transform, opacity;
   transition-duration: var(--motion-control);
   transition-timing-function: var(--motion-ease);
 }
 
-/* Touch screens: 16px in fields so iOS Safari does not zoom on focus. */
+/* Точечный фон экранов входа (мобильный): мягкая сетка точек с медленным дрейфом (ненавязчиво).
+   Только transform/фон-позиция; при prefers-reduced-motion анимация выключена. */
+.auth-dots {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background-image: radial-gradient(
+    circle at 1px 1px,
+    color-mix(in srgb, var(--foreground) 9%, transparent) 1px,
+    transparent 0
+  );
+  background-size: 22px 22px;
+  mask-image: radial-gradient(ellipse 95% 75% at 50% 38%, #000 55%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 95% 75% at 50% 38%, #000 55%, transparent 100%);
+  animation: auth-dots-drift 32s linear infinite;
+}
+
+@keyframes auth-dots-drift {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 44px 22px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .auth-dots {
+    animation: none;
+  }
+}
+
+/* iOS/Android: не зумить экран при фокусе на поле ввода. Safari масштабирует, если текст поля
+   < 16px (в UI поля — text-sm/14px). Задаём ≥16px только на тач-устройствах (pointer: coarse) —
+   десктоп сохраняет компактный размер. Правило вне @layer, поэтому перекрывает утилиту text-sm.
+   Не трогаем чекбоксы/радио (у shadcn это отдельные компоненты). Масштабирование жестом не отключаем. */
+/* Высота экранной клавиатуры (shared/lib/use-keyboard-inset.ts). По умолчанию ноль:
+   на десктопе и на Android, где браузер ужимает viewport сам, вычитать нечего. */
+:root {
+  --kb-inset: 0px;
+  /* Нижняя кромка для всего, что всплывает над мобильной навигацией (меню «Ещё», выдача
+     поиска, селектор табов): остров 3.5rem + зазор 0.5rem над ним и под ним + safe-area.
+     Считается здесь, чтобы геометрия навигации не разъезжалась по компонентам. */
+  --bottom-nav-offset: calc(4.5rem + env(safe-area-inset-bottom));
+}
+
+/* С `lg` нижней навигации нет — всплывающему слою не над чем подниматься. */
+@media (min-width: 64rem) {
+  :root {
+    --bottom-nav-offset: 0.75rem;
+  }
+}
+
 @media (pointer: coarse) {
   input:not([type='checkbox']):not([type='radio']),
   textarea,
@@ -292,39 +584,44 @@ summary {
   }
 }
 
-/* Bottom edge for what pops up from the bottom of the screen (SegmentedTabs' collapsed
-   list). StudentHub lifts it over its mobile navigation; the console has none, so it is
-   StudentHub's desktop value. --kb-inset is the on-screen keyboard (none here). */
-:root {
-  --kb-inset: 0px;
-  --bottom-nav-offset: 0.75rem;
-}
-
-/* Floating islands (StudentHub globals.css `.material-island`): frosted, dense enough to
-   stay a surface over content. */
-.material-island {
-  background: color-mix(in oklch, var(--background) 88%, transparent);
-  backdrop-filter: blur(24px) saturate(180%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-}
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .material-island {
-    background: var(--background);
-  }
-}
-@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  .material-island {
-    background: var(--background);
+/* Долгое нажатие на сообщении и на строке списка открывает НАШЕ меню, а не системное. На тач-устройствах Safari
+   и Chrome по тому же жесту выделяют абзац и показывают свою панель «Скопировать · Найти ·
+   Перевести» с синими маркерами — она всплывала поверх меню сообщения, перехватывала жест и
+   копировала текст, которого никто не просил. Выделение внутри пузыря на тач-экране отключаем
+   целиком (копирование и цитата есть в самом меню), на ПК мышью текст выделяется как прежде.
+   Правило вне @layer — иначе утилита `select-text` на тексте сообщения перебила бы его. */
+@media (pointer: coarse) {
+  [data-long-press],
+  [data-long-press] *,
+  /* Само меню: оно всплывает под пальцем, который всё ещё держат, и без этого iOS
+     принимался выделять текст того пункта, что оказался под ним. */
+  [role='menu'],
+  [role='menu'] * {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
   }
 }
 
-/* ─── A field's error in the label's row (StudentHub globals.css, DESIGN_SYSTEM §10.3) ───
-   A field is a column "label → control → hints → error". When it holds an error
-   (`FieldError`, `[data-field-error]`) the column becomes a grid: label and error share
-   the first row (label left, error right), the rest goes below at full width. Only for a
-   field whose first child is the label, so a form-level error does not reflow the form.
-   The label may shrink and wrap; the error keeps at least 6rem and scrolls itself.
-   Outside @layer: the Tailwind utilities (`flex`, `flex-col`) are layered and would win. */
+/* ─── Прокручиваемая область с зарезервированным местом под полосу ───────────
+   Оформление полосы — общее (см. @layer base). Здесь только `scrollbar-gutter`:
+   он держит место под полосу всегда, и появление прокрутки не сдвигает содержимое
+   на её ширину. Глобально этого не делаем — гуттер у каждого мелкого блока
+   с overflow съедал бы полезную ширину; включаем там, где содержимое дёргается. */
+.sh-scroll {
+  scrollbar-gutter: stable;
+}
+
+/* ─── Ошибка поля в строке подписи ───────────────────────────────────────────
+   Поле — колонка «подпись → контрол → подсказки → ошибка» (DESIGN_SYSTEM §10.3). Когда в
+   нём есть ошибка (`FieldError`, `[data-field-error]`), колонка становится сеткой: подпись
+   и ошибка делят первую строку — подпись слева, ошибка справа, остальное идёт строками
+   ниже во всю ширину. Срабатывает только у поля, где подпись — первый ребёнок: так форма
+   целиком, у которой ошибка висит на уровне формы, не разъезжается. Подпись может сжаться
+   и перенестись, ошибке остаётся минимум 6rem — дальше её прокручивает сам FieldError.
+   Ошибка, поставленная сразу за подписью, — строка, которую автор разложил сам (подпись,
+   ошибка, «Забыли пароль?»), её правило не трогает.
+   Вне @layer: утилиты Tailwind (`flex`, `flex-col`) лежат в слое и иначе перебили бы сетку. */
 :where(div, fieldset, section):has(> label:first-child):has(> [data-field-error]):not(
     :has(> label:first-child + [data-field-error])
   ) {
@@ -355,7 +652,7 @@ summary {
   text-align: right;
 }
 
-/* A marquee for an error that does not fit: pause, scroll to the end, pause, back. */
+/* Бегущая строка не влезшей ошибки: пауза на начале, прокрутка к концу, пауза, обратно. */
 @keyframes sh-marquee {
   0%,
   15% {
@@ -379,136 +676,218 @@ summary {
   }
 }
 
-/* Toasts (sonner): a status stripe on top, no shadow. */
-[data-sonner-toast] {
-  box-shadow: none;
-}
-.cn-toast {
-  position: relative;
-  overflow: hidden;
-}
-.cn-toast::before {
-  content: '';
-  position: absolute;
-  inset: 0 0 auto 0;
-  height: 3px;
-  background: var(--muted-foreground);
-}
-.cn-toast[data-type='success']::before {
-  background: var(--success);
-}
-.cn-toast[data-type='error']::before {
-  background: var(--destructive);
-}
-.cn-toast[data-type='warning']::before {
-  background: var(--warning);
-}
-.cn-toast[data-type='info']::before {
-  background: var(--info);
+/* ─── Пустое состояние на всю высоту ─────────────────────────────────────────
+   EmptyState (shared/ui/empty-state.tsx) сам растягивается (`flex-1`), но только внутри
+   родителя, у которого есть высота. Корень страницы — колонка с авто-высотой, и блок
+   жался полоской под заголовком. Здесь корень страницы (прямой потомок области
+   контента), в котором есть пустое состояние, занимает свободную высоту; EmptyState —
+   его прямой потомок — дотягивается до низа. Только колонки (`.flex-col`): у сетки лишняя
+   высота растянула бы строки. Страницу с данными правило не трогает — у неё нет метки. */
+.sh-page-fill > .flex-col:has([data-empty-state]) {
+  flex: 1 1 auto;
 }
 
-/* Content that arrives: a short wave, 40 ms apart, capped at 160 ms. */
-@keyframes sh-stagger-in {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
+/* ─── Скелетон на всю высоту ─────────────────────────────────────────────────
+   `Skeleton fill` (shared/ui/skeleton.tsx) — `flex-1`, но растянуться ему есть куда, только
+   если высоту отдаёт вся цепочка родителей от области контента. Пока идёт загрузка:
+     1) предок заглушки, у которого нет своей раскладки (обычный блок), становится колонкой —
+        иначе цепочка рвётся на первой же обёртке вроде тела SectionPanel;
+     2) предок, стоящий в вертикальной колонке, занимает её свободную высоту.
+   Загрузилось — метки нет, раскладка обычная.
+
+   Исключения. Сетка не растягивается: у неё выросли бы все строки, в том числе плитки
+   метрик. Колонка, которая на широком экране становится рядом (`md:flex-row`), не
+   передаёт рост: в ряду он ушёл бы в ширину. В колонку не перестраиваем то, что раскладывает
+   детей само (flex, grid), спрятано (`hidden`, `md:hidden`) или относится к таблице: правило
+   стоит вне слоёв и перебило бы их утилиты. */
+.sh-page-fill
+  :has([data-skeleton-fill]):not(
+    .flex,
+    .inline-flex,
+    .grid,
+    .hidden,
+    [class*=':hidden'],
+    [class*=':grid'],
+    [class*=':flex'],
+    table,
+    thead,
+    tbody,
+    tr,
+    td,
+    th
+  ) {
+  display: flex;
+  flex-direction: column;
 }
-@keyframes fade-only-in {
-  from {
-    opacity: 0;
-  }
-}
-.sh-stagger > * {
-  animation: sh-stagger-in var(--motion-page) var(--motion-ease) backwards;
-}
-.sh-stagger > :nth-child(2) {
-  animation-delay: 40ms;
-}
-.sh-stagger > :nth-child(3) {
-  animation-delay: 80ms;
-}
-.sh-stagger > :nth-child(4) {
-  animation-delay: 120ms;
-}
-.sh-stagger > :nth-child(n + 5) {
-  animation-delay: 160ms;
+.sh-page-fill.flex-col > :has([data-skeleton-fill]):not(.grid),
+.sh-page-fill .flex-col:not([class*='flex-row']) > :has([data-skeleton-fill]):not(.grid),
+.sh-page-fill
+  :has([data-skeleton-fill]):not(
+    .flex,
+    .inline-flex,
+    .grid,
+    .hidden,
+    [class*=':hidden'],
+    [class*=':grid'],
+    [class*=':flex'],
+    table,
+    thead,
+    tbody,
+    tr,
+    td,
+    th
+  )
+  > :has([data-skeleton-fill]):not(.grid) {
+  flex: 1 1 auto;
 }
 
-/* Sign-in backdrop: a soft dot grid with a brand glow, purely decorative. */
-.auth-backdrop::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background-image: radial-gradient(circle at 1px 1px, var(--foreground) 1px, transparent 0);
-  background-size: 24px 24px;
-  opacity: 0.06;
-  -webkit-mask-image: radial-gradient(70% 60% at 50% 42%, #000 0%, transparent 100%);
-  mask-image: radial-gradient(70% 60% at 50% 42%, #000 0%, transparent 100%);
-}
-.auth-backdrop::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(64% 48% at 50% 18%, var(--primary), transparent 70%);
-  opacity: 0.1;
-}
+/* ─── Доступность движения и материалов (apple-design §14) ──────────────────
+   Три независимых сигнала системы. Раньше уважался только первый, и то точечно:
+   выключались четыре самописные анимации, а полсотни `animate-in`/`animate-out`
+   из tw-animate-css (модалки, поповеры, шторки, выезд панели чата) ехали всегда. */
 
-/* Sign-in brand panel (StudentHub's mesh panel): a dot mesh on the brand colour
-   that lights up around the pointer. The pointer position arrives as --mx/--my. */
-.mesh-base {
-  background-image: radial-gradient(
-    circle at 1px 1px,
-    rgba(255, 255, 255, 0.13) 1px,
-    transparent 0
-  );
-  background-size: 24px 24px;
-}
-.mesh-glow {
-  background-image: radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.9) 1px, transparent 0);
-  background-size: 24px 24px;
-  --mesh-mask: radial-gradient(
-    240px circle at var(--mx, -9999px) var(--my, -9999px),
-    #000 0%,
-    rgba(0, 0, 0, 0.35) 45%,
-    transparent 72%
-  );
-  -webkit-mask-image: var(--mesh-mask);
-  mask-image: var(--mesh-mask);
-  transition: opacity var(--motion-large) var(--motion-ease);
-}
-.mesh-halo {
-  background: radial-gradient(
-    220px circle at var(--mx, -9999px) var(--my, -9999px),
-    rgba(255, 255, 255, 0.14),
-    transparent 65%
-  );
-}
-
+/* Уменьшенное движение — это НЕ «без анимации», а мягкая версия без вестибулярной
+   нагрузки. Гасим смещение, масштаб, поворот и размытие, оставляя кроссфейд по
+   прозрачности: он помогает понять, что элемент появился, и не укачивает.
+   Работаем через переменные tw-animate-css — так правило накрывает все её утилиты
+   разом, не трогая сами кейфреймы. */
 @media (prefers-reduced-motion: reduce) {
-  .sh-stagger > * {
-    animation-name: fade-only-in;
-  }
   *,
   ::before,
   ::after {
-    animation-duration: 150ms !important;
-    transition-duration: 0ms !important;
+    --tw-enter-translate-x: 0 !important;
+    --tw-enter-translate-y: 0 !important;
+    --tw-exit-translate-x: 0 !important;
+    --tw-exit-translate-y: 0 !important;
+    --tw-enter-scale: 1 !important;
+    --tw-exit-scale: 1 !important;
+    --tw-enter-rotate: 0 !important;
+    --tw-exit-rotate: 0 !important;
+    --tw-enter-blur: 0 !important;
+    --tw-exit-blur: 0 !important;
+    transition-duration: 150ms !important;
+    scroll-behavior: auto !important;
   }
-  .animate-spin,
+  /* Длительность режем ТОЛЬКО у входов/выходов — и не в ноль: мгновенная подмена
+     содержимого читается как глитч, короткий фейд — как смена состояния. Глобальный
+     `animation-duration` здесь был бы вреден: он разогнал бы и циклические анимации,
+     превратив пульсацию скелетонов в стробоскоп — ровно то, от чего человек защищается. */
+  [class*='animate-in'],
+  [class*='animate-out'] {
+    animation-duration: 150ms !important;
+  }
+  /* Циклические индикаторы не выключаем — без них непонятно, жив ли процесс, — но
+     замедляем: утомляет частота, а не сам факт движения. */
+  .animate-spin {
+    animation-duration: 1.5s !important;
+  }
   .animate-pulse {
-    animation-duration: 2s !important;
+    animation-duration: 3s !important;
   }
 }
 
+/* Плавающая хром-панель (apple-design §12): полупрозрачный слой, под которым едет контент,
+   вместо непрозрачной полосы, отъедающей край экрана. Отдельный класс, а не утилиты
+   Tailwind: у поверхности обязан быть плотный запасной вид, а утилитную прозрачность
+   медиазапросом не отменить. */
+.material-chrome {
+  background: color-mix(in oklch, var(--background) 72%, transparent);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+}
+
+/* Плавающие острова (нижняя навигация, панель ввода в чате): тот же материал, но плотнее.
+   Полоса во всю ширину стоит на краю экрана, а остров лежит прямо поверх ленты — на 72%
+   сквозь него читался текст под панелью, и капсула переставала быть поверхностью. */
+.material-island {
+  background: color-mix(in oklch, var(--background) 88%, transparent);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+}
+
+/* Нет поддержки backdrop-filter — полупрозрачность превратилась бы в просто мутный фон
+   с нечитаемым текстом поверх контента. Возвращаем плотную подложку. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .material-chrome,
+  .material-island {
+    background: var(--background);
+  }
+}
+
+/* Те же два сигнала, что глушат blur ниже, обязаны вернуть и плотность: панель без размытия,
+   но с 72% прозрачности читается хуже обоих вариантов. */
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .material-chrome,
+  .material-island {
+    background: var(--background);
+  }
+}
+
+/* Пониженная прозрачность: матовые поверхности становятся плотными. Blur снимаем
+   целиком — он и есть источник «плавающего» эффекта, от которого отказываются. */
+@media (prefers-reduced-transparency: reduce) {
+  *,
+  ::before,
+  ::after {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+
+/* Повышенный контраст: границы становятся видимыми, полупрозрачные подложки — плотнее. */
 @media (prefers-contrast: more) {
   :root {
     --border: var(--foreground);
   }
-  .auth-backdrop::before,
-  .auth-backdrop::after,
-  .mesh-glow,
-  .mesh-halo {
-    display: none;
+  *,
+  ::before,
+  ::after {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
   }
+}
+
+/* ─── Console: no flash of the light theme ──────────────────────────────────────
+   The theme class is set by the bundle (shared/lib/theme.ts; the node's CSP allows no
+   inline script), so before it runs a dark system gets the dark tokens from the media
+   query. An explicit light choice sets `.light` and opts out. Same values as `.dark`. */
+@media (prefers-color-scheme: dark) {
+  :root:not(.light):not(.dark) {
+    color-scheme: dark;
+    --background: oklch(0.177 0.009 264.3);
+    --foreground: oklch(0.967 0.003 264.5);
+    --card: oklch(0.214 0.019 266.1);
+    --card-foreground: oklch(0.967 0.003 264.5);
+    --popover: oklch(0.214 0.019 266.1);
+    --popover-foreground: oklch(0.967 0.003 264.5);
+    --overlay: oklch(0.09 0.008 264.3);
+    --primary: oklch(0.573 0.188 259.8);
+    --primary-foreground: oklch(1 0 0);
+    --secondary: oklch(0.261 0.024 267.1);
+    --secondary-foreground: oklch(0.967 0.003 264.5);
+    --muted: oklch(0.261 0.024 267.1);
+    --muted-foreground: oklch(0.714 0.019 261.3);
+    --accent: oklch(0.261 0.024 267.1);
+    --accent-foreground: oklch(0.967 0.003 264.5);
+    --destructive: oklch(0.711 0.166 22.2);
+    --border: oklch(0.311 0.022 259.4);
+    --input: oklch(0.49 0.025 260.1);
+    --ring: oklch(0.623 0.188 259.8);
+    --chart-1: oklch(0.623 0.188 259.8);
+    --chart-2: oklch(0.546 0.215 262.9);
+    --chart-3: oklch(0.696 0.149 162.5);
+    --chart-4: oklch(0.769 0.165 70.1);
+    --chart-5: oklch(0.711 0.166 22.2);
+    --sidebar: oklch(0.214 0.019 266.1);
+    --sidebar-foreground: oklch(0.967 0.003 264.5);
+    --sidebar-primary: oklch(0.623 0.188 259.8);
+    --sidebar-primary-foreground: oklch(1 0 0);
+    --sidebar-accent: oklch(0.261 0.024 267.1);
+    --sidebar-accent-foreground: oklch(0.967 0.003 264.5);
+    --sidebar-border: oklch(0.311 0.022 259.4);
+    --sidebar-ring: oklch(0.623 0.188 259.8);
+  }
+}
+.dark {
+  color-scheme: dark;
 }
