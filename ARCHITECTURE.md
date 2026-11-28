@@ -690,6 +690,12 @@ integration point for the Intent engine, the media workers and indexing.
   `jafari_tier_moves_total` (`outcome` = moved/retried),
   `jafari_tier_bytes_total`, `jafari_tier_residency_skips_total`,
   `jafari_tier_backlog`.
+* Transcoding (durability policy changes):
+  `jafari_transcode_blobs_total` (`from`, `to` of the step),
+  `jafari_transcode_bytes_total`, `jafari_transcode_errors_total`,
+  `jafari_transcode_pending_blobs` / `jafari_transcode_pending_bytes`
+  (`from`, `to`; set after every complete sweep),
+  `jafari_transcode_blocked_blobs`.
 
 ### Tracing (OpenTelemetry)
 
@@ -855,10 +861,11 @@ STANDARD_IA = "ec:4+2"           # chosen per object with x-amz-storage-class
 The policy is chosen per **S3 storage class**, because the class travels
 with every write (PutObject, UploadPart; `WriteOptions.storage_class`) at
 no extra lookup, and it is how S3 clients already pick cost against
-durability. The layout is a property of the blob, fixed when it is first
+durability. The layout is a property of the blob, chosen when it is first
 written: a deduplicated reference or a CopyObject to another class shares
-the existing blob as it is, and changing the configuration affects new
-blobs only (no transcoding of existing ones).
+the existing blob as it is. When the configuration changes, or a blob
+gains or loses users in other classes, the **transcoder** (below) brings
+existing blobs to the layout now in force, in the background.
 
 **Layout.** Erasure coding works on the **stored bytes** — after
 compression and encryption — so compression, encryption and dedup are
@@ -936,10 +943,76 @@ shard nobody else holds is adopted if it verifies.
 than replicas, but a read touches `K` nodes instead of one, a degraded
 read decodes, and a repair reads `K` shards to rebuild one. Small blobs
 stay replicated (`erasure_min_bytes`): below a few stripes the padding
-and per-shard overhead outweigh the savings. Not done yet: transcoding
-existing blobs when a class's policy changes, and Portable Objects
-`move` keeps the shards of coded blobs (they are copied to the backend;
-recall leaves readable shards in place).
+and per-shard overhead outweigh the savings. Not done yet: Portable
+Objects `move` keeps the shards of coded blobs (they are copied to the
+backend; recall leaves readable shards in place).
+
+#### Transcoding existing blobs
+
+`transcode_pass` (its own loop every `cluster.transcode_interval_secs`,
+a maintenance slot of the governor, `transcode_batch` blobs per page,
+at most `transcode_bytes_per_pass` written) sweeps every active blob and
+compares its recorded layout with the one its users ask for:
+
+* **Which policy.** Dedup means one blob, one layout, so a blob gets the
+  **most durable** policy among the storage classes of the versions and
+  multipart uploads using it (renditions count as written without a
+  class). Policies are ordered by node losses survived (`R − 1` for `R`
+  replicas, `M` for `ec:K+M`), then by redundancy (`R` against
+  `(K+M)/K`), then replicas before erasure coding (cheaper reads) — a
+  total order, so the choice is the same on every node. With 2 replicas a
+  blob shared by `STANDARD` and `STANDARD_IA = "ec:4+2"` is coded; with 3
+  replicas it stays replicated. Blobs below `erasure_min_bytes` (stored
+  size) stay replicated, as at write time. Blobs nothing uses (waiting for
+  GC) and blobs kept only on backends are left alone; a different
+  `erasure_cell_kib` alone is not a reason to transcode.
+* **Who.** The live node ranked first among the holders of a healthy full
+  copy (it reads its own disk), else among the healthy shard holders —
+  the coordinators of replication and repair — plus a per-blob lease
+  (`transcode:<blob>`, released after the step) against nodes whose views
+  briefly disagree.
+* **Steps.** Every step writes the new layout **next to** the old one,
+  checks it, and only then switches with one conditional metadata
+  transaction; the old files are deleted after the commit, through the
+  records the transaction removed.
+
+  | From → to | Step |
+  |---|---|
+  | replicas → `ec:K+M` | stream the coordinator's copy through the encoder to `K + M` distinct nodes over zones (each receiver verifies every cell tag and records its shard); read the blob back from the shards against its BLAKE3; `switch_to_shards` drops the copy records only if every shard index has a healthy record; delete the copies |
+  | `ec:K+M` → replicas | rebuild the stored bytes from any `K` shards (cell tags checked) and give the `cluster.replicas` desired nodes a copy, each verified end to end by its receiver; `switch_to_copies` drops the layout and shard records only if that many healthy copies are recorded; delete the shards |
+  | `ec:K+M` → `ec:K'+M'` | `ec:K+M` → replicas, then replicas → `ec:K'+M'` in a later step (shard files are named by index, so two coded layouts of a blob cannot coexist; the intermediate state is the more durable one) |
+
+  Conservative by design: a step starts only with `K + M` (or
+  `replicas`) eligible nodes — otherwise it counts as blocked — and
+  switches only with the new layout complete, not just at write quorum.
+* **Crash safety.** Between the halves of a step a blob has both layouts
+  recorded (`from` = `replicas+ec:K+M` in the status). That state is a
+  normal one: reads prefer the full copies, so they never see a
+  half-written shard set; the orphan sweeps keep everything recorded;
+  erasure repair and shard self-healing leave incomplete shards of such a
+  blob to the transcoder (and never mark it damaged while copies exist);
+  start-up recovery only removes staging files. The next pass looks at
+  what is recorded and finishes the step towards the current target —
+  or goes back if the policy changed again. Shards that landed before a
+  failure are kept and reused; a shard target that died is replaced. A
+  crash after the switch leaves old files without records, which the
+  orphan sweep deletes (a full file of a coded blob, a shard of a blob
+  that is not coded). No step deletes anything the
+  new layout has not first proved it can replace.
+* **Races.** The two switches are mutually exclusive conditions on the
+  same rows (copies need every shard healthy to go; shards need enough
+  healthy copies to go), each returns exactly the records it removed, and
+  only those files are deleted — so two coordinators, a concurrent repair
+  or replication, or garbage collection cannot make both layouts vanish.
+  A read that started on the old layout and outlives the switch fails and
+  is retried by the client (as with any trimmed copy); it never returns
+  wrong bytes.
+* **Operations.** `transcode_paused = true` turns the passes into a dry
+  run that only counts. `GET /admin/v1/cluster/transcoding` shows the
+  policies in force and, per node, the pending blobs and bytes by
+  `from → to` layout of the last complete sweep and of the one in
+  progress, blocked steps and the work done; the same counts are
+  Prometheus gauges (see Observability).
 
 ### Portable Objects
 
