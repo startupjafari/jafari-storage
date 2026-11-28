@@ -197,6 +197,8 @@ pub mod actions {
     /// An S3 request that authenticated but was not allowed.
     pub const S3_ACCESS: &str = "s3.access";
     pub const ADMIN_AUTH: &str = "admin.auth";
+    /// An admin request that authenticated (OIDC) but was not allowed.
+    pub const ADMIN_ACCESS: &str = "admin.access";
     /// An admin session opened through OpenID Connect (resource: subject).
     pub const ADMIN_SESSION_CREATE: &str = "admin.session.create";
     /// RBAC roles (resource: role name) and bindings (resource: binding id).

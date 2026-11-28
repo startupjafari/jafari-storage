@@ -170,6 +170,8 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
                 .token
                 .as_ref()
                 .map(|t| AdminState::hash_token(t.expose())),
+            oidc: config.admin.oidc.login()?,
+            sessions: Default::default(),
             default_tenant: runtime.tenant.clone(),
             default_user: runtime.user.clone(),
             keys: runtime.keys.clone(),
