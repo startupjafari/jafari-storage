@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { GraduationCap } from 'lucide-react'
+import { BRAND_NAME, BrandIcon } from 'shared/config/brand'
 import { cn } from '../lib/utils'
 import { MeshBrandPanel } from './mesh-brand-panel'
 
@@ -41,8 +41,8 @@ export function AuthSplitLayout({
         <div className="auth-dots lg:hidden" aria-hidden />
         <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain p-6">
           <div className="mt-[calc(1rem+env(safe-area-inset-top))] flex items-center justify-center gap-3 lg:hidden">
-            <GraduationCap className="size-9 text-primary" aria-hidden />
-            <span className="text-2xl font-bold">StudentHub</span>
+            <BrandIcon className="size-9 text-primary" aria-hidden />
+            <span className="text-2xl font-bold">{BRAND_NAME}</span>
           </div>
           <div className="flex flex-1 items-center justify-center py-6 lg:py-10">
             <div

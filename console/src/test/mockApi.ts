@@ -80,3 +80,34 @@ export const INFO = {
     maxConcurrentDownloads: 256,
   },
 }
+
+/** Who is signed in: the admin token (every permission). */
+export const ADMIN_TOKEN_WHOAMI = {
+  kind: 'admin-token',
+  id: null,
+  name: null,
+  groups: [],
+  roles: [],
+  permissions: ['*'],
+  expiresAt: null,
+}
+
+/** A console user signed in with a password, with the given permissions. */
+export function passwordWhoami(permissions: string[] = ['*'], roles: string[] = ['admin']) {
+  return {
+    kind: 'password',
+    id: 'aigerim',
+    name: 'Aigerim Sadykova',
+    groups: [],
+    roles,
+    permissions,
+    expiresAt: new Date(Date.now() + 12 * 3600_000).toISOString(),
+  }
+}
+
+/** The sign-in options of a node with console users, OIDC and the admin token. */
+export const AUTH_CONFIG_ALL = {
+  tokenLogin: true,
+  passwordLogin: true,
+  oidc: { displayName: 'Company SSO', loginUrl: '/admin/v1/auth/oidc/login' },
+}
