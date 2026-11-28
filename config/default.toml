@@ -98,6 +98,8 @@ credential_cache_ttl_secs = 30
 enabled = false
 provider = "local"        # local: KEKs in <data_dir>/keys/kek, sealed by the master key
                           # vault: HashiCorp Vault Transit ([encryption.vault])
+                          # aws:   AWS KMS ([encryption.aws])
+                          # gcp:   Google Cloud KMS ([encryption.gcp])
 rewrap_interval_secs = 3600   # re-wrap data keys of older KEKs in the background
 rewrap_batch = 10000
 
@@ -109,6 +111,39 @@ key = "jafari-storage"    # created (aes256-gcm96) if missing
 # namespace = ""          # Vault Enterprise
 # ca_file = "/etc/ssl/vault-ca.pem"
 timeout_secs = 10
+
+[encryption.aws]
+# Data keys are wrapped with Encrypt/Decrypt under this key, bound to their
+# blob by the encryption context {"jafari:blob": "<blob id>"}. Credentials
+# come from the standard AWS chain: AWS_ACCESS_KEY_ID/…, the shared profile,
+# web identity (EKS IRSA), the ECS/EKS Pod Identity container endpoint, then
+# the EC2 instance role (IMDSv2). Static keys here are a last resort.
+# key_id = "alias/jafari-storage"   # key id, key ARN, alias name or alias ARN
+# region = "eu-central-1"           # default AWS_REGION / AWS_DEFAULT_REGION
+# endpoint = "https://vpce-0123-abcd.kms.eu-central-1.vpce.amazonaws.com"  # VPC/FIPS endpoint, LocalStack
+# profile = "jafari"                # default AWS_PROFILE, then "default" (static keys only)
+# access_key_id = ""
+# secret_access_key = ""            # prefer JAFARI_ENCRYPTION__AWS__SECRET_ACCESS_KEY
+# session_token = ""                # prefer JAFARI_ENCRYPTION__AWS__SESSION_TOKEN
+# sts_endpoint = "https://sts.eu-central-1.amazonaws.com"   # web identity; default regional STS
+# ca_file = "/etc/ssl/proxy-ca.pem"
+timeout_secs = 10
+max_attempts = 4          # per request, on throttling and 5xx (jittered backoff)
+
+[encryption.gcp]
+# Data keys are wrapped with encrypt/decrypt under this key, bound to their
+# blob as additional authenticated data. Credentials: credentials_json or
+# credentials_file (service account key or gcloud user credentials), else
+# GOOGLE_APPLICATION_CREDENTIALS, the gcloud application-default file, then
+# the metadata server (GCE, GKE Workload Identity, Cloud Run).
+# key = "projects/acme/locations/europe-west3/keyRings/jafari/cryptoKeys/kek"
+# endpoint = "https://cloudkms.googleapis.com"   # or a regional / Private Service Connect endpoint
+# credentials_file = "/etc/jafari/gcp-kms-sa.json"
+# credentials_json = ""             # prefer JAFARI_ENCRYPTION__GCP__CREDENTIALS_JSON
+# metadata_endpoint = "http://metadata.google.internal"   # default GCE_METADATA_HOST
+# ca_file = "/etc/ssl/proxy-ca.pem"
+timeout_secs = 10
+max_attempts = 4
 
 [governor.transfer]
 max_concurrent_uploads = 128

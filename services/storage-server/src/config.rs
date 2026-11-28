@@ -183,12 +183,15 @@ pub struct EncryptionConfig {
     /// Encrypt new blobs. Existing encrypted blobs stay readable when it is
     /// turned off, as long as their provider is configured.
     pub enabled: bool,
-    /// `local` (KEKs sealed by the master key) or `vault` (Vault Transit).
+    /// `local` (KEKs sealed by the master key), `vault` (Vault Transit),
+    /// `aws` (AWS KMS) or `gcp` (Google Cloud KMS).
     pub provider: String,
     /// How often older data keys are re-wrapped under the current KEK.
     pub rewrap_interval_secs: u64,
     pub rewrap_batch: u64,
     pub vault: VaultSection,
+    pub aws: AwsKmsSection,
+    pub gcp: GcpKmsSection,
 }
 
 impl Default for EncryptionConfig {
@@ -199,6 +202,86 @@ impl Default for EncryptionConfig {
             rewrap_interval_secs: 3600,
             rewrap_batch: 10_000,
             vault: VaultSection::default(),
+            aws: AwsKmsSection::default(),
+            gcp: GcpKmsSection::default(),
+        }
+    }
+}
+
+/// AWS KMS. Credentials come from the standard AWS chain (environment,
+/// profile, web identity, container, instance role) unless static keys are
+/// set here (prefer `JAFARI_ENCRYPTION__AWS__SECRET_ACCESS_KEY`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AwsKmsSection {
+    /// Key id, key ARN, alias name (`alias/jafari-storage`) or alias ARN.
+    pub key_id: Option<String>,
+    /// Defaults to `AWS_REGION` / `AWS_DEFAULT_REGION`.
+    pub region: Option<String>,
+    /// VPC or FIPS endpoint, LocalStack (default `kms.<region>.amazonaws.com`).
+    pub endpoint: Option<String>,
+    pub profile: Option<String>,
+    pub access_key_id: Option<String>,
+    pub secret_access_key: Option<Secret>,
+    pub session_token: Option<Secret>,
+    /// STS endpoint for web identity (default `sts.<region>.amazonaws.com`).
+    pub sts_endpoint: Option<String>,
+    pub ca_file: Option<PathBuf>,
+    pub timeout_secs: u64,
+    /// Attempts per request on throttling and server errors (1-10).
+    pub max_attempts: u32,
+}
+
+impl Default for AwsKmsSection {
+    fn default() -> Self {
+        Self {
+            key_id: None,
+            region: None,
+            endpoint: None,
+            profile: None,
+            access_key_id: None,
+            secret_access_key: None,
+            session_token: None,
+            sts_endpoint: None,
+            ca_file: None,
+            timeout_secs: 10,
+            max_attempts: 4,
+        }
+    }
+}
+
+/// Google Cloud KMS. Credentials: `credentials_json` (prefer
+/// `JAFARI_ENCRYPTION__GCP__CREDENTIALS_JSON`), `credentials_file`, else
+/// application default credentials (`GOOGLE_APPLICATION_CREDENTIALS`, the
+/// gcloud file, the metadata server / workload identity).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GcpKmsSection {
+    /// `projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>`
+    pub key: Option<String>,
+    /// Default `https://cloudkms.googleapis.com`.
+    pub endpoint: Option<String>,
+    pub credentials_file: Option<PathBuf>,
+    pub credentials_json: Option<Secret>,
+    /// Default `GCE_METADATA_HOST`, then `http://metadata.google.internal`.
+    pub metadata_endpoint: Option<String>,
+    pub ca_file: Option<PathBuf>,
+    pub timeout_secs: u64,
+    /// Attempts per request on throttling and server errors (1-10).
+    pub max_attempts: u32,
+}
+
+impl Default for GcpKmsSection {
+    fn default() -> Self {
+        Self {
+            key: None,
+            endpoint: None,
+            credentials_file: None,
+            credentials_json: None,
+            metadata_endpoint: None,
+            ca_file: None,
+            timeout_secs: 10,
+            max_attempts: 4,
         }
     }
 }
@@ -676,14 +759,35 @@ impl Config {
         }
         self.server.tls.settings().context("server.tls")?;
         self.admin.tls.settings().context("admin.tls")?;
-        if !matches!(self.encryption.provider.as_str(), "local" | "vault") {
-            bail!("encryption.provider must be 'local' or 'vault'");
+        let encryption = &self.encryption;
+        if !matches!(
+            encryption.provider.as_str(),
+            "local" | "vault" | "aws" | "gcp"
+        ) {
+            bail!("encryption.provider must be 'local', 'vault', 'aws' or 'gcp'");
         }
-        if self.encryption.enabled
-            && self.encryption.provider == "vault"
-            && self.encryption.vault.token.is_none()
+        if encryption.enabled && encryption.provider == "vault" && encryption.vault.token.is_none()
         {
             bail!("encryption.vault.token is required (JAFARI_ENCRYPTION__VAULT__TOKEN)");
+        }
+        if encryption.enabled && encryption.provider == "aws" && encryption.aws.key_id.is_none() {
+            bail!("encryption.aws.key_id is required (a key id, key ARN or alias)");
+        }
+        if encryption.enabled && encryption.provider == "gcp" && encryption.gcp.key.is_none() {
+            bail!(
+                "encryption.gcp.key is required (projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>)"
+            );
+        }
+        if encryption.aws.access_key_id.is_some() != encryption.aws.secret_access_key.is_some() {
+            bail!("encryption.aws.access_key_id and secret_access_key must be set together");
+        }
+        if encryption.gcp.credentials_file.is_some() && encryption.gcp.credentials_json.is_some() {
+            bail!("encryption.gcp: set credentials_file or credentials_json, not both");
+        }
+        if !(1..=10).contains(&encryption.aws.max_attempts)
+            || !(1..=10).contains(&encryption.gcp.max_attempts)
+        {
+            bail!("encryption.aws/gcp.max_attempts must be 1-10");
         }
         let c = &self.storage.compression;
         if !(1..=19).contains(&c.level) || !(0.1..=1.0).contains(&c.min_ratio) {

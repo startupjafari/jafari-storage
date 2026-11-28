@@ -169,6 +169,72 @@ async fn key_provider(
                 .context("cannot reach the Vault Transit key")?;
             Ok(Some(Arc::new(transit)))
         }
+        "aws" if encryption.enabled || encryption.aws.key_id.is_some() => {
+            use storage_kms::Zeroizing;
+            let aws = &encryption.aws;
+            let kms = storage_kms::AwsKms::new(storage_kms::AwsKmsConfig {
+                key_id: aws
+                    .key_id
+                    .clone()
+                    .context("encryption.aws.key_id is not set")?,
+                region: aws.region.clone(),
+                endpoint: aws.endpoint.clone(),
+                credentials: storage_kms::AwsCredentialsConfig {
+                    access_key_id: aws.access_key_id.clone(),
+                    secret_access_key: aws
+                        .secret_access_key
+                        .as_ref()
+                        .map(|s| Zeroizing::new(s.expose().to_owned())),
+                    session_token: aws
+                        .session_token
+                        .as_ref()
+                        .map(|s| Zeroizing::new(s.expose().to_owned())),
+                    profile: aws.profile.clone(),
+                    sts_endpoint: aws.sts_endpoint.clone(),
+                    imds_endpoint: None,
+                },
+                ca_file: aws.ca_file.clone(),
+                timeout: Duration::from_secs(aws.timeout_secs.max(1)),
+                retry: storage_kms::RetryPolicy {
+                    max_attempts: aws.max_attempts,
+                    ..Default::default()
+                },
+            })?;
+            let arn = kms
+                .check()
+                .await
+                .context("cannot use the AWS KMS key (check key_id, region and credentials)")?;
+            tracing::info!(key = %arn, "encryption keys from AWS KMS");
+            Ok(Some(Arc::new(kms)))
+        }
+        "gcp" if encryption.enabled || encryption.gcp.key.is_some() => {
+            let gcp = &encryption.gcp;
+            let credentials = match (&gcp.credentials_json, &gcp.credentials_file) {
+                (Some(json), _) => storage_kms::GcpCredentials::Json(storage_kms::Zeroizing::new(
+                    json.expose().to_owned(),
+                )),
+                (None, Some(path)) => storage_kms::GcpCredentials::File(path.clone()),
+                (None, None) => storage_kms::GcpCredentials::Default,
+            };
+            let kms = storage_kms::GcpKms::new(storage_kms::GcpKmsConfig {
+                key: gcp.key.clone().context("encryption.gcp.key is not set")?,
+                endpoint: gcp.endpoint.clone(),
+                credentials,
+                metadata_endpoint: gcp.metadata_endpoint.clone(),
+                ca_file: gcp.ca_file.clone(),
+                timeout: Duration::from_secs(gcp.timeout_secs.max(1)),
+                retry: storage_kms::RetryPolicy {
+                    max_attempts: gcp.max_attempts,
+                    ..Default::default()
+                },
+            })?;
+            let version = kms
+                .check()
+                .await
+                .context("cannot use the Cloud KMS key (check key and credentials)")?;
+            tracing::info!(key = ?kms, version, "encryption keys from Google Cloud KMS");
+            Ok(Some(Arc::new(kms)))
+        }
         "local" => {
             let dir = config.storage.data_dir.join("keys").join("kek");
             if !encryption.enabled && !dir.exists() {

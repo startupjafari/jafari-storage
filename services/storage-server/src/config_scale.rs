@@ -209,7 +209,7 @@ pub(super) fn validate(config: &super::Config) -> anyhow::Result<()> {
         if config.encryption.enabled && config.encryption.provider == "local" {
             tracing::warn!(
                 "cluster with encryption.provider = local: every node needs the same master key \
-                 and keys/kek directory; prefer provider = vault"
+                 and keys/kek directory; prefer provider = vault, aws or gcp"
             );
         }
     }
