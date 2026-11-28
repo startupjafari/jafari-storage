@@ -34,14 +34,14 @@ function AlertDialogContent({
   ref,
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Content>) {
-  // Слой z-[250]: подтверждение всегда вторично к поверхности, из которой вызвано —
-  // модалке (z-[100]), Sheet (z-[190]) или выпадающему меню (z-[200]). На z-50 оно
-  // уходило под лайтбокс поста, и «Удалить» подтверждать было нечем.
+  // Layer z-[250]: a confirmation is always secondary to the surface that triggered it —
+  // a modal (z-[100]), Sheet (z-[190]) or dropdown menu (z-[200]). At z-50 it went
+  // under the post lightbox, leaving nothing to confirm "Delete" with.
   return (
     <AlertDialogPrimitive.Portal data-slot="alert-dialog-portal">
       <AlertDialogOverlay />
       <AlertDialogPrimitive.Content
-        // Подтверждение вырастает из кнопки, которой его вызвали (shared/lib/modal-origin).
+        // The confirmation grows out of the button that opened it (shared/lib/modal-origin).
         ref={modalOriginRef(ref)}
         data-slot="alert-dialog-content"
         className={cn(

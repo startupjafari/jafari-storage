@@ -3,14 +3,15 @@ import * as React from 'react'
 import { cn } from 'shared/lib/utils'
 
 /**
- * Заглушка на время загрузки.
+ * Placeholder shown while loading.
  *
- * `fill` — блок или строка списка, которые занимают всю доступную высоту своей оболочки
- * (DESIGN_SYSTEM §10.4): заглушке добавляется `flex-1`, а метка `data-skeleton-fill`
- * растягивает до низа области контента всю цепочку родителей (`.sh-page-fill` в
- * globals.css) — пока идёт загрузка. Высоту, ниже которой нельзя, задают `min-h-*`, а не
- * `h-*`: в обычном потоке (модалка, поповер) заглушка остаётся этой высоты. Строки списка
- * с `fill` делят высоту поровну. Без `fill` — инлайн-заглушка: строка текста, аватар.
+ * `fill` — a block or list row that takes all the available height of its shell
+ * (DESIGN_SYSTEM §10.4): the placeholder gets `flex-1`, and the `data-skeleton-fill` marker
+ * stretches the whole chain of parents to the bottom of the content area (`.sh-page-fill` in
+ * globals.css) — while loading. A minimum height is set with `min-h-*`, not
+ * `h-*`: in normal flow (modal, popover) the placeholder stays at that height. List rows
+ * with `fill` share the height equally. Without `fill` — an inline placeholder: a text line, an
+ * avatar.
  */
 function Skeleton({
   className,

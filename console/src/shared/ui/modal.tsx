@@ -14,26 +14,26 @@ const SIZE = {
   '3xl': 'max-w-4xl',
 } as const
 
-// Высота окна. Ширина от содержимого не зависит никогда (`w-` + `max-w-`), а высота по
-// умолчанию — зависит, и это верно для окна с одной формой: пустое место под тремя полями
-// не нужно. Но окно, содержимое которого переключают на месте (вкладки, шаги), от этого
-// скачет: список друзей упирается в 90vh, четыре исходящие заявки дают вдвое меньше, и при
-// переключении вкладки окно меняет размер и, поскольку центрировано, ещё и уезжает под
-// курсором. Таким окнам нужна `stable`.
+// Window height. Width never depends on the content (`w-` + `max-w-`), but height by
+// default does, and that is right for a window with a single form: empty space under three fields
+// isn't needed. But a window whose content is switched in place (tabs, steps) jumps because
+// of this: a friends list hits 90vh, four outgoing requests give half of that, and when
+// switching tabs the window changes size and, being centered, also moves out from under
+// the cursor. Such windows need `stable`.
 //
-// Значение — не «всегда 90vh»: на высоком мониторе это окно во весь экран с четырьмя
-// строками внутри. Потолок в 36rem совпадает с шириной `lg` (`max-w-xl`) — окно выходит
-// квадратным, и высота остаётся осмысленной на любом экране. `min()` отдаёт 90vh там, где
-// экран ниже потолка.
-// `tall` — для окна-рабочего места с перепиской (обращение поддержки): лента сообщений
-// должна занимать экран, а не четыре строки между сводкой и полем ответа.
+// The value isn't "always 90vh": on a tall monitor that is a full-screen window with four
+// rows inside. The 36rem ceiling matches the `lg` width (`max-w-xl`) — the window comes out
+// square, and the height stays sensible on any screen. `min()` gives 90vh where
+// the screen is below the ceiling.
+// `tall` — for a workspace window with a conversation (a support request): the message feed
+// should take the screen, not four rows between the summary and the reply field.
 const HEIGHT = {
   auto: '',
   stable: 'h-[min(90vh,36rem)]',
   tall: 'h-[min(90vh,56rem)]',
 } as const
 
-/** Открыт ли поверх окна оверлей приложения вне диалогов (меню сообщения и т. п.). */
+/** Whether an app overlay outside dialogs (message menu, etc.) is open over the window. */
 function overlayAbove(): boolean {
   return Array.from(document.querySelectorAll('[data-overlay]')).some(
     (el) => !el.closest('[role="dialog"]'),
@@ -42,42 +42,43 @@ function overlayAbove(): boolean {
 
 export interface ModalProps {
   onClose: () => void
-  /** Заголовок в шапке окна. Если не задан — sr-only (для a11y), в шапке только крестик. */
+  /** Title in the window header. If not set — sr-only (for a11y), the header has only the cross. */
   title?: ReactNode
-  /** Кнопка «назад» слева от заголовка (шаговые сценарии). Не показывать на первом шаге. */
+  /** "Back" button to the left of the title (step flows). Don't show on the first step. */
   onBack?: () => void
   backLabel?: string
   /**
-   * Действие в шапке справа от заголовка, перед крестиком: меню «…» окна отправки вложений.
-   * Отдельным слотом, а не внутри `title`: заголовок обрезается по `truncate`, и вложенная в
-   * него кнопка уезжала бы вместе с длинным текстом.
+   * An action in the header to the right of the title, before the cross: the "…" menu of the
+   * attachments window. A separate slot, not inside `title`: the title is cut off by `truncate`,
+   * and a button nested in it would be carried away with a long text.
    */
   headerAction?: ReactNode
   size?: keyof typeof SIZE
   /**
-   * Высота окна: `auto` (по умолчанию) — по содержимому, до `max-h-[90vh]`; `stable` —
-   * фиксированная, чтобы окно не меняло размер при смене содержимого. `stable` нужен там,
-   * где содержимое переключают внутри окна: вкладки, шаги мастера.
+   * Window height: `auto` (default) — by content, up to `max-h-[90vh]`; `stable` —
+   * fixed, so the window doesn't change size when the content changes. `stable` is needed where
+   * the content is switched inside the window: tabs, wizard steps.
    */
   height?: keyof typeof HEIGHT
   children: ReactNode
   className?: string
   /**
-   * Классы тела окна. По умолчанию — прокручиваемая колонка с отступом `p-5`.
-   * Нужен, когда содержимое рисует свои отступы и скролл само (панель, таблица во всю ширину):
+   * Window body classes. By default — a scrollable column with `p-5` padding.
+   * Needed when the content draws its own padding and scroll (a panel, a full-width table):
    * `bodyClassName="overflow-hidden p-0"`.
    */
   bodyClassName?: string
   /**
-   * Своя шапка вместо стандартной: окно рисует её само (пересылка в духе Telegram —
-   * крестик слева, действие справа). Заголовок остаётся для читалки, скрытым.
+   * A custom header instead of the standard one: the window draws it itself (a forward-style flow
+   * like Telegram's — cross on the left, action on the right). The title stays for screen readers,
+   * hidden.
    */
   header?: boolean
 }
 
-// Единая оболочка модального окна на Radix Dialog: [← (опц.)] Заголовок … [крестик].
-// Один выход из окна — крестик; стрелка «назад» только для навигации по шагам.
-// Фокус-трап, ESC/клик по фону, скролл длинного контента внутри.
+// A unified modal window shell on Radix Dialog: [← (opt.)] Title … [cross].
+// One way out of the window — the cross; the "back" arrow is only for step navigation.
+// Focus trap, ESC/click on the backdrop, long content scrolls inside.
 export function Modal({
   onClose,
   title,
@@ -92,7 +93,7 @@ export function Modal({
   header = true,
 }: ModalProps) {
   const { t } = useI18n()
-  // Системная «назад» на Android закрывает окно, а не приложение.
+  // The system "back" on Android closes the window, not the app.
   useBackClose(onClose)
 
   return (
@@ -107,9 +108,9 @@ export function Modal({
         <DialogPrimitive.Content
           ref={modalOriginRef<HTMLDivElement>()}
           aria-describedby={undefined}
-          // Меню сообщения и другие оверлеи приложения (`data-overlay`) открываются поверх
-          // окна порталом в body — для Radix это «снаружи». Нажатие в них и Escape, который
-          // они гасят сами, не должны закрывать окно под ними.
+          // A message menu and other app overlays (`data-overlay`) open over the
+          // window via a portal into body — for Radix that is "outside". A press inside them and
+          // Escape, which they handle themselves, must not close the window beneath them.
           onInteractOutside={(e) => {
             if ((e.target as Element | null)?.closest?.('[data-overlay]')) e.preventDefault()
           }}

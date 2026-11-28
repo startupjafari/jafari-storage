@@ -3,9 +3,9 @@ import { Tooltip as TooltipPrimitive } from 'radix-ui'
 
 import { cn } from 'shared/lib/utils'
 
-// Подсказка (radix-ui). Доступность иконочных кнопок и пояснения статусов
-// (FRONTEND_RULES §9, задача 29). `TooltipProvider` монтируется один раз в
-// providers; на странице используем Tooltip/TooltipTrigger/TooltipContent.
+// Tooltip (radix-ui). Accessibility of icon buttons and status explanations
+// (FRONTEND_RULES §9, task 29). `TooltipProvider` is mounted once in
+// providers; on a page we use Tooltip/TooltipTrigger/TooltipContent.
 const TooltipProvider = TooltipPrimitive.Provider
 const Tooltip = TooltipPrimitive.Root
 const TooltipTrigger = TooltipPrimitive.Trigger

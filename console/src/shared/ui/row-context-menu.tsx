@@ -12,39 +12,40 @@ export interface RowContextMenuItem {
   icon: LucideIcon
   onClick?: () => void
   danger?: boolean
-  /** Пункт раскрывает вложенный список прямо в меню (папки чата), а не действует сам. */
+  /** The item expands a nested list inside the menu (chat folders) instead of acting itself. */
   items?: RowContextMenuItem[]
-  /** Галочка справа: пункт показывает состояние, а не только действие. */
+  /** Checkmark on the right: the item shows a state, not just an action. */
   checked?: boolean
-  /** Не закрывать меню после нажатия — переключатель, который жмут несколько раз подряд. */
+  /** Keep the menu open after a press: a toggle that is pressed several times in a row. */
   keepOpen?: boolean
 }
 
 /**
- * Действия над строкой списка — по правому клику (ПК) и долгому нажатию (тач).
+ * Actions for a list row: right click (desktop) and long press (touch).
  *
- * Раньше и в чатах, и в уведомлениях их прятала кнопка «три точки», всплывавшая по
- * наведению поверх правого края строки: она наезжала на время и счётчик непрочитанных,
- * а на тач-экране не появлялась вовсе. Правый клик — тот же контракт, что у меню
- * сообщения (`entities/chat/message-context-menu`): меню у точки на десктопе, меню у самой
- * строки на телефоне.
+ * Previously, both chats and notifications hid them behind a "three dots" button that popped up
+ * on hover over the row's right edge: it overlapped the time and the unread counter, and it
+ * never appeared on touch screens at all. Right click is the same contract as the message menu
+ * (`entities/chat/message-context-menu`): a menu at the pointer on desktop, a menu at the row
+ * itself on a phone.
  *
- * На телефоне строка поднимается снимком над размытым фоном, а действия растут прямо под ней
- * (`AnchoredMenuLayer`) — как в Telegram. Нижний лист, который был здесь раньше, отрывал
- * действия от строки: в длинном списке к моменту открытия листа было уже не видно, какой
- * именно чат сейчас удаляют.
+ * On a phone the row is lifted as a snapshot above a blurred backdrop and the actions grow right
+ * below it (`AnchoredMenuLayer`), as in Telegram. The bottom sheet that used to be here detached
+ * the actions from the row: in a long list, by the time the sheet opened it was no longer
+ * visible which chat was being deleted.
  *
- * Строку, к которой относится меню, вызывающий экран обязан подсветить на всё время его
- * жизни — по той же причине. Подсветка снаружи, а не здесь: меню не знает, как выглядит
- * строка и что у неё уже за фон (активная, непрочитанная).
+ * The caller must highlight the row the menu belongs to for the menu's whole lifetime, for the
+ * same reason. The highlight lives outside, not here: the menu doesn't know what the row looks
+ * like or what background it already has (active, unread).
  *
- * Вложенный список (`items`) на ПК — вторым меню сбоку, по наведению, как в Telegram Desktop:
- * папки чата видно сразу, не теряя из виду остальные действия, и отметить чат в нескольких
- * папках можно, не возвращаясь назад. На телефоне наводить нечем и лететь вбок некуда —
- * там список раскрывается на месте тем же полотном, с заголовком-возвратом.
+ * On desktop the nested list (`items`) is a second menu to the side, opened on hover, as in
+ * Telegram Desktop: the chat folders are visible at once without losing sight of the other
+ * actions, and a chat can be put into several folders without going back. On a phone there is
+ * nothing to hover with and nowhere to fly sideways, so the list expands in place on the same
+ * canvas, with a back header.
  */
 
-/** Ширина меню (w-56) — по ней второе меню встаёт вплотную к первому. */
+/** Menu width (w-56): the second menu sits flush against the first by it. */
 const MENU_WIDTH = 224
 export function RowContextMenu({
   x,
@@ -56,7 +57,7 @@ export function RowContextMenu({
 }: {
   x: number
   y: number
-  /** Строка под пальцем — есть только у долгого нажатия (тач). */
+  /** The row under the finger: only present for a long press (touch). */
   anchor?: MenuAnchor | null
   items: RowContextMenuItem[]
   ariaLabel: string
@@ -65,18 +66,18 @@ export function RowContextMenu({
   const rootRef = useRef<HTMLDivElement>(null)
   const ref = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState({ left: x, top: y })
-  // Открытый вложенный список. Хранится ключом, а не ссылкой на пункт: массив пунктов
-  // приходит заново на каждый рендер родителя, и по ключу галочки внутри обновляются
-  // сразу после действия, не закрывая меню.
+  // The open nested list. Stored by key, not by item reference: the items array is recreated
+  // on every parent render, and by key the checkmarks inside update right after an action,
+  // without closing the menu.
   const [openKey, setOpenKey] = useState<string | null>(null)
-  // ПК: второе меню сбоку — чей список и у какой строки оно стоит.
+  // Desktop: the second menu to the side: whose list it is and at which row it stands.
   const [fly, setFly] = useState<{ key: string; left: number; top: number } | null>(null)
   const flyRef = useRef<HTMLDivElement>(null)
-  // Меню не исчезает кадром: сначала уход, потом размонтирование родителем.
+  // The menu doesn't vanish in one frame: first the exit, then the parent unmounts it.
   const { closing, dismiss } = useDismissAnimation(onClose, MENU_EXIT_MS)
 
-  // Меню не вылезает за вьюпорт: у нижних строк длинного списка точка нажатия близка
-  // к нижнему краю, и без сдвига половина пунктов оказалась бы за экраном.
+  // The menu doesn't overflow the viewport: for the bottom rows of a long list the press point
+  // is close to the bottom edge, and without a shift half the items would be off screen.
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
@@ -86,12 +87,12 @@ export function RowContextMenu({
       left: Math.max(8, Math.min(x, window.innerWidth - width - 8)),
       top: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
     })
-    // `openKey` в зависимостях: вложенный список выше или ниже корневого, и без пересчёта
-    // раскрытые папки уезжали бы за нижний край экрана.
+    // `openKey` is in the dependencies: the nested list is taller or shorter than the root, and
+    // without recalculation the expanded folders would slide past the bottom edge of the screen.
   }, [x, y, openKey])
 
-  // Пункты меню, в котором сейчас фокус (или первого видимого): у ПК и телефона разметка
-  // своя, и скрытая через display:none копия в обход не попадает.
+  // Items of the menu that currently has focus (or the first visible one): desktop and phone
+  // have their own markup, and the copy hidden via display:none is skipped.
   const menuItems = (): HTMLElement[] => {
     const active = document.activeElement
     const scope =
@@ -103,14 +104,14 @@ export function RowContextMenu({
     )
   }
 
-  // Меню, открытое с клавиатуры (клавиша меню, Shift+F10), обязано получить фокус: иначе он
-  // оставался на строке под оверлеем, и до пунктов было не добраться. Закрылось — фокус
-  // возвращается туда, откуда меню открыли.
+  // A menu opened from the keyboard (menu key, Shift+F10) must receive focus: otherwise it
+  // would stay on the row under the overlay and the items would be unreachable. When it closes,
+  // focus returns to where the menu was opened from.
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     menuItems()[0]?.focus({ preventScroll: true })
     return () => opener?.focus({ preventScroll: true })
-    // Только при открытии: дальше фокусом управляют стрелки.
+    // Only on open: after that the arrow keys control focus.
   }, [])
 
   useEffect(() => {
@@ -139,12 +140,12 @@ export function RowContextMenu({
     return () => document.removeEventListener('keydown', onKey)
   }, [dismiss])
 
-  // Второй аргумент — запрет выделения на всей странице: оверлей перетаскивают,
-  // и без него браузер выделяет текст, лежащий ПОД ним (см. хук).
+  // The second argument disables selection across the whole page: the overlay is dragged,
+  // and without it the browser selects the text lying UNDER it (see the hook).
   useBodyScrollLock(true, true)
 
-  // Второе меню не вылезает за низ экрана: у нижних пунктов длинный список папок иначе
-  // уходил бы за край. Сдвиг вверх — ровно на то, что не влезло.
+  // The second menu doesn't overflow the bottom of the screen: for the bottom items a long list
+  // of folders would otherwise go past the edge. Shift up by exactly what didn't fit.
   useLayoutEffect(() => {
     const el = flyRef.current
     if (!el || !fly) return
@@ -153,14 +154,14 @@ export function RowContextMenu({
     if (top !== fly.top) setFly({ ...fly, top })
   }, [fly])
 
-  /** Открыть второе меню у строки `row`: справа от меню, а не влезает — слева. */
+  /** Open the second menu at `row`: to the right of the menu, or to the left if it won't fit. */
   const openFly = (it: RowContextMenuItem, row: HTMLElement): void => {
     const menu = ref.current?.getBoundingClientRect()
     const r = row.getBoundingClientRect()
     if (!menu) return
     const right = menu.right - 4
     const left = right + MENU_WIDTH > window.innerWidth - 8 ? menu.left - MENU_WIDTH + 4 : right
-    // -4: первый пункт второго меню встаёт вровень со строкой, а не на отступ ниже.
+    // -4: the second menu's first item lines up with the row, not an inset lower.
     setFly({ key: it.key, left, top: r.top - 4 })
   }
 
@@ -173,8 +174,8 @@ export function RowContextMenu({
     if (!it.keepOpen) dismiss()
   }
 
-  // Раскрытие на месте — только у телефонного полотна. На ПК корень меню не меняется,
-  // вложенный список живёт во втором меню (`fly`).
+  // Expanding in place is only for the phone canvas. On desktop the menu root doesn't change,
+  // the nested list lives in the second menu (`fly`).
   const open = openKey ? items.find((it) => it.key === openKey) : undefined
   const flyItems = fly ? items.find((it) => it.key === fly.key)?.items : undefined
 
@@ -194,8 +195,8 @@ export function RowContextMenu({
           aria-haspopup={it.items ? 'menu' : undefined}
           aria-expanded={parentOnDesktop ? fly?.key === it.key : undefined}
           onClick={parentOnDesktop ? (e) => openFly(it, e.currentTarget as HTMLElement) : run(it)}
-          // ПК: наведение на пункт с вложенным списком открывает второе меню, на любой
-          // другой пункт корня — закрывает его, как в системных меню.
+          // Desktop: hovering an item with a nested list opens the second menu, hovering any
+          // other root item closes it, as in system menus.
           onMouseEnter={
             variant === 'menu'
               ? (e) => {
@@ -218,7 +219,7 @@ export function RowContextMenu({
         </button>
       )
     }
-    // Опасные пункты — всегда в конце и за линией (см. MenuSeparator).
+    // Dangerous items always go last and behind a line (see MenuSeparator).
     const { safe, danger } = splitDanger(shown)
     return (
       <>
@@ -242,23 +243,23 @@ export function RowContextMenu({
   return (
     <div
       ref={rootRef}
-      // Маркер для глобального Esc (shared/lib/use-escape-back).
+      // Marker for the global Esc (shared/lib/use-escape-back).
       data-overlay
       className={cn(
         'fixed inset-0 z-50 bg-overlay/40 backdrop-blur-sm duration-150 md:bg-transparent md:backdrop-blur-none',
-        // Во время ухода слой уже не ловит нажатия: второй тап по пункту ничего не повторит.
+        // During exit the layer no longer catches presses: a second tap repeats nothing.
         closing ? 'pointer-events-none animate-out fade-out' : 'animate-in fade-in',
       )}
       onClick={dismiss}
       onContextMenu={(e) => {
-        // Второй правый клик закрывает меню, а не открывает системное поверх него.
+        // A second right click closes the menu instead of opening the system one over it.
         e.preventDefault()
         dismiss()
       }}
     >
-      {/* ПК: меню у точки нажатия. */}
-      {/* role="menu" — у самих меню, а не у оверлея: на оверлее второе меню (папки)
-          оказывалось вложенным в первое. */}
+      {/* Desktop: the menu at the press point. */}
+      {/* role="menu" is on the menus themselves, not on the overlay: on the overlay the second
+          menu (folders) ended up nested inside the first. */}
       <div
         ref={ref}
         role="menu"
@@ -273,8 +274,8 @@ export function RowContextMenu({
         {list('menu')}
       </div>
 
-      {/* ПК: второе меню — вложенный список сбоку от своего пункта. Вне первого меню, а
-          не внутри: у того `overflow-y-auto`, и выехавшая вбок панель была бы обрезана. */}
+      {/* Desktop: the second menu is a nested list beside its item. Outside the first menu, not
+          inside it: that one has `overflow-y-auto`, and a sliding-out panel would be clipped. */}
       {fly && flyItems && (
         <div
           ref={flyRef}
@@ -291,7 +292,7 @@ export function RowContextMenu({
         </div>
       )}
 
-      {/* Телефон: строка поднимается снимком, действия растут под ней. */}
+      {/* Phone: the row is lifted as a snapshot, the actions grow below it. */}
       <AnchoredMenuLayer
         anchor={anchor}
         fallbackY={y}

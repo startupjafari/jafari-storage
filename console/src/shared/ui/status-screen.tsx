@@ -7,7 +7,7 @@ import { Button, buttonVariants } from './button'
 import { cn } from '../lib/utils'
 
 export interface StatusScreenProps {
-  // HTTP-код (403/404/…). Необязателен — для error-boundary показываем только иконку.
+  // HTTP code (403/404/…). Optional — for an error boundary only the icon is shown.
   code?: string
   title: string
   description?: string
@@ -16,27 +16,31 @@ export interface StatusScreenProps {
   showBack?: boolean
   onRetry?: () => void
   /**
-   * Техническая метка происшествия (digest ошибки) — её называют в поддержке. Отдельно от
-   * `description`: то объясняет человеку, что случилось, а это нужно тому, кто будет чинить.
+   * A technical incident marker (the error digest) — it is quoted to support. Separate from
+   * `description`: that explains to a person what happened, while this is for whoever will fix it.
    */
   detail?: { label: string; value: string }
-  /** Доп. путь вместо тупика: напр. «ввести код помещения вручную» на экране «QR не найден». */
+  /**
+   * An extra way out instead of a dead end: e.g. "enter the room code manually" on a "QR not found"
+   * screen.
+   */
   action?: { href: string; label: string; icon?: LucideIcon }
 }
 
-// Единый системный экран статуса (403/404/offline/ошибка). Занимает всё отведённое место
-// целиком — одной панелью во всю ширину и высоту, без карточки-визитки посреди пустоты.
+// A unified system status screen (403/404/offline/error). Takes all the allotted space
+// entirely — a single panel across the full width and height, without a business-card in the middle
+// of emptiness.
 //
-// Высоту экран берёт у места, где отрисован, а не у окна (класс `.status-screen`,
-// globals.css): самостоятельной страницей — высота окна, внутри оболочки приложения —
-// свободная высота `main`. Раньше здесь стоял `min-h-dvh`, и внутри оболочки экран
-// оказывался выше доступной области ровно на её отступы — появлялась лишняя прокрутка.
+// The screen takes its height from the place where it is rendered, not from the window (class
+// `.status-screen`, globals.css): as a standalone page — the window height, inside the app shell —
+// the free height of `main`. It used to have `min-h-dvh` here, and inside the shell the screen
+// ended up taller than the available area by exactly its padding — an extra scroll appeared.
 //
-// Подпись продукта нужна только вне оболочки: рядом с сайдбаром она дублировала бы
-// логотип в шапке. Прячет её тот же CSS-хук.
+// The product label is needed only outside the shell: next to the sidebar it would duplicate
+// the logo in the header. The same CSS hook hides it.
 //
-// Крупный код — единственное исключение по кеглю (§3: `text-3xl`+ только здесь). Он
-// отвечает, что произошло, быстрее любого заголовка, и потому стоит первым.
+// The large code is the only exception on font size (§3: `text-3xl`+ only here). It
+// says what happened faster than any heading, and so comes first.
 export function StatusScreen({
   code,
   title,
@@ -50,9 +54,9 @@ export function StatusScreen({
 }: StatusScreenProps) {
   const { t } = useI18n()
   const router = useRouter()
-  // Страница, открытая прямой ссылкой (закладка, ссылка из чата или письма), назад
-  // вернуться не может: истории у вкладки нет, и кнопка ничего не делала. Узнаём это только
-  // в браузере — до монтирования кнопку не показываем, чтобы разметка совпала с серверной.
+  // A page opened by a direct link (bookmark, link from a chat or email) can't go
+  // back: the tab has no history, and the button did nothing. We only find out
+  // in the browser — we don't show the button before mounting, so the markup matches the server's.
   const [canGoBack, setCanGoBack] = useState(false)
   useEffect(() => {
     setCanGoBack(window.history.length > 1)
@@ -60,25 +64,25 @@ export function StatusScreen({
 
   return (
     <div className="status-screen relative flex w-full flex-1 flex-col overflow-hidden bg-muted/30">
-      {/* Декоративная подложка: сетка точек и мягкое свечение брендовым тоном.
-          Оба слоя — псевдоэлементы класса из globals.css, чтобы гасить их медиазапросами
-          (reduced-transparency / contrast: more), а не условием в React. */}
+      {/* Decorative backdrop: a dot grid and a soft glow in the brand tone.
+          Both layers are pseudo-elements of a class from globals.css, so media queries can turn
+          them off (reduced-transparency / contrast: more), rather than a condition in React. */}
       <div className="status-backdrop pointer-events-none absolute inset-0" aria-hidden />
 
-      {/* Тот же логотип, что в шапке сайдбара (ProductSwitcher): иконка `size-6` и
-          `text-lg font-bold`. Экран статуса показывают вне оболочки, и рядом не с чем
-          свериться — уменьшенная подпись читалась как чужая страница, а не как та же
-          система. Раскрывающегося переключателя продуктов здесь нет: выбирать нечего. */}
+      {/* The same logo as in the sidebar header (ProductSwitcher): an `size-6` icon and
+          `text-lg font-bold`. The status screen is shown outside the shell, with nothing next to it
+          to compare against — a reduced label read as another site, not as the same
+          system. There is no expandable product switcher here: nothing to choose. */}
       <div className="status-brand relative flex items-center gap-2 px-6 pt-6">
         <BrandIcon className="size-6 shrink-0 text-primary" aria-hidden />
         <span className="text-lg font-bold">{BRAND_NAME}</span>
       </div>
 
-      {/* Содержимое по центру свободного места: панель растянута, а читаемая колонка
-          остаётся узкой — строка во всю ширину монитора не читается. */}
+      {/* Content centered in the free space: the panel is stretched, while the readable column
+          stays narrow — a line across the full width of a monitor is unreadable. */}
       <div className="status-in relative flex min-h-0 flex-1 flex-col items-center justify-center gap-6 px-6 py-10 text-center">
-        {/* Иконка в ореоле из концентрических колец: на пустой панели одиночная плашка
-            терялась, а кольца задают центр композиции. */}
+        {/* The icon in a halo of concentric rings: on an empty panel a lone chip
+            got lost, while the rings set the center of the composition. */}
         <div className="relative flex items-center justify-center">
           <span
             className="status-halo absolute size-44 rounded-full bg-primary/[0.07]"
@@ -91,7 +95,7 @@ export function StatusScreen({
         </div>
 
         {code && (
-          // Одиночное крупное число — пропорциональными цифрами (§3), не tabular.
+          // A single large number — in proportional figures (§3), not tabular.
           <span className="bg-gradient-to-b from-primary to-primary/45 bg-clip-text text-6xl leading-none font-bold tracking-tight text-transparent sm:text-7xl">
             {code}
           </span>
@@ -111,7 +115,7 @@ export function StatusScreen({
         {detail && (
           <p className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-muted px-2 py-1 text-xs text-muted-foreground">
             <span className="shrink-0">{detail.label}</span>
-            {/* Значение выделяемое: его копируют в обращение в поддержку. */}
+            {/* The value is selectable: it gets copied into a support request. */}
             <code className="min-w-0 truncate font-mono text-foreground/80 select-all">
               {detail.value}
             </code>

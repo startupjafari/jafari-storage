@@ -10,17 +10,17 @@ export interface EmptyStateProps {
   className?: string
 }
 
-// Универсальное пустое/«скоро» состояние (docs/FRONTEND_RULES.md §9: у асинхронных
-// экранов обязательно осмысленное empty-состояние).
+// Universal empty/"coming soon" state (docs/FRONTEND_RULES.md §9: async
+// screens must have a meaningful empty state).
 //
-// `min-h-0 flex-1` — состояние занимает всю доступную высоту блока: в flex-колонке
-// (панель, карточка, страница с таблицей) оно растягивается и центрируется по вертикали,
-// а не жмётся полоской у верхнего края. В обычном потоке эти классы ничего не меняют,
-// поэтому проп-переключатель не нужен.
+// `min-h-0 flex-1` — the state takes all the available block height: in a flex column
+// (panel, card, page with a table) it stretches and centers vertically,
+// instead of huddling in a strip at the top edge. In normal flow these classes change nothing,
+// so no toggle prop is needed.
 //
-// `data-empty-state` — метка для оболочки: страница, в которой есть пустое состояние,
-// растягивается на свободную высоту области контента (`.sh-page-fill` в globals.css), и
-// блок встаёт на всю высоту экрана, а не полоской под заголовком.
+// `data-empty-state` — a marker for the shell: a page that contains an empty state
+// stretches to the free height of the content area (`.sh-page-fill` in globals.css), and
+// the block fills the whole screen height instead of a strip under the heading.
 export function EmptyState({ icon, title, description, action, className }: EmptyStateProps) {
   return (
     <div

@@ -6,8 +6,8 @@ import { Check, ChevronDown } from 'lucide-react'
 import { cn } from 'shared/lib/utils'
 import { FIELD_SIZE, type ControlSize } from './control-size'
 
-// Современный Select (radix-ui): триггер в стиле кастомного Input, мягкий фокус,
-// скруглённый поповер с анимацией и синим индикатором выбора.
+// Modern Select (radix-ui): a trigger in the style of the custom Input, soft focus,
+// a rounded popover with animation and a blue selection indicator.
 const Select = SelectPrimitive.Root
 const SelectGroup = SelectPrimitive.Group
 const SelectValue = SelectPrimitive.Value
@@ -22,8 +22,8 @@ function SelectTrigger({
     <SelectPrimitive.Trigger
       data-slot="select-trigger"
       className={cn(
-        // Высота — из общей шкалы контролов (control-size.ts): селект встаёт в одну
-        // строку с кнопкой и полем того же размера.
+        // Height comes from the shared control scale (control-size.ts): the select sits on the same
+        // row as a button and input of the same size.
         'flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-input bg-background py-2 transition-[color,box-shadow,border-color] outline-none hover:border-ring/50 focus-visible:border-ring focus-visible:ring-4 focus-visible:ring-ring/15 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-4 aria-invalid:ring-destructive/15 data-[placeholder]:text-muted-foreground/70 dark:bg-input/30 [&>span]:truncate',
         FIELD_SIZE[size],
         className,
@@ -39,14 +39,14 @@ function SelectTrigger({
 }
 
 /**
- * Поповер списка. Пустой список подписывается «Пусто» — раскрытая пустая рамка без
- * единой строки читается как поломка («не загрузилось?»), а не как «выбирать нечего».
- * Строка живёт здесь, а не на каждом экране: селект в системе один, и повторять проверку
- * в двух десятках вызовов означало бы, что где-то её забудут (DESIGN_SYSTEM §17).
+ * List popover. An empty list is labeled "Empty" — an expanded empty frame with
+ * not a single row reads as a breakage ("didn't load?"), not as "nothing to choose".
+ * The row lives here, not on every screen: there is one select in the system, and repeating the
+ * check in two dozen call sites would mean someone forgets it (DESIGN_SYSTEM §17).
  *
- * Пустота считается по отрисованным детям: `{items.map(...)}` с пустым массивом даёт
- * ноль элементов после `Children.toArray` (он разворачивает массивы и выбрасывает
- * `null`/`false`), поэтому условные `{cond && <SelectItem/>}` тоже учитываются верно.
+ * Emptiness is judged by the rendered children: `{items.map(...)}` with an empty array gives
+ * zero elements after `Children.toArray` (it flattens arrays and drops
+ * `null`/`false`), so conditional `{cond && <SelectItem/>}` are counted correctly too.
  */
 function SelectContent({
   className,
@@ -75,8 +75,8 @@ function SelectContent({
           )}
         >
           {isEmpty ? (
-            // Не `SelectItem`: строка не выбирается и не должна попадать в навигацию
-            // стрелками — это подпись состояния, а не вариант.
+            // Not `SelectItem`: the row isn't selectable and shouldn't get into arrow-key
+            // navigation — it's a state label, not an option.
             <p className="px-2.5 py-2 text-sm text-muted-foreground">{t('ui.empty')}</p>
           ) : (
             children

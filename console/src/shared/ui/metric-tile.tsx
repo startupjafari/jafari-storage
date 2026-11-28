@@ -9,24 +9,24 @@ import { staggerDelay } from '../lib/motion'
 import { cn } from '../lib/utils'
 
 /**
- * Плитка показателя: иконка в чипе слева, число и подпись справа.
+ * Metric tile: an icon in a chip on the left, the number and label on the right.
  *
- * Одна шкала для всех сводок платформы — дашборд вуза, аналитика факультета, обзор
- * документов. Раньше каждый экран собирал её заново: где-то иконка стояла над числом
- * и плитка вырастала вдвое, где-то отличался кегль. Поднята в систему по
- * DESIGN_SYSTEM §17 («нужен такой элемент на новом экране — не копировать»).
+ * One scale for all of the platform's summaries — the university dashboard, faculty analytics,
+ * document overview. Previously each screen built it anew: in some the icon sat above the
+ * number and the tile doubled in height, in others the font size differed. Promoted into the
+ * system per DESIGN_SYSTEM §17 ("need such an element on a new screen — don't copy it").
  *
- * `tone` красит только чип иконки: число остаётся текстовым токеном, иначе значение
- * начинало бы нести цвет данных. Исключение — `valueTone` для показателя, который
- * сам по себе тревожный (посещаемость ниже порога).
+ * `tone` colors only the icon chip: the number stays a text token, otherwise the value
+ * would start carrying data color. The exception is `valueTone` for a metric that is
+ * alarming in itself (attendance below the threshold).
  *
- * `href` делает плитку ссылкой: на операционных экранах («Сегодня» декана) счётчик без
- * перехода к самим данным — тупик. Такая плитка обязана выглядеть нажимаемой: шеврон
- * справа, наведение и кольцо фокуса по §8. Плитка без `href` их не получает — обещать
- * переход, которого нет, хуже, чем выглядеть скромно.
+ * `href` makes the tile a link: on operational screens (a dean's "Today" in StudentHub) a
+ * counter with no way to the data itself is a dead end. Such a tile must look pressable: a
+ * chevron on the right, hover and a focus ring per §8. A tile without `href` doesn't get them —
+ * promising a navigation that isn't there is worse than looking modest.
  *
- * `progress` добавляет полоску под числом — там, где показатель это доля (успеваемость,
- * посещаемость, набранные кредиты): «68%» и «68% из 100 при пороге 75» читаются по-разному.
+ * `progress` adds a bar under the number — where the metric is a share (performance,
+ * attendance, earned credits): "68%" and "68% of 100 with a threshold of 75" read differently.
  */
 export function MetricTile({
   icon: Icon,
@@ -43,28 +43,28 @@ export function MetricTile({
   index = 0,
 }: {
   icon: LucideIcon
-  /** Тон чипа иконки — текстовый класс; фон берётся как `bg-current/10`. */
+  /** Tone of the icon chip — a text class; the background is taken as `bg-current/10`. */
   tone?: string
   label: string
   value: number | string | null
-  /** Тон самого числа. По умолчанию — обычный текст. */
+  /** Tone of the number itself. Plain text by default. */
   valueTone?: string
-  /** Пояснение под подписью: к чему относится число (период, порог). */
+  /** Explanation under the label: what the number refers to (period, threshold). */
   hint?: string
-  /** Изменение к прошлому периоду. `good` решает вызывающий экран: рост жалоб — плохо. */
+  /** Change from the previous period. The calling screen decides `good`: more complaints is bad. */
   delta?: { text: string; good: boolean } | null
   loading?: boolean
-  /** Задан — плитка становится ссылкой на раздел с этими данными. */
+  /** When set, the tile becomes a link to the section with this data. */
   href?: string
-  /** Доля 0–100 под числом. `null` — данных ещё нет, полоски не будет. */
+  /** Share 0–100 under the number. `null` — no data yet, no bar will be shown. */
   progress?: number | null
-  /** Класс заливки полоски: порог «хорошо/плохо» знает вызывающий экран. */
+  /** Fill class of the bar: the "good/bad" threshold is known to the calling screen. */
   progressTone?: string
-  /** Порядковый номер в ряду — задаёт задержку входа, плитки появляются волной. */
+  /** Sequence number in the row — sets the entrance delay, tiles appear in a wave. */
   index?: number
 }) {
-  // Счёт от нуля — только для чисел: «85%» или «12 из 30» посчитать нечем, да и
-  // строковое значение обычно составное, а не одна величина.
+  // Counting up from zero is for numbers only: "85%" or "12 of 30" can't be counted, and
+  // a string value is usually composite, not a single quantity.
   const numeric = typeof value === 'number' ? value : null
   const counted = useCountUp(numeric ?? 0, !Number.isInteger(numeric ?? 0))
   const shown = loading ? null : numeric !== null ? counted : (value ?? '—')
@@ -77,10 +77,10 @@ export function MetricTile({
         'h-full gap-2',
         'animate-in fade-in-0 slide-in-from-bottom-2 fill-mode-both duration-(--motion-large) motion-reduce:animate-none',
         href
-          ? // Кликабельная карточка (§8): подложка на наведении. Кольцо фокуса рисует
-            // ссылка-обёртка — оно должно быть снаружи, а у карточки overflow-hidden.
+          ? // Clickable card (§8): a backdrop on hover. The focus ring is drawn by
+            // the wrapping link — it has to be outside, and the card has overflow-hidden.
             'transition-colors group-hover/tile:bg-muted/40'
-          : // Некликабельная плитка: только намёк на кольце, без подъёма — он обещал бы переход.
+          : // Non-clickable tile: only a hint on the ring, no lift — it would promise navigation.
             'transition-[box-shadow] hover:ring-ring/50',
       )}
     >
@@ -118,8 +118,8 @@ export function MetricTile({
           )}
         </span>
         {href && (
-          // Шеврон — единственный статичный признак «сюда можно перейти»: наведения на
-          // тач-экране нет, а плитка-счётчик и плитка-ссылка иначе неразличимы.
+          // The chevron is the only static sign of "you can go here": there is no hover on
+          // a touch screen, and a counter tile and a link tile would otherwise look the same.
           <ChevronRight
             className="size-4 shrink-0 text-muted-foreground transition-transform group-hover/tile:translate-x-0.5"
             aria-hidden

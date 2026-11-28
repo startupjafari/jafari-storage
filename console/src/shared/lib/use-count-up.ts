@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import { MOTION } from './motion'
 
-// Плавный счёт от нуля до значения для плиток-показателей. Ощутимо оживляет
-// дашборд, но это чистая декорация, поэтому:
-//  · при prefers-reduced-motion значение ставится сразу, без анимации;
-//  · анимация идёт на requestAnimationFrame, а не таймером на каждый шаг —
-//    иначе пять плиток дают пять таймеров, дёргающих рендер вне кадра.
+// Smooth count from zero to the value for metric tiles. It noticeably livens up the
+// dashboard but is pure decoration, so:
+//  · with prefers-reduced-motion the value is set immediately, without animation;
+//  · the animation runs on requestAnimationFrame rather than a timer per step —
+//    otherwise five tiles would give five timers triggering renders outside a frame.
 
-// Оживление данных — верхняя граница шкалы движения: дольше число висит неверным.
+// Data animation is the upper bound of the motion scale: the longer it runs, the longer
+// the number stays wrong.
 const DURATION_MS = MOTION.large
 
-/** easeOutCubic: быстрый старт, мягкая остановка — число не «доезжает» рывком. */
+/** easeOutCubic: fast start, soft stop, so the number does not lurch into place. */
 function ease(t: number): number {
   return 1 - (1 - t) ** 3
 }
@@ -21,8 +22,8 @@ function prefersReducedMotion(): boolean {
 }
 
 /**
- * Возвращает значение, доезжающее до `target`. Дробные значения (медиана в часах)
- * сохраняют один знак после запятой — целочисленный счёт превратил бы 2.6 в 3.
+ * Returns a value that counts up to `target`. Fractional values (a median in hours)
+ * keep one decimal place: an integer count would turn 2.6 into 3.
  */
 export function useCountUp(target: number, fractional = false): number {
   const [value, setValue] = useState(() => (prefersReducedMotion() ? target : 0))
@@ -52,8 +53,8 @@ export function useCountUp(target: number, fractional = false): number {
 
     return () => {
       if (frame.current !== null) cancelAnimationFrame(frame.current)
-      // Досчитываем мгновенно, если размонтировались на полпути: иначе следующий
-      // показ плитки поехал бы с середины прошлой анимации.
+      // Finish instantly if unmounted midway: otherwise the next display of the tile
+      // would start from the middle of the previous animation.
       from.current = target
     }
   }, [target, fractional])

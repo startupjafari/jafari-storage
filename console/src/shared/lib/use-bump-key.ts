@@ -1,9 +1,9 @@
 import { useRef } from 'react'
 
 /**
- * Ключ, который меняется, только когда число ВЫРОСЛО: бейдж с этим `key` перемонтируется и
- * заново проигрывает `sh-badge-pop` — новое уведомление или сообщение заметно глазом, а
- * прочтение (число убывает) бейдж не дёргает.
+ * A key that changes only when the number GREW: a badge with this `key` remounts and replays
+ * `sh-badge-pop`, so a new notification or message is noticeable, while reading (the number
+ * decreasing) does not jolt the badge.
  */
 export function useBumpKey(count: number): number {
   const prev = useRef(count)

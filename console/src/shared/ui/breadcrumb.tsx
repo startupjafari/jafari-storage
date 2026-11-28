@@ -5,8 +5,8 @@ import { useI18n } from 'shared/i18n'
 
 import { cn } from 'shared/lib/utils'
 
-// Хлебные крошки: навигация внутри вложенных разделов (Дисциплина → Задание →
-// Проверка). Крошки-ссылки — обычный `next/link`. Текущая страница — `Page`.
+// Breadcrumbs: navigation within nested sections (Course → Assignment →
+// Review). Link crumbs are plain `next/link`. The current page is `Page`.
 function Breadcrumb({ className, ...props }: React.ComponentProps<'nav'>) {
   const { t } = useI18n()
   return (
@@ -38,9 +38,9 @@ function BreadcrumbLink({ className, ...props }: React.ComponentProps<typeof Lin
   return (
     <Link
       data-slot="breadcrumb-link"
-      // Ссылка хлебной крошки — строка в 20px, меньше минимальной цели нажатия WCAG 2.5.8
-      // (24×24). Вертикальные отступы дают 32px, отрицательный внешний оставляет высоту
-      // цепочки прежней.
+      // A breadcrumb link is a 20px row, below the WCAG 2.5.8 minimum target size
+      // (24×24). Vertical padding makes it 32px, and a negative outer margin keeps the
+      // chain's height unchanged.
       className={cn('-my-1.5 py-1.5 transition-colors hover:text-foreground', className)}
       {...props}
     />

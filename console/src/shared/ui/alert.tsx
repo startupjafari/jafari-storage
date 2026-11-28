@@ -11,7 +11,7 @@ const alertVariants = cva(
         default: 'bg-card text-card-foreground',
         destructive:
           'border-destructive/30 bg-destructive/10 text-destructive [&>svg]:text-current *:data-[slot=alert-description]:text-destructive/90',
-        // Статусные варианты повторяют пару Badge: заливка токена + текст тем же токеном.
+        // Status variants mirror the Badge pair: token fill + text in the same token.
         warning:
           'border-warning/30 bg-warning/10 text-warning [&>svg]:text-current *:data-[slot=alert-description]:text-warning/90',
         success:

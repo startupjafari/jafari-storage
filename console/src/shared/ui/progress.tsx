@@ -3,9 +3,9 @@ import { Progress as ProgressPrimitive } from 'radix-ui'
 
 import { cn } from 'shared/lib/utils'
 
-// Индикатор прогресса (radix-ui): прогресс дисциплины, кредиты учебного плана,
-// заполнение журнала, посещаемость. Цвет полосы задаётся через `indicatorClassName`
-// (по умолчанию — primary; для статусов — bg-success/bg-warning/bg-destructive).
+// Progress indicator (radix-ui): course progress, curriculum credits,
+// gradebook completion, attendance. The bar color is set via `indicatorClassName`
+// (primary by default; for statuses — bg-success/bg-warning/bg-destructive).
 export interface ProgressProps extends React.ComponentProps<typeof ProgressPrimitive.Root> {
   indicatorClassName?: string
 }

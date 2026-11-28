@@ -3,37 +3,38 @@ import { MOTION, prefersReducedMotion } from '../lib'
 import { cn } from '../lib/utils'
 
 /**
- * Элемент, из которого выросло меню (долгое нажатие на телефоне): сообщение в ленте, строка
- * списка чатов, карточка уведомления. Меню поднимает его снимок над размытым фоном, поэтому ему
- * нужны и живой узел (для клона), и экранная геометрия на момент нажатия.
+ * The element the menu grew from (long press on a phone): a message in the feed, a chat list
+ * row, a notification card. The menu lifts its snapshot above a blurred backdrop, so it needs
+ * both the live node (for the clone) and the on-screen geometry at the moment of the press.
  */
 export interface MenuAnchor {
   node: HTMLElement
   rect: { top: number; left: number; width: number; height: number }
 }
 
-/** Снять якорь с узла. Геометрию фиксируем сразу: список под затемнением может уехать. */
+/** Take an anchor from a node. Geometry is captured at once: the list under the dim may shift. */
 export function captureAnchor(node: HTMLElement | null | undefined): MenuAnchor | undefined {
   if (!node) return undefined
   const r = node.getBoundingClientRect()
   return { node, rect: { top: r.top, left: r.left, width: r.width, height: r.height } }
 }
 
-/** Отступ от краёв экрана и зазор между блоками раскладки. */
+/** Inset from the screen edges and gap between layout blocks. */
 const EDGE = 12
 const GAP = 8
-/** Ниже этого снимок не ужимаем — он становится прокручиваемым. */
+/** Below this the snapshot isn't squeezed further: it becomes scrollable. */
 const MIN_SNAPSHOT = 96
-/** Длительность ухода слоя — столько же ждёт `useDismissAnimation` перед размонтированием. */
+/** Duration of the layer's exit: `useDismissAnimation` waits as long before unmounting. */
 const EXIT_MS = MOTION.exit
 
 /**
- * Снимок элемента над затемнением: клон живого узла, а не пересборка разметки.
+ * Snapshot of the element above the dim: a clone of the live node, not a markup rebuild.
  *
- * Клон, потому что элемент — это уже отрисованный кусок интерфейса со всем, что в нём бывает
- * (вложения, цитата, опрос, аватар, счётчики), и повторять эту сборку вторым кодом значит
- * гарантированно разойтись с оригиналом. Клон инертен: обработчики React на него не переносятся,
- * а кнопки, которые показывает `group-hover`, остаются невидимыми — группы-родителя здесь нет.
+ * A clone, because the element is an already rendered piece of UI with everything it can
+ * contain (attachments, quote, poll, avatar, counters), and repeating that assembly in a second
+ * piece of code means inevitably diverging from the original. The clone is inert: React
+ * handlers are not carried over, and buttons shown by `group-hover` stay invisible because
+ * there is no parent group here.
  */
 function Snapshot({ node }: { node: HTMLElement }) {
   const host = useRef<HTMLDivElement>(null)
@@ -42,9 +43,9 @@ function Snapshot({ node }: { node: HTMLElement }) {
     const el = host.current
     if (!el) return
     const clone = node.cloneNode(true) as HTMLElement
-    // Ширину задаёт снимок (она измерена у оригинала): относительные ограничения вроде
-    // `max-w-[75%]` внутри клона считались бы от ширины оверлея, и элемент стал бы шире,
-    // чем был под пальцем.
+    // The width is set by the snapshot (measured on the original): relative constraints like
+    // `max-w-[75%]` inside the clone would be computed from the overlay's width, and the element
+    // would become wider than it was under the finger.
     clone.style.maxWidth = 'none'
     clone.style.width = '100%'
     clone.style.transform = ''
@@ -55,7 +56,7 @@ function Snapshot({ node }: { node: HTMLElement }) {
   return <div ref={host} aria-hidden />
 }
 
-/** Куда встали снимок, верхняя плашка и карточка действий. */
+/** Where the snapshot, the top pill and the actions card are placed. */
 interface Placement {
   snapshotTop: number
   snapshotHeight: number
@@ -64,15 +65,16 @@ interface Placement {
 }
 
 /**
- * Меню у самого элемента (Telegram-стиль) — мобильный слой контекстных меню.
+ * A menu at the element itself (Telegram style): the mobile layer of context menus.
  *
- * Нижний лист, который был здесь раньше, отрывал действия от того, к чему они относятся: палец
- * на одном краю экрана, сообщение или строка — на другом, да ещё и наполовину закрыты самим
- * листом. Здесь элемент остаётся на своём месте и чётким над размытым фоном, а действия растут
- * прямо от него: связь «что именно я сейчас держу» не теряется.
+ * The bottom sheet that used to be here detached the actions from what they relate to: the
+ * finger on one edge of the screen, the message or row on the other, and half covered by the
+ * sheet itself. Here the element stays in place and sharp above the blurred backdrop, and the
+ * actions grow right out of it: the link "what exactly am I holding now" is not lost.
  *
- * Раскладка считается от прямоугольника якоря: не хватает места сверху или снизу — снимок
- * плавно отъезжает, освобождая место; не влезает по высоте — ужимается и прокручивается внутри.
+ * The layout is computed from the anchor's rectangle: if there isn't enough room above or
+ * below, the snapshot smoothly slides away to free space; if it doesn't fit in height, it is
+ * squeezed and scrolls inside.
  */
 export function AnchoredMenuLayer({
   anchor,
@@ -84,32 +86,32 @@ export function AnchoredMenuLayer({
   snapshotClassName,
   onBackdropTap,
 }: {
-  /** Якорь есть только у жеста по элементу; без него меню встаёт у точки нажатия. */
+  /** The anchor exists only for a gesture on an element; otherwise the menu sits at the point. */
   anchor?: MenuAnchor | null
-  /** Вертикаль точки нажатия — запасной якорь нулевой высоты. */
+  /** Vertical position of the press point: a fallback zero-height anchor. */
   fallbackY: number
-  /** Сторона, к которой прижаты плашка и карточка: у своих сообщений — правая. */
+  /** The side the pill and card are pressed to: for own messages, the right one. */
   align: 'start' | 'end'
-  /** Плашка над снимком (быстрые реакции у сообщения). */
+  /** Pill above the snapshot (quick reactions on a message). */
   above?: ReactNode
-  /** Карточка действий под снимком. */
+  /** Actions card below the snapshot. */
   card: ReactNode
-  /** Слой уходит: играем анимацию ухода вместо появления. */
+  /** The layer is leaving: play the exit animation instead of the appearance. */
   closing?: boolean
-  /** Оформление снимка — строке списка идёт скруглённая карточка, пузырю сообщения не нужна. */
+  /** Snapshot styling: a list row gets a rounded card, a message bubble doesn't need one. */
   snapshotClassName?: string
-  /** Тап по снимку = тап мимо меню: элемент под пальцем неинтерактивен. */
+  /** A tap on the snapshot = a tap outside the menu: the element under the finger is inert. */
   onBackdropTap: () => void
 }) {
   const aboveRef = useRef<HTMLDivElement>(null)
   const cardRef = useRef<HTMLDivElement>(null)
   const [place, setPlace] = useState<Placement | null>(null)
-  // Сдвиг снимка от исходного места: элемент у края экрана уезжает, освобождая место
-  // действиям, — но уезжает плавно, а не телепортируется.
+  // Offset of the snapshot from its original place: an element at the screen edge slides away,
+  // freeing room for the actions, but smoothly rather than teleporting.
   const [lift, setLift] = useState(0)
-  // Первая раскладка встаёт как есть, переезды (раскрытый вложенный список меняет высоту
-  // карточки) — переходом. Флаг поднимается кадром позже первой раскладки: включи переход
-  // сразу — и блоки приезжали бы из-за экрана, с того места, где их измеряли.
+  // The first layout is applied as is; relocations (an expanded nested list changes the card's
+  // height) use a transition. The flag is raised a frame after the first layout: enable the
+  // transition at once and the blocks would arrive from off screen, where they were measured.
   const [settled, setSettled] = useState(false)
 
   const anchorTop = anchor?.rect.top ?? fallbackY
@@ -120,7 +122,7 @@ export function AnchoredMenuLayer({
       const cardEl = cardRef.current
       if (!cardEl) return
       const cardH = cardEl.offsetHeight
-      // На ПК слой скрыт (display:none) — мерить нечего, раскладка не нужна.
+      // On desktop the layer is hidden (display:none): nothing to measure, no layout needed.
       if (!cardH) return
       const aboveH = aboveRef.current?.offsetHeight ?? 0
       const aboveBlock = aboveH ? aboveH + GAP : 0
@@ -143,8 +145,8 @@ export function AnchoredMenuLayer({
     measure()
     const cardEl = cardRef.current
     if (!cardEl || typeof ResizeObserver === 'undefined') return
-    // Карточка меняет высоту на ходу (вложенный список папок раскрывается на месте) —
-    // без наблюдателя она уезжала бы за нижний край, а снимок оставался бы на старом месте.
+    // The card changes height on the fly (the folder list expands in place); without an observer
+    // it would slide past the bottom edge while the snapshot stayed at its old place.
     const ro = new ResizeObserver(measure)
     ro.observe(cardEl)
     if (aboveRef.current) ro.observe(aboveRef.current)
@@ -164,15 +166,15 @@ export function AnchoredMenuLayer({
       setLift(delta)
       return
     }
-    // Кадр задержки обязателен: поставь конечное значение в том же кадре, что и начальное, —
-    // браузеру не между чем интерполировать, и перехода просто не будет.
+    // The delay frame is required: set the final value in the same frame as the initial one and
+    // the browser has nothing to interpolate between, so there is simply no transition.
     const id = requestAnimationFrame(() => setLift(delta))
     return () => cancelAnimationFrame(id)
   }, [place, anchorTop])
 
   const move = settled && !prefersReducedMotion()
-  // Появление начинаем ТОЛЬКО когда известно место: иначе анимация успевала проиграться,
-  // пока блок ещё стоял за экраном, и меню «возникало» после затемнения, без перехода.
+  // Start the appearance ONLY once the place is known: otherwise the animation managed to play
+  // while the block was still off screen, and the menu "appeared" after the dim, no transition.
   const enter = !place
     ? 'invisible'
     : closing
@@ -201,8 +203,8 @@ export function AnchoredMenuLayer({
           <Snapshot node={anchor.node} />
         </div>
       )}
-      {/* Обёртки во всю ширину только позиционируют — тап мимо плашки должен закрывать меню,
-          поэтому события ловит не обёртка, а сама плашка. */}
+      {/* Full-width wrappers only position things: a tap outside the pill must close the menu,
+          so events are caught by the pill itself, not the wrapper. */}
       {above && (
         <div
           ref={aboveRef}
@@ -241,8 +243,8 @@ export function AnchoredMenuLayer({
         <div
           onClick={(e) => e.stopPropagation()}
           className={cn(
-            // Без своего backdrop-blur: размытие уже даёт затемнение под карточкой, а второй
-            // фильтр поверх первого на телефоне стоит кадров — меню появлялось с задержкой.
+            // No backdrop-blur of its own: the dim under the card already provides the blur, and
+            // a second filter on top of the first costs frames on a phone: the menu appeared late.
             'pointer-events-auto max-h-[80dvh] w-60 max-w-full overflow-y-auto overscroll-contain rounded-2xl border border-border bg-popover shadow-xl duration-150',
             enter,
             align === 'end' ? 'origin-top-right' : 'origin-top-left',

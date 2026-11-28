@@ -64,14 +64,14 @@
   --radius-3xl: calc(var(--radius) * 2.2);
   --radius-4xl: calc(var(--radius) * 2.6);
 
-  /* Движение (DESIGN_SYSTEM §7): утилиты Tailwind и tw-animate-css по умолчанию едут по
-     кривой и длительности из токенов ниже. Кривая и длительность в классе (`ease-*`,
-     `duration-*`) по-прежнему перекрывают умолчание. */
+  /* Motion (DESIGN_SYSTEM §7): Tailwind and tw-animate-css utilities use the curve and
+     duration from the tokens below by default. A curve or duration set in the class
+     (`ease-*`, `duration-*`) still overrides the default. */
   --ease-out: var(--motion-ease);
   --default-transition-timing-function: var(--motion-ease);
   --default-transition-duration: var(--motion-control);
-  /* Те же строки, что в tw-animate-css, — меняются только запасные значения: вход парящего
-     слоя по умолчанию длится как меню, уход короче входа. */
+  /* Same strings as in tw-animate-css; only the fallback values change: a floating layer
+     enters as long as a menu does, and its exit is shorter than its entrance. */
   --animate-in: enter var(--tw-animation-duration, var(--tw-duration, var(--motion-menu)))
     var(--tw-ease, var(--motion-ease)) var(--tw-animation-delay, 0s)
     var(--tw-animation-iteration-count, 1) var(--tw-animation-direction, normal)
@@ -83,14 +83,14 @@
 }
 
 :root {
-  /* Образовательная синяя палитра (дизайн-система StudentHub). */
+  /* Educational blue palette (StudentHub design system). */
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.145 0 0);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.145 0 0);
-  /* Подложка модальных окон: всегда затемняет фон, в обеих темах. */
+  /* Modal backdrop: always dims the background, in both themes. */
   --overlay: oklch(0.145 0 0);
   --primary: oklch(0.546 0.215 262.9);
   --primary-foreground: oklch(1 0 0);
@@ -170,29 +170,30 @@
   }
   html {
     @apply font-sans;
-    /* Оптический размер (apple-design §15): Inter подставляет начертание под кегль —
-       крупный текст становится плотнее, мелкий — просторнее и читаемее. Требует сборки
-       шрифта с осью opsz (импорт в layout.tsx), иначе свойство молча ничего не делает. */
+    /* Optical size (apple-design §15): Inter adapts the letterforms to the font size -
+       large text gets tighter, small text gets roomier and more readable. Requires a font
+       build with the opsz axis (imported in layout.tsx), otherwise the property silently
+       does nothing. */
     font-optical-sizing: auto;
   }
-  /* Гасим iOS Safari pull-to-refresh и «резиновое» цепное прокручивание viewport:
-     жест на любой шторке/модалке не должен тянуть системный refresh или двигать страницу.
-     overscroll-behavior:none на корне обрывает цепочку прокрутки на уровне документа. */
+  /* Disable iOS Safari pull-to-refresh and rubber-band scroll chaining on the viewport:
+     a gesture on any sheet/modal must not trigger a system refresh or move the page.
+     overscroll-behavior:none on the root breaks the scroll chain at the document level. */
   html,
   body {
     overscroll-behavior: none;
   }
 
-  /* ── Полоса прокрутки в языке системы ──────────────────────────────────────
-     Одна полоса на всё приложение: тонкая, тоном границы, скруглённая, темнеет
-     на наведении. Системная полоса ОС не знает про тему — в тёмном интерфейсе
-     она оставалась светлой плашкой, а на macOS вообще пропадала до начала
-     прокрутки, и было не понять, что область прокручивается.
+  /* -- Scrollbar in the system's style ---------------------------------------
+     One scrollbar for the whole app: thin, border-toned, rounded, darkens on hover.
+     The OS scrollbar knows nothing about the theme - in a dark UI it stayed a light
+     slab, and on macOS it disappeared until scrolling started, so it was unclear
+     that an area could be scrolled.
 
-     Правила живут в @layer base, а не снаружи: точечные утилиты, которые прячут
-     полосу у горизонтальных лент вкладок ([&::-webkit-scrollbar]:hidden), лежат
-     в слое utilities и обязаны перебивать общий стиль. Нестилизованное правило
-     вне слоёв выиграло бы у них по каскаду. */
+     The rules live in @layer base, not outside it: the one-off utilities that hide
+     the scrollbar on horizontal tab strips ([&::-webkit-scrollbar]:hidden) sit in
+     the utilities layer and must override the general style. An unlayered rule
+     would beat them in the cascade. */
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--border) transparent;
@@ -205,8 +206,8 @@
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    /* Отступ рисуем прозрачной рамкой с background-clip: своих полей у полосы нет,
-       а ползунок вплотную к краю выглядит грубо. */
+    /* The inset is drawn as a transparent border with background-clip: the scrollbar has
+       no padding of its own, and a thumb flush against the edge looks rough. */
     background-color: var(--border);
     border: 2px solid transparent;
     background-clip: content-box;
@@ -220,10 +221,10 @@
   }
 }
 
-/* Интерактивная меш-сетка брендовой панели auth (позиция мыши — в --mx/--my).
-   Базовый слой — тусклые точки; яркий слой раскрывается маской-«прожектором»
-   только вокруг курсора; halo — мягкое свечение под курсором. Сетки совмещены
-   (одинаковый размер тайла), поэтому яркие точки ложатся ровно на базовые. */
+/* Interactive mesh grid of the auth brand panel (mouse position in --mx/--my).
+   The base layer is dim dots; the bright layer is revealed by a "spotlight" mask only
+   around the cursor; the halo is a soft glow under the cursor. The grids are aligned
+   (same tile size), so the bright dots land exactly on the base ones. */
 .mesh-base {
   background-image: radial-gradient(
     circle at 1px 1px,
@@ -255,13 +256,15 @@
   );
 }
 
-/* Подложка системных экранов статуса: та же точечная сетка, что на брендовой панели
-   входа, плюс мягкое свечение брендовым тоном сверху. Нужна не для красоты: на подложке
-   приложения (bg-muted/30) карточка (bg-card) в тёмной теме почти не отличается по
-   светлоте, и экран читается как пустой холст с текстом посередине.
+/* Backdrop of the system status screens: the same dot grid as on the sign-in brand
+   panel, plus a soft glow in the brand tone from above. It is not just for looks: on
+   the app background (bg-muted/30) a card (bg-card) in the dark theme is almost
+   indistinguishable in lightness, and the screen reads as an empty canvas with text
+   in the middle.
 
-   Точки — токеном текста (на брендовой панели они белые, потому что лежат на синем),
-   маска гасит сетку к краям, чтобы она не спорила с содержимым карточки. */
+   The dots use the text token (on the brand panel they are white because they sit on
+   blue); the mask fades the grid toward the edges so it does not compete with the
+   card content. */
 .status-backdrop::before {
   content: '';
   position: absolute;
@@ -282,8 +285,8 @@
   opacity: 0.09;
 }
 
-/* Оба слоя — чистая декорация поверх фона. Кто просил плотных поверхностей или убрал
-   полупрозрачность, получает ровную подложку: контраст текста от этого только выигрывает. */
+/* Both layers are pure decoration over the background. Anyone who asked for solid
+   surfaces or removed transparency gets a flat backdrop: text contrast only improves. */
 @media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
   .status-backdrop::before,
   .status-backdrop::after {
@@ -291,10 +294,10 @@
   }
 }
 
-/* Экран статуса берёт высоту у места, где отрисован, а не у окна. Самостоятельной
-   страницей (404, offline, публичный профиль) он держит высоту окна; внутри оболочки
-   приложения растягивается на свободную высоту `main.sh-scroll`, у которого свои
-   отступы — жёсткий `100dvh` там давал прокрутку ровно на их величину. */
+/* The status screen takes its height from where it is rendered, not from the window.
+   As a standalone page (404, offline, public profile) it keeps the window height;
+   inside the app shell it stretches to the free height of `main.sh-scroll`, which has
+   its own padding - a rigid `100dvh` there caused scrolling by exactly that padding. */
 .status-screen {
   min-height: 100dvh;
 }
@@ -302,19 +305,19 @@
 .sh-scroll .status-screen {
   min-height: 100%;
   flex: 1 1 auto;
-  /* Внутри оболочки это панель уровня контента — со скруглением и контуром, как у
-     остальных поверхностей. На весь экран (404, offline) рамка по краям не нужна. */
+  /* Inside the shell this is a content-level panel - rounded and outlined like the
+     other surfaces. Full-screen (404, offline) needs no frame at the edges. */
   border-radius: var(--radius-2xl, 1rem);
   box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--foreground) 10%, transparent);
 }
 
-/* Рядом с сайдбаром подпись продукта дублирует логотип в шапке оболочки. */
+/* Next to the sidebar, the product caption duplicates the logo in the shell header. */
 .sh-scroll .status-brand {
   display: none;
 }
 
-/* Внешнее кольцо ореола медленно дышит — единственное движение на статичном экране.
-   Декорация: для prefers-reduced-motion гасится вместе с появлением панели. */
+/* The outer ring of the halo slowly "breathes" - the only motion on a static screen.
+   Decoration: for prefers-reduced-motion it is disabled along with the panel's entrance. */
 @keyframes status-halo {
   0%,
   100% {
@@ -331,8 +334,8 @@
   animation: status-halo 4s ease-in-out infinite;
 }
 
-/* Появление системных экранов статуса (403/404/ошибка). Классом, а не инлайн-стилем:
-   инлайн не выключишь медиазапросом, а декоративная анимация обязана уважать
+/* Entrance of the system status screens (403/404/error). A class, not an inline style:
+   inline cannot be turned off by a media query, and a decorative animation must respect
    prefers-reduced-motion. */
 @keyframes status-in {
   from {
@@ -349,8 +352,8 @@
   animation: status-in var(--motion-large) var(--motion-ease);
 }
 
-/* Бейдж счётчика вырос (useBumpKey): короткий «щелчок» масштабом — новое заметно, но не
-   мигает. Уменьшенное движение — без анимации. */
+/* Counter badge grew (useBumpKey): a short scale "click" - the change is noticeable but
+   does not flicker. Reduced motion - no animation. */
 @keyframes sh-badge-pop {
   0% {
     transform: scale(0.6);
@@ -371,9 +374,10 @@
   }
 }
 
-/* Новый элемент списка, пришедший по сокету (useFreshIds): въезжает и коротко подсвечивается
-   цветом акцента, который гаснет к фону. Подсветка — фоном через box-shadow inset, чтобы не
-   спорить со своим фоном строки. Уменьшенное движение — без въезда, только подсветка. */
+/* A new list item that arrived over the socket (useFreshIds): slides in and briefly
+   highlights with an accent color that fades to the background. The highlight is a
+   background via inset box-shadow, so it does not fight the row's own background.
+   Reduced motion - no slide-in, only the highlight. */
 @keyframes sh-live-in {
   from {
     opacity: 0;
@@ -399,11 +403,11 @@
   }
 }
 
-/* Каскад появления блоков экрана (панели чата, экраны управления): дети въезжают по очереди
-   с шагом 40 мс и потолком на восьмом — длинный каскад заставлял бы ждать уже пришедшее
-   (тот же шаг, что staggerDelay в shared/lib/motion.ts). `backwards` держит блок невидимым
-   до его очереди. Уменьшенное движение гасит сдвиг глобальным правилом ниже — остаётся
-   кроссфейд. */
+/* Staggered entrance of screen blocks (chat panels, management screens): children slide
+   in one after another in 40 ms steps, capped at the eighth - a long cascade would make
+   you wait for what has already arrived (same step as staggerDelay in
+   shared/lib/motion.ts). `backwards` keeps the block invisible until its turn. Reduced
+   motion removes the shift via the global rule below - a crossfade remains. */
 @keyframes sh-stagger-in {
   from {
     opacity: 0;
@@ -446,22 +450,23 @@
   }
 }
 
-/* Убираем тени у тостов sonner (в системе тени не используются). */
+/* Remove shadows from sonner toasts (shadows are not used in the system). */
 [data-sonner-toast] {
   box-shadow: none;
 }
 
-/* Цветная полоса статуса сверху тоста: ошибка — красная, предупреждение — оранжевая,
-   успех — зелёная, инфо — синяя. Тип берётся из data-type, который проставляет sonner. */
+/* Colored status strip at the top of a toast: error - red, warning - orange,
+   success - green, info - blue. The type comes from data-type, set by sonner. */
 .cn-toast {
   position: relative;
   overflow: hidden;
-  /* Текст тоста не выделяется, и нажатие по нему ничем не отзывается.
-     Своё `user-select: none` sonner ставит только ПОСЛЕ свайпа, поэтому до первого
-     смахивания тост вёл себя как абзац текста: клик по нему выделял слово, протяжка —
-     весь тост синим. Выделять там нечего — уведомление живёт четыре секунды и исчезает
-     раньше, чем выделенное успеют скопировать.
-     `-webkit-tap-highlight-color` гасит синюю вспышку под пальцем на мобильных. */
+  /* Toast text is not selectable, and pressing it triggers nothing.
+     Sonner sets its own `user-select: none` only AFTER a swipe, so before the first
+     swipe the toast behaved like a paragraph of text: a click selected a word, a drag
+     selected the whole toast in blue. There is nothing to select there - the
+     notification lives four seconds and disappears before the selection could be
+     copied. `-webkit-tap-highlight-color` removes the blue flash under the finger on
+     mobile. */
   user-select: none;
   -webkit-user-select: none;
   -webkit-tap-highlight-color: transparent;
@@ -486,7 +491,7 @@
   background: var(--info);
 }
 
-/* Кликабельные элементы: курсор-указатель + плавный переход фона/цвета при наведении. */
+/* Clickable elements: pointer cursor + smooth background/color transition on hover. */
 button:not(:disabled):not([aria-disabled='true']),
 a[href],
 [role='button']:not([aria-disabled='true']),
@@ -496,21 +501,21 @@ summary {
   cursor: pointer;
 }
 
-/* Токены движения — единый источник кривой и длительностей (DESIGN_SYSTEM §7). В классах —
-   `duration-(--motion-modal)`, в стилях — `var(--motion-modal)`, в JS — `MOTION` из
-   shared/lib/motion.ts (держать значения одинаковыми). Жесты сюда не относятся: у них
-   пружина shared/lib/spring.ts, а не длительность (§7.1). */
+/* Motion tokens - the single source of the curve and durations (DESIGN_SYSTEM §7). In
+   classes - `duration-(--motion-modal)`, in styles - `var(--motion-modal)`, in JS -
+   `MOTION` from shared/lib/motion.ts (keep the values identical). Gestures are not
+   covered here: they use the spring in shared/lib/spring.ts, not a duration (§7.1). */
 :root {
-  /* Быстрый старт, мягкая остановка — для всех обычных взаимодействий. */
+  /* Fast start, soft stop - for all ordinary interactions. */
   --motion-ease: cubic-bezier(0.16, 1, 0.3, 1);
-  --motion-micro: 120ms; /* наведение, фокус, мелкие отклики */
-  --motion-control: 150ms; /* кнопки, переключатели, смена цвета */
-  --motion-menu: 180ms; /* меню, выпадающие списки, поповеры, подсказки */
-  --motion-exit: 150ms; /* уход любого слоя — короче входа */
-  --motion-page: 200ms; /* смена экрана или раздела */
-  --motion-modal: 220ms; /* модальные окна */
-  --motion-panel: 260ms; /* боковые панели и шторки */
-  --motion-large: 320ms; /* крупные содержательные изменения, оживление данных */
+  --motion-micro: 120ms; /* hover, focus, small responses */
+  --motion-control: 150ms; /* buttons, switches, color changes */
+  --motion-menu: 180ms; /* menus, dropdowns, popovers, tooltips */
+  --motion-exit: 150ms; /* exit of any layer - shorter than the entrance */
+  --motion-page: 200ms; /* screen or section change */
+  --motion-modal: 220ms; /* modal windows */
+  --motion-panel: 260ms; /* side panels and sheets */
+  --motion-large: 320ms; /* large content changes, data reveal */
 }
 
 button,
@@ -523,8 +528,8 @@ summary {
   transition-timing-function: var(--motion-ease);
 }
 
-/* Точечный фон экранов входа (мобильный): мягкая сетка точек с медленным дрейфом (ненавязчиво).
-   Только transform/фон-позиция; при prefers-reduced-motion анимация выключена. */
+/* Dotted background of the sign-in screens (mobile): a soft dot grid with a slow drift
+   (unobtrusive). Only transform/background-position; disabled under prefers-reduced-motion. */
 .auth-dots {
   position: absolute;
   inset: 0;
@@ -555,21 +560,24 @@ summary {
   }
 }
 
-/* iOS/Android: не зумить экран при фокусе на поле ввода. Safari масштабирует, если текст поля
-   < 16px (в UI поля — text-sm/14px). Задаём ≥16px только на тач-устройствах (pointer: coarse) —
-   десктоп сохраняет компактный размер. Правило вне @layer, поэтому перекрывает утилиту text-sm.
-   Не трогаем чекбоксы/радио (у shadcn это отдельные компоненты). Масштабирование жестом не отключаем. */
-/* Высота экранной клавиатуры (shared/lib/use-keyboard-inset.ts). По умолчанию ноль:
-   на десктопе и на Android, где браузер ужимает viewport сам, вычитать нечего. */
+/* iOS/Android: do not zoom the screen when an input is focused. Safari zooms if the
+   field text is < 16px (in the UI, fields are text-sm/14px). We set >=16px only on
+   touch devices (pointer: coarse) - desktop keeps the compact size. The rule is outside
+   @layer, so it overrides the text-sm utility. We do not touch checkboxes/radios
+   (separate components in shadcn). Pinch zoom is not disabled. */
+/* On-screen keyboard height (shared/lib/use-keyboard-inset.ts). Zero by default:
+   on desktop and on Android, where the browser shrinks the viewport itself, there is
+   nothing to subtract. */
 :root {
   --kb-inset: 0px;
-  /* Нижняя кромка для всего, что всплывает над мобильной навигацией (меню «Ещё», выдача
-     поиска, селектор табов): остров 3.5rem + зазор 0.5rem над ним и под ним + safe-area.
-     Считается здесь, чтобы геометрия навигации не разъезжалась по компонентам. */
+  /* Bottom edge for everything that pops up above the mobile navigation (the "More"
+     menu, search results, the tab selector): 3.5rem island + 0.5rem gap above and below
+     it + safe-area. Computed here so the navigation geometry does not drift apart
+     across components. */
   --bottom-nav-offset: calc(4.5rem + env(safe-area-inset-bottom));
 }
 
-/* С `lg` нижней навигации нет — всплывающему слою не над чем подниматься. */
+/* From `lg` up there is no bottom navigation - the popup layer has nothing to rise above. */
 @media (min-width: 64rem) {
   :root {
     --bottom-nav-offset: 0.75rem;
@@ -584,17 +592,19 @@ summary {
   }
 }
 
-/* Долгое нажатие на сообщении и на строке списка открывает НАШЕ меню, а не системное. На тач-устройствах Safari
-   и Chrome по тому же жесту выделяют абзац и показывают свою панель «Скопировать · Найти ·
-   Перевести» с синими маркерами — она всплывала поверх меню сообщения, перехватывала жест и
-   копировала текст, которого никто не просил. Выделение внутри пузыря на тач-экране отключаем
-   целиком (копирование и цитата есть в самом меню), на ПК мышью текст выделяется как прежде.
-   Правило вне @layer — иначе утилита `select-text` на тексте сообщения перебила бы его. */
+/* A long press on a message or a list row opens OUR menu, not the system one. On touch
+   devices Safari and Chrome use the same gesture to select a paragraph and show their
+   own "Copy - Look Up - Translate" bar with blue handles - it popped up over the
+   message menu, intercepted the gesture and copied text nobody asked for. We disable
+   selection inside the bubble on touch screens entirely (copy and quote are in the
+   menu itself); with a mouse on desktop the text is selectable as before.
+   The rule is outside @layer - otherwise the `select-text` utility on the message text
+   would override it. */
 @media (pointer: coarse) {
   [data-long-press],
   [data-long-press] *,
-  /* Само меню: оно всплывает под пальцем, который всё ещё держат, и без этого iOS
-     принимался выделять текст того пункта, что оказался под ним. */
+  /* The menu itself: it pops up under a finger that is still held down, and without this
+     iOS started selecting the text of the item that happened to be under it. */
   [role='menu'],
   [role='menu'] * {
     -webkit-touch-callout: none;
@@ -603,25 +613,27 @@ summary {
   }
 }
 
-/* ─── Прокручиваемая область с зарезервированным местом под полосу ───────────
-   Оформление полосы — общее (см. @layer base). Здесь только `scrollbar-gutter`:
-   он держит место под полосу всегда, и появление прокрутки не сдвигает содержимое
-   на её ширину. Глобально этого не делаем — гуттер у каждого мелкого блока
-   с overflow съедал бы полезную ширину; включаем там, где содержимое дёргается. */
+/* --- Scrollable area with space reserved for the scrollbar -------------------
+   The scrollbar styling is shared (see @layer base). Here only `scrollbar-gutter`:
+   it always reserves room for the scrollbar, so the appearance of scrolling does not
+   shift the content by its width. We do not do this globally - a gutter on every small
+   overflow block would eat useful width; we enable it where the content jumps. */
 .sh-scroll {
   scrollbar-gutter: stable;
 }
 
-/* ─── Ошибка поля в строке подписи ───────────────────────────────────────────
-   Поле — колонка «подпись → контрол → подсказки → ошибка» (DESIGN_SYSTEM §10.3). Когда в
-   нём есть ошибка (`FieldError`, `[data-field-error]`), колонка становится сеткой: подпись
-   и ошибка делят первую строку — подпись слева, ошибка справа, остальное идёт строками
-   ниже во всю ширину. Срабатывает только у поля, где подпись — первый ребёнок: так форма
-   целиком, у которой ошибка висит на уровне формы, не разъезжается. Подпись может сжаться
-   и перенестись, ошибке остаётся минимум 6rem — дальше её прокручивает сам FieldError.
-   Ошибка, поставленная сразу за подписью, — строка, которую автор разложил сам (подпись,
-   ошибка, «Забыли пароль?»), её правило не трогает.
-   Вне @layer: утилиты Tailwind (`flex`, `flex-col`) лежат в слое и иначе перебили бы сетку. */
+/* --- Field error in the label row --------------------------------------------
+   A field is a column "label -> control -> hints -> error" (DESIGN_SYSTEM §10.3). When
+   it contains an error (`FieldError`, `[data-field-error]`), the column becomes a grid:
+   the label and the error share the first row - label on the left, error on the
+   right, the rest goes in rows below at full width. It applies only to a field whose
+   label is the first child: so a whole form, whose error hangs at the form level, does
+   not fall apart. The label may shrink and wrap, the error keeps at least 6rem -
+   beyond that FieldError scrolls it itself. An error placed right after the label is
+   a row the author laid out by hand (label, error, "Forgot password?"), and the rule
+   leaves it alone.
+   Outside @layer: Tailwind utilities (`flex`, `flex-col`) live in a layer and would
+   otherwise override the grid. */
 :where(div, fieldset, section):has(> label:first-child):has(> [data-field-error]):not(
     :has(> label:first-child + [data-field-error])
   ) {
@@ -652,7 +664,7 @@ summary {
   text-align: right;
 }
 
-/* Бегущая строка не влезшей ошибки: пауза на начале, прокрутка к концу, пауза, обратно. */
+/* Marquee for an error that does not fit: pause at the start, scroll to the end, pause, back. */
 @keyframes sh-marquee {
   0%,
   15% {
@@ -676,30 +688,33 @@ summary {
   }
 }
 
-/* ─── Пустое состояние на всю высоту ─────────────────────────────────────────
-   EmptyState (shared/ui/empty-state.tsx) сам растягивается (`flex-1`), но только внутри
-   родителя, у которого есть высота. Корень страницы — колонка с авто-высотой, и блок
-   жался полоской под заголовком. Здесь корень страницы (прямой потомок области
-   контента), в котором есть пустое состояние, занимает свободную высоту; EmptyState —
-   его прямой потомок — дотягивается до низа. Только колонки (`.flex-col`): у сетки лишняя
-   высота растянула бы строки. Страницу с данными правило не трогает — у неё нет метки. */
+/* --- Full-height empty state ---------------------------------------------------
+   EmptyState (shared/ui/empty-state.tsx) stretches itself (`flex-1`), but only inside a
+   parent that has a height. The page root is a column with auto height, and the block
+   was squeezed into a strip under the heading. Here a page root (a direct child of the
+   content area) that contains an empty state takes the free height; EmptyState - its
+   direct child - reaches the bottom. Columns only (`.flex-col`): in a grid the extra
+   height would stretch the rows. A page with data is untouched by the rule - it has
+   no marker. */
 .sh-page-fill > .flex-col:has([data-empty-state]) {
   flex: 1 1 auto;
 }
 
-/* ─── Скелетон на всю высоту ─────────────────────────────────────────────────
-   `Skeleton fill` (shared/ui/skeleton.tsx) — `flex-1`, но растянуться ему есть куда, только
-   если высоту отдаёт вся цепочка родителей от области контента. Пока идёт загрузка:
-     1) предок заглушки, у которого нет своей раскладки (обычный блок), становится колонкой —
-        иначе цепочка рвётся на первой же обёртке вроде тела SectionPanel;
-     2) предок, стоящий в вертикальной колонке, занимает её свободную высоту.
-   Загрузилось — метки нет, раскладка обычная.
+/* --- Full-height skeleton -------------------------------------------------------
+   `Skeleton fill` (shared/ui/skeleton.tsx) is `flex-1`, but it has room to stretch only
+   if the whole chain of parents hands down height from the content area. While loading:
+     1) an ancestor of the placeholder that has no layout of its own (a plain block)
+        becomes a column - otherwise the chain breaks at the first wrapper, like the
+        body of SectionPanel;
+     2) an ancestor sitting in a vertical column takes its free height.
+   Once loaded there is no marker, and the layout is normal.
 
-   Исключения. Сетка не растягивается: у неё выросли бы все строки, в том числе плитки
-   метрик. Колонка, которая на широком экране становится рядом (`md:flex-row`), не
-   передаёт рост: в ряду он ушёл бы в ширину. В колонку не перестраиваем то, что раскладывает
-   детей само (flex, grid), спрятано (`hidden`, `md:hidden`) или относится к таблице: правило
-   стоит вне слоёв и перебило бы их утилиты. */
+   Exceptions. A grid does not stretch: all its rows would grow, including the metric
+   tiles. A column that sits side by side on a wide screen (`md:flex-row`) does not
+   pass the growth on: in a row it would go into width. We do not turn into a column
+   anything that lays out its children itself (flex, grid), is hidden (`hidden`,
+   `md:hidden`) or belongs to a table: the rule is outside the layers and would
+   override their utilities. */
 .sh-page-fill
   :has([data-skeleton-fill]):not(
     .flex,
@@ -741,16 +756,17 @@ summary {
   flex: 1 1 auto;
 }
 
-/* ─── Доступность движения и материалов (apple-design §14) ──────────────────
-   Три независимых сигнала системы. Раньше уважался только первый, и то точечно:
-   выключались четыре самописные анимации, а полсотни `animate-in`/`animate-out`
-   из tw-animate-css (модалки, поповеры, шторки, выезд панели чата) ехали всегда. */
+/* --- Motion and material accessibility (apple-design §14) -----------------------
+   Three independent system signals. Previously only the first was respected, and only
+   selectively: four hand-written animations were disabled, while fifty-odd
+   `animate-in`/`animate-out` from tw-animate-css (modals, popovers, sheets, the chat
+   panel slide-out) always ran. */
 
-/* Уменьшенное движение — это НЕ «без анимации», а мягкая версия без вестибулярной
-   нагрузки. Гасим смещение, масштаб, поворот и размытие, оставляя кроссфейд по
-   прозрачности: он помогает понять, что элемент появился, и не укачивает.
-   Работаем через переменные tw-animate-css — так правило накрывает все её утилиты
-   разом, не трогая сами кейфреймы. */
+/* Reduced motion is NOT "no animation" but a soft version without vestibular strain.
+   We remove offset, scale, rotation and blur, leaving an opacity crossfade: it helps
+   to see that an element appeared and does not cause motion sickness.
+   We work through the tw-animate-css variables - so the rule covers all its utilities
+   at once without touching the keyframes themselves. */
 @media (prefers-reduced-motion: reduce) {
   *,
   ::before,
@@ -768,16 +784,17 @@ summary {
     transition-duration: 150ms !important;
     scroll-behavior: auto !important;
   }
-  /* Длительность режем ТОЛЬКО у входов/выходов — и не в ноль: мгновенная подмена
-     содержимого читается как глитч, короткий фейд — как смена состояния. Глобальный
-     `animation-duration` здесь был бы вреден: он разогнал бы и циклические анимации,
-     превратив пульсацию скелетонов в стробоскоп — ровно то, от чего человек защищается. */
+  /* Duration is cut ONLY for enters/exits - and not to zero: an instant content swap
+     reads as a glitch, a short fade reads as a state change. A global
+     `animation-duration` here would be harmful: it would speed up cyclic animations
+     too, turning skeleton pulsing into a strobe - exactly what the person is
+     protecting themselves from. */
   [class*='animate-in'],
   [class*='animate-out'] {
     animation-duration: 150ms !important;
   }
-  /* Циклические индикаторы не выключаем — без них непонятно, жив ли процесс, — но
-     замедляем: утомляет частота, а не сам факт движения. */
+  /* Cyclic indicators are not turned off - without them it is unclear whether the
+     process is alive - but slowed down: it is the frequency that tires, not motion itself. */
   .animate-spin {
     animation-duration: 1.5s !important;
   }
@@ -786,27 +803,27 @@ summary {
   }
 }
 
-/* Плавающая хром-панель (apple-design §12): полупрозрачный слой, под которым едет контент,
-   вместо непрозрачной полосы, отъедающей край экрана. Отдельный класс, а не утилиты
-   Tailwind: у поверхности обязан быть плотный запасной вид, а утилитную прозрачность
-   медиазапросом не отменить. */
+/* Floating chrome panel (apple-design §12): a translucent layer under which the content
+   scrolls, instead of an opaque strip that eats an edge of the screen. A separate class,
+   not Tailwind utilities: the surface must have a solid fallback look, and utility
+   transparency cannot be cancelled by a media query. */
 .material-chrome {
   background: color-mix(in oklch, var(--background) 72%, transparent);
   backdrop-filter: blur(20px) saturate(180%);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
 }
 
-/* Плавающие острова (нижняя навигация, панель ввода в чате): тот же материал, но плотнее.
-   Полоса во всю ширину стоит на краю экрана, а остров лежит прямо поверх ленты — на 72%
-   сквозь него читался текст под панелью, и капсула переставала быть поверхностью. */
+/* Floating islands (bottom navigation, chat input panel): same material, but denser.
+   A full-width strip sits at the screen edge, while an island lies right over the feed -
+   at 72% the text under the panel showed through, and the capsule stopped being a surface. */
 .material-island {
   background: color-mix(in oklch, var(--background) 88%, transparent);
   backdrop-filter: blur(24px) saturate(180%);
   -webkit-backdrop-filter: blur(24px) saturate(180%);
 }
 
-/* Нет поддержки backdrop-filter — полупрозрачность превратилась бы в просто мутный фон
-   с нечитаемым текстом поверх контента. Возвращаем плотную подложку. */
+/* No backdrop-filter support - translucency would turn into a merely blurry background
+   with unreadable text over the content. We restore the solid backing. */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .material-chrome,
   .material-island {
@@ -814,8 +831,8 @@ summary {
   }
 }
 
-/* Те же два сигнала, что глушат blur ниже, обязаны вернуть и плотность: панель без размытия,
-   но с 72% прозрачности читается хуже обоих вариантов. */
+/* The same two signals that turn off blur below must also restore density: a panel
+   without blur but at 72% transparency reads worse than either variant. */
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   .material-chrome,
   .material-island {
@@ -823,8 +840,8 @@ summary {
   }
 }
 
-/* Пониженная прозрачность: матовые поверхности становятся плотными. Blur снимаем
-   целиком — он и есть источник «плавающего» эффекта, от которого отказываются. */
+/* Reduced transparency: frosted surfaces become solid. We remove blur entirely - it is
+   the source of the "floating" effect that is being opted out of. */
 @media (prefers-reduced-transparency: reduce) {
   *,
   ::before,
@@ -834,7 +851,7 @@ summary {
   }
 }
 
-/* Повышенный контраст: границы становятся видимыми, полупрозрачные подложки — плотнее. */
+/* Increased contrast: borders become visible, translucent backings become denser. */
 @media (prefers-contrast: more) {
   :root {
     --border: var(--foreground);

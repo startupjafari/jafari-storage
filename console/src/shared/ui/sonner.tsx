@@ -15,13 +15,13 @@ const Toaster = ({ ...props }: ToasterProps) => {
     <Sonner
       theme={theme as ToasterProps['theme']}
       className="toaster group"
-      // Нажатие на тост не должно его шевелить. Смахивание sonner начинает прямо на
-      // pointerdown и дальше сажает плашку на transform от указателя — мышью тост
-      // таскался за курсором. Пустой список направлений оставляет смещение нулевым:
-      // плашка стоит на месте, порог закрытия не набирается.
+      // Pressing a toast must not move it. sonner starts a swipe right on
+      // pointerdown and then puts the toast on a transform from the pointer — with a mouse the
+      // toast got dragged after the cursor. An empty list of directions keeps the offset at zero:
+      // the toast stays put, the dismiss threshold is never reached.
       //
-      // Побочное следствие: смахиванием тост больше не закрыть. Он и так уходит сам
-      // через четыре секунды, а крестика у него никогда и не было.
+      // A side effect: a toast can no longer be dismissed by swiping. It goes away by itself anyway
+      // after four seconds, and it never had a cross.
       swipeDirections={[]}
       icons={{
         success: <CircleCheckIcon className="size-4" />,

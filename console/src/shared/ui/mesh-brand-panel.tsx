@@ -7,9 +7,9 @@ export interface MeshBrandPanelProps {
   copyright: string
 }
 
-// Брендовая панель auth с интерактивной меш-сеткой: точки подсвечиваются вокруг курсора.
-// Позиция мыши пишется в CSS-переменные --mx/--my через ref (без ре-рендеров React);
-// маска-«прожектор» показывает яркий слой точек только рядом с курсором (см. globals.css).
+// Auth brand panel with an interactive mesh grid: dots light up around the cursor.
+// The mouse position is written to the CSS variables --mx/--my via a ref (no React re-renders);
+// a "spotlight" mask shows the bright dot layer only near the cursor (see globals.css).
 export function MeshBrandPanel({ title, subtitle, copyright }: MeshBrandPanelProps) {
   const ref = useRef<HTMLElement>(null)
 
@@ -24,7 +24,7 @@ export function MeshBrandPanel({ title, subtitle, copyright }: MeshBrandPanelPro
   function handleLeave() {
     const el = ref.current
     if (!el) return
-    // Уводим подсветку далеко за пределы панели.
+    // Move the highlight far outside the panel.
     el.style.setProperty('--mx', '-9999px')
     el.style.setProperty('--my', '-9999px')
   }

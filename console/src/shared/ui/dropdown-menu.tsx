@@ -4,9 +4,9 @@ import { Check, ChevronRight, Circle } from 'lucide-react'
 
 import { cn } from 'shared/lib/utils'
 
-// Меню действий (radix-ui) в языке StudentHub: скруглённый поповер `bg-popover`,
-// пункты подсвечиваются `focus:bg-muted`. Для быстрых действий (Quick Actions на
-// карточке пары, «…» на строках таблиц/списков, переключатели фильтров).
+// Action menu (radix-ui) in the StudentHub language: rounded `bg-popover` popover,
+// items highlight with `focus:bg-muted`. For quick actions (Quick Actions on a
+// class card, "…" on table/list rows, filter toggles).
 const DropdownMenu = DropdownMenuPrimitive.Root
 const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger
 const DropdownMenuGroup = DropdownMenuPrimitive.Group

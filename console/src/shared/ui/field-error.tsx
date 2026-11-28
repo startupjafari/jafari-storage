@@ -2,22 +2,22 @@ import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode }
 
 import { cn } from 'shared/lib/utils'
 
-// Ошибка поля (DESIGN_SYSTEM §10.3). Стоит в строке подписи справа: поле, у которого первой
-// идёт подпись, раскладывается сеткой «подпись | ошибка» правилом `[data-field-error]` в
-// globals.css. Поэтому ошибка не добавляет строку под полем, и форма не прыгает по высоте,
-// когда она появляется. Порядок в разметке прежний — после контрола: скринридер читает
-// поле, потом что с ним не так. Поле без подписи первой строкой (чекбокс с текстом справа,
-// подпись со ссылкой «Забыли пароль?») оставляет ошибку под собой.
+// Field error (DESIGN_SYSTEM §10.3). Sits in the label row on the right: a field whose first
+// child is a label is laid out as a "label | error" grid by the `[data-field-error]` rule in
+// globals.css. So the error doesn't add a row under the field, and the form doesn't jump in
+// height when it appears. Markup order is unchanged — after the control: a screen reader reads
+// the field, then what's wrong with it. A field without a label as its first row (a checkbox
+// with text on the right, a label with a "Forgot password?" link) keeps the error below it.
 //
-// Не влезший текст — бегущая строка: компонент сам меряет ширину и, если текст длиннее
-// места, плавно прокручивает его к концу и обратно. При «уменьшении движения» прокрутки
-// нет — текст обрезается многоточием, полный — во всплывающей подсказке.
+// Text that doesn't fit is a marquee: the component measures the width itself and, if the text
+// is longer than the space, smoothly scrolls it to the end and back. Under "reduced motion"
+// there is no scrolling — the text is truncated with an ellipsis, the full one in a tooltip.
 //
-// `role="alert"` обязателен, иначе скринридер не объявит появившийся текст. Пустое
-// значение ничего не рисует, поэтому вызов можно ставить безусловно:
+// `role="alert"` is required, otherwise a screen reader won't announce the text that appears.
+// An empty value renders nothing, so the call can be placed unconditionally:
 // <FieldError>{errors.title?.message}</FieldError>.
 
-/** Скорость прокрутки — px в секунду; плюс паузы в начале и в конце (keyframes). */
+/** Scroll speed — px per second; plus pauses at the start and end (keyframes). */
 const MARQUEE_SPEED = 40
 const MARQUEE_MIN_SECONDS = 4
 
@@ -36,7 +36,7 @@ export function FieldError({ children, className }: { children?: ReactNode; clas
       setOverflow(extra > 1 ? Math.ceil(extra) : 0)
     }
     measure()
-    // Без ResizeObserver (старый браузер, jsdom в тестах) меряем один раз при показе.
+    // Without ResizeObserver (old browser, jsdom in tests) we measure once on display.
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(measure)
     observer.observe(boxEl)

@@ -3,14 +3,14 @@ import { Card } from './card'
 import { cn } from '../lib/utils'
 
 /**
- * Панель раздела: шапка с заголовком и пояснением, под ней содержимое.
+ * Section panel: a header with a title and an explanation, content below it.
  *
- * `subtitle` обязателен намеренно. Панель сводки показывает агрегат, и без строки
- * «зачем это тут» читатель видит цифры, но не знает, какое решение по ним принимать.
- * Одно предложение в шапке дешевле любой документации.
+ * `subtitle` is required on purpose. A summary panel shows an aggregate, and without a
+ * "why is this here" line the reader sees numbers but doesn't know what decision to make
+ * from them. One sentence in the header is cheaper than any documentation.
  *
- * `gap-0 py-0` у карточки: содержимое рисует свои отступы, иначе между линией шапки
- * и графиком остаётся лишняя полоса.
+ * `gap-0 py-0` on the card: the content draws its own padding, otherwise there is an extra
+ * strip between the header line and the chart.
  */
 export function SectionPanel({
   title,
@@ -22,7 +22,7 @@ export function SectionPanel({
 }: {
   title: ReactNode
   subtitle: ReactNode
-  /** Управление справа в шапке: переключатель периода, ссылка «все». */
+  /** Controls on the right of the header: a period switcher, an "all" link. */
   actions?: ReactNode
   bodyClassName?: string
   className?: string

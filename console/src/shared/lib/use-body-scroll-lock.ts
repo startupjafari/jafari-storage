@@ -1,10 +1,10 @@
 import { useEffect } from 'react'
 
-// Блокировка прокрутки фона, пока открыт overlay (модалка/шторка/лайтбокс).
-// Reference-counting: вложенные overlay'и (напр. меню внутри group-info) не разблокируют
-// фон преждевременно — снимаем блок только когда закрылся последний.
-// Техника position:fixed + сохранение/восстановление scrollY надёжна на iOS Safari, где
-// одного overflow:hidden недостаточно (страница всё равно «резинит»/скроллится под модалкой).
+// Locks background scrolling while an overlay (modal/sheet/lightbox) is open.
+// Reference counting: nested overlays (e.g. a menu inside a group-info panel) do not unlock
+// the background prematurely; the lock is released only when the last one closes.
+// The position:fixed technique with saving/restoring scrollY is reliable on iOS Safari, where
+// overflow:hidden alone is not enough (the page still rubber-bands/scrolls under the modal).
 
 let lockCount = 0
 let savedScrollY = 0
@@ -32,12 +32,12 @@ function restore(): void {
   window.scrollTo(0, savedScrollY)
 }
 
-// Запрет выделения на всей странице. Считается отдельно от прокрутки: нужен не всякому
-// оверлею (см. параметр lockSelection ниже).
+// Disabling selection on the whole page. Counted separately from scrolling: not every
+// overlay needs it (see the lockSelection parameter below).
 function applySelection(): void {
   const { style } = document.body
   style.userSelect = 'none'
-  // Safari до 18 не знает нестафиксованного свойства — без вендорного там выделение остаётся.
+  // Safari before 18 does not know the unprefixed property; without the vendor one selection stays.
   style.webkitUserSelect = 'none'
 }
 
@@ -48,19 +48,18 @@ function restoreSelection(): void {
 }
 
 /**
- * Блокирует прокрутку body, пока active=true и компонент смонтирован.
+ * Locks body scrolling while active=true and the component is mounted.
  *
- * `lockSelection` вдобавок запрещает выделение текста на всей странице.
+ * `lockSelection` additionally disables text selection on the whole page.
  *
- * Зачем отдельный флаг, а не всегда. `select-none` на самом оверлее от этого не спасает,
- * а ровно его и вызывает: браузер, пропустив невыделяемый верхний слой, начинает выделять
- * то, что ПОД ним. Протаскиваешь мышью по открытому просмотрщику — и в фоне синим
- * подсвечивается вся страница: сайдбар, вкладки, кнопки. Фон в этот момент не кликается и
- * не виден, выделять там нечего.
+ * Why a separate flag rather than always. `select-none` on the overlay itself does not help
+ * and is exactly what causes the problem: the browser, skipping the unselectable top layer,
+ * starts selecting what is UNDER it. Drag the mouse over an open viewer and the whole page in
+ * the background lights up blue: sidebar, tabs, buttons. The background is neither clickable
+ * nor visible at that moment, so there is nothing to select there.
  *
- * Поэтому флаг поднимают перетаскиваемые оверлеи — просмотрщик, лайтбокс, редактор
- * изображения, контекстные меню. Оверлеям с читаемым текстом (статья профиля) выделение
- * оставляем: оттуда копируют.
+ * So the flag is raised by draggable overlays: viewer, lightbox, image editor, context menus.
+ * Overlays with readable text (a profile article) keep selection: people copy from there.
  */
 export function useBodyScrollLock(active = true, lockSelection = false): void {
   useEffect(() => {

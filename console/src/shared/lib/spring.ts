@@ -1,34 +1,35 @@
-// Пружинная анимация и физика жестов (apple-design §4–§6, §9).
+// Spring animation and gesture physics (apple-design §4-§6, §9).
 //
-// Почему не CSS-переход. Переход задаёт длительность и кривую заранее, поэтому он не умеет
-// двух вещей, без которых жест не ощущается живым: стартовать от текущего положения
-// (а не от логического) и продолжать движение с той скоростью, с какой палец его отпустил.
-// Пружина умеет обе: у неё нет длительности, есть состояние (позиция + скорость), и смена
-// цели на лету не создаёт разрыва.
+// Why not a CSS transition. A transition fixes its duration and curve in advance, so it cannot
+// do two things without which a gesture does not feel alive: start from the current position
+// (not the logical one) and carry on moving at the speed the finger released it with.
+// A spring can do both: it has no duration, it has state (position + velocity), and changing
+// the target on the fly creates no discontinuity.
 //
-// Почему без внешней библиотеки. Motion/Framer дали бы то же самое, но новая зависимость —
-// стоп-точка проекта (AGENTS.md), а нужного здесь — полторы формулы и rAF-цикл.
+// Why no external library. Motion/Framer would give the same, but a new dependency is a
+// stop-point for the project (AGENTS.md), and what is needed here is a couple of formulas and
+// an rAF loop.
 
-/** Потолок отработки за один кадр: после возврата из фонового таба dt может быть в секундах. */
+/** Per-frame catch-up cap: after returning from a background tab dt can be seconds. */
 const MAX_FRAME_MS = 64
-/** Фиксированный шаг интегрирования. Мельче кадра — явная схема остаётся устойчивой. */
+/** Fixed integration step. Finer than a frame keeps the explicit scheme stable. */
 const STEP_MS = 1000 / 120
 
-/** Пороги покоя: ближе этого к цели и медленнее этого — считаем, что пружина села. */
+/** Rest thresholds: closer to the target and slower than this means the spring has settled. */
 const REST_DISTANCE = 0.1
 const REST_VELOCITY = 0.1
 
 export interface SpringOptions {
-  /** Стартовое значение. */
+  /** Start value. */
   from: number
   /**
-   * Коэффициент затухания. `1` — критическое (без перелёта, спокойно), `<1` — с перелётом.
-   * Перелёт уместен только там, где жест сам нёс инерцию: брошенная карточка, флик шторки.
+   * Damping ratio. `1` is critical (no overshoot, calm), `<1` overshoots. Overshoot is
+   * appropriate only where the gesture itself carried momentum: a flung card, a sheet flick.
    */
   damping?: number
   /**
-   * Отзывчивость в секундах — насколько быстро значение доходит до цели. Это НЕ длительность:
-   * у пружины её нет, время выхода следует из параметров.
+   * Responsiveness in seconds: how quickly the value reaches the target. This is NOT a
+   * duration: a spring has none, the settling time follows from the parameters.
    */
   response?: number
   onChange: (value: number) => void
@@ -36,38 +37,38 @@ export interface SpringOptions {
 }
 
 export interface SpringHandle {
-  /** Текущее значение (позиция на экране «прямо сейчас»). */
+  /** Current value (the on-screen position "right now"). */
   readonly value: number
-  /** Текущая скорость, px/с. */
+  /** Current velocity, px/s. */
   readonly velocity: number
   readonly animating: boolean
-  /** Мгновенно поставить значение и погасить движение (перехват пальцем). */
+  /** Set the value instantly and kill the motion (a finger grabbing it). */
   set(value: number): void
   /**
-   * Сменить характер пружины на лету. Один и тот же узел иногда едет по-разному: кадр
-   * просмотрщика листается решительно и быстро, а тот же кадр возится пальцем мягко и с
-   * инерцией. Значение и скорость при этом не трогаем — смена характера посреди движения
-   * не должна его рвать.
+   * Change the spring's character on the fly. The same node sometimes moves differently: a
+   * viewer frame is paged decisively and fast, while the same frame is dragged by finger
+   * softly and with inertia. Value and velocity are left untouched: changing the character
+   * mid-motion must not break it.
    */
   configure(tuning: { damping?: number; response?: number }): void
   /**
-   * Перенацелить пружину. Скорость по умолчанию сохраняется — это и есть отсутствие
-   * «кирпичной стены» при развороте жеста; передайте `velocity`, чтобы подхватить скорость
-   * пальца в момент отпускания (§5).
+   * Retarget the spring. Velocity is kept by default, which is what avoids a "brick wall"
+   * when a gesture reverses; pass `velocity` to pick up the finger's speed at the moment of
+   * release (§5).
    */
   to(target: number, velocity?: number): void
   stop(): void
 }
 
 /**
- * Пружина на одну ось. Двумерное движение собирают из двух независимых пружин: одна общая
- * на расстояние рассинхронизируется, когда по X и Y разные скорости (§3).
+ * A spring for one axis. 2D motion is assembled from two independent springs: a single shared
+ * one on the distance goes out of sync when X and Y have different velocities (§3).
  */
 export function createSpring(options: SpringOptions): SpringHandle {
   let stiffness = 0
   let friction = 0
-  // Перевод «затухание + отзывчивость» в коэффициенты уравнения (масса принята за 1):
-  // собственная частота ω = 2π / T, жёсткость = ω², сопротивление = 2ζω.
+  // Convert "damping + responsiveness" into equation coefficients (mass taken as 1):
+  // natural frequency ω = 2π / T, stiffness = ω², friction = 2ζω.
   const tune = (damping: number, response: number): void => {
     const omega = (2 * Math.PI) / response
     stiffness = omega * omega
@@ -92,10 +93,10 @@ export function createSpring(options: SpringOptions): SpringHandle {
   }
 
   const step = (now: number): void => {
-    // Кадр отрабатываем фиксированными подшагами, а не одним большим: при просадке fps
-    // (или после фонового таба) единственный крупный шаг явной схемы «взрывает» пружину —
-    // она улетает вместо того, чтобы сесть. Подшаг заодно делает движение независимым от
-    // частоты экрана: на 60 и 120 Гц оно одинаковое.
+    // Process the frame in fixed substeps rather than one big one: when fps drops (or after a
+    // background tab) a single large step of the explicit scheme "blows up" the spring and it
+    // flies off instead of settling. Substeps also make the motion independent of the screen
+    // refresh rate: it is identical at 60 and 120 Hz.
     let remaining = Math.min(now - lastTime, MAX_FRAME_MS)
     lastTime = now
     while (remaining > 0) {
@@ -145,7 +146,7 @@ export function createSpring(options: SpringOptions): SpringHandle {
     to(next: number, nextVelocity?: number) {
       target = next
       if (nextVelocity !== undefined) velocity = nextVelocity
-      // Уже на месте и без скорости — анимировать нечего.
+      // Already in place and with no velocity: nothing to animate.
       if (Math.abs(value - target) < REST_DISTANCE && Math.abs(velocity) < REST_VELOCITY) {
         finish()
         return
@@ -161,24 +162,24 @@ export function createSpring(options: SpringOptions): SpringHandle {
 }
 
 /**
- * Куда доедет брошенный объект (§6). Это не школьная формула `v²/(2a)`, а экспоненциальное
- * затухание — то же, по которому тормозит нативная прокрутка, и именно оно даёт ощущение
- * броска: маленькое движение пальцем превращается в большое перемещение.
+ * Where a flung object will end up (§6). This is not the textbook `v²/(2a)` formula but
+ * exponential decay, the same that native scrolling decelerates by, and it is what gives the
+ * feeling of a fling: a small finger movement turns into a large displacement.
  *
- * @param velocity скорость в момент отпускания, px/с
- * @param deceleration 0.998 — обычная инерция прокрутки, 0.99 — резче
+ * @param velocity velocity at the moment of release, px/s
+ * @param deceleration 0.998 is ordinary scroll inertia, 0.99 is sharper
  */
 export function projectMomentum(velocity: number, deceleration = 0.998): number {
   return ((velocity / 1000) * deceleration) / (1 - deceleration)
 }
 
 /**
- * Резиновое сопротивление за границей хода (§9). За краем объект следует за пальцем всё
- * хуже и асимптотически замирает: жёсткий стоп читается как «заело», а нарастающее
- * сопротивление — как «реагирую, но дальше ничего нет».
+ * Rubber-band resistance beyond the travel limit (§9). Past the edge the object follows the
+ * finger less and less and asymptotically stops: a hard stop reads as "stuck", while growing
+ * resistance reads as "I respond, but there is nothing further".
  *
- * @param overshoot насколько палец ушёл за границу
- * @param dimension характерный размер (обычно высота/ширина элемента)
+ * @param overshoot how far the finger went past the limit
+ * @param dimension characteristic size (usually the element's height/width)
  */
 export function rubberband(overshoot: number, dimension: number, constant = 0.55): number {
   if (dimension <= 0) return 0
@@ -186,23 +187,24 @@ export function rubberband(overshoot: number, dimension: number, constant = 0.55
 }
 
 /**
- * Скорость по недавней истории точек, px/с.
+ * Velocity from the recent history of points, px/s.
  *
- * Считается по окну последних событий, а не по двум последним точкам: одиночная дельта
- * шумит (палец дрожит, кадры приходят неравномерно), и на ней флик то срабатывает, то нет.
+ * Computed over a window of the latest events rather than the last two points: a single delta
+ * is noisy (the finger trembles, frames arrive unevenly), and a flick on it sometimes
+ * triggers and sometimes not.
  */
 export function velocityFrom(history: { position: number; time: number }[]): number {
   if (history.length < 2) return 0
   const last = history[history.length - 1]!
-  // Берём точку не старше 100 мс: за более длинное окно скорость размазывается и
-  // резкое движение в самом конце жеста теряется.
+  // Take a point no older than 100 ms: over a longer window the velocity smears and a sharp
+  // movement at the very end of the gesture is lost.
   const first = history.find((p) => last.time - p.time <= 100) ?? history[0]!
   const dt = last.time - first.time
   if (dt <= 0) return 0
   return ((last.position - first.position) / dt) * 1000
 }
 
-/** Пользователь просил меньше движения — пружину заменяем мгновенным переходом. */
+/** The user asked for less motion: replace the spring with an instant transition. */
 export function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || !window.matchMedia) return false
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches

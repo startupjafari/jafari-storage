@@ -1,30 +1,31 @@
 import type { Ref, RefCallback } from 'react'
 
-// Окно вырастает из того, на что нажали (как в iOS и Telegram): кнопка «Удалить» — из
-// кнопки, плитка — из плитки, и уходит обратно туда же. Так видно, откуда окно и куда
-// вернётся фокус.
+// The window grows out of whatever was pressed (as in iOS and Telegram): a "Delete" button
+// opens the window from the button, a tile from the tile, and it returns to the same place on
+// close. This shows where the window came from and where focus will go back to.
 //
-// Как это устроено. Все окна системы (`Modal`, `Dialog`, `AlertDialog`, `PromptDialog`,
-// а значит и `useConfirm`) въезжают кейфреймами tw-animate-css: стартовый сдвиг и масштаб
-// берутся из переменных `--tw-enter-translate-*` и `--tw-enter-scale`, финальный при уходе —
-// из `--tw-exit-*`. Окно стоит по центру экрана, поэтому достаточно в момент появления
-// записать в эти переменные «где был элемент относительно центра» — и вход начинается
-// с элемента, а уход в него возвращается. Ни замеров на каждом кадре, ни своей анимации.
+// How it works. All windows in the system (`Modal`, `Dialog`, `AlertDialog`, `PromptDialog`,
+// and therefore `useConfirm`) enter via tw-animate-css keyframes: the start offset and scale
+// come from the `--tw-enter-translate-*` and `--tw-enter-scale` variables, and the end state
+// on exit from `--tw-exit-*`. The window sits at the centre of the screen, so it is enough to
+// write "where the element was relative to the centre" into these variables when it appears:
+// the entrance starts from the element and the exit returns into it. No per-frame measuring,
+// no custom animation.
 //
-// Откуда известен элемент. Один слушатель на весь документ (в фазе захвата) запоминает,
-// куда нажали последним: ближайший интерактивный элемент под пальцем, а без него — точку
-// нажатия. Окно, открытое не по нажатию (через секунды, по таймеру, по событию сокета),
-// берёт обычный вход из центра: запись считается свежей недолго.
+// How the element is known. A single document-wide listener (in the capture phase) remembers
+// the last press: the nearest interactive element under the pointer, or the press point if
+// there is none. A window opened without a press (seconds later, by a timer, by a socket
+// event) gets the normal entrance from the centre: a record counts as fresh only briefly.
 //
-// Уменьшенное движение: глобальное правило в globals.css гасит эти переменные `!important`,
-// остаётся кроссфейд — инлайн-стиль без `!important` его не перебивает.
+// Reduced motion: the global rule in globals.css zeroes these variables with `!important`,
+// leaving a crossfade; an inline style without `!important` does not override it.
 
-/** Что считаем «элементом, на который нажали»: окно растёт из него целиком, а не из точки. */
+/** What counts as the "pressed element": the window grows from all of it, not from a point. */
 const INTERACTIVE =
   'button, a[href], [role="button"], [role="menuitem"], [role="tab"], [role="option"], summary, label, input, select'
-/** Окно, открытое позже этого после нажатия, — не ответ на него: вход обычный. */
+/** A window opened later than this after a press is not a response to it: normal entrance. */
 const FRESH_MS = 1000
-/** Пределы стартового масштаба: из иконки окно не начинается точкой, из плитки — не в полный рост. */
+/** Start-scale limits: an icon never starts the window as a dot, a tile never at full size. */
 const MIN_SCALE = 0.15
 const MAX_SCALE = 0.6
 
@@ -38,8 +39,9 @@ interface Origin {
 let last: Origin | null = null
 let installed = false
 /**
- * Узлы, которым старт уже записан. Ref-колбэк зовётся на каждом ререндере окна, а точку
- * входа решает только первое появление: нажатие внутри окна не должно перенацеливать уход.
+ * Nodes whose start is already recorded. The ref callback runs on every re-render of the
+ * window, but only the first appearance decides the entry point: a press inside the window
+ * must not retarget the exit.
  */
 const configured = new WeakSet<HTMLElement>()
 
@@ -51,7 +53,7 @@ function remember(el: Element | null, x: number, y: number): void {
       : { x, y, width: 0, at: performance.now() }
 }
 
-/** Повесить слушатели нажатий один раз на документ. Повторный вызов ничего не делает. */
+/** Attach the press listeners once to the document. Calling it again does nothing. */
 export function installModalOriginTracker(): void {
   if (installed || typeof document === 'undefined') return
   installed = true
@@ -63,7 +65,7 @@ export function installModalOriginTracker(): void {
     },
     true,
   )
-  // С клавиатуры окно открывают Enter или пробелом на элементе в фокусе — растём из него.
+  // From the keyboard a window opens with Enter or Space on the focused element: grow from it.
   document.addEventListener(
     'keydown',
     (e) => {
@@ -77,7 +79,7 @@ export function installModalOriginTracker(): void {
   )
 }
 
-/** Записать в узел окна старт и финиш анимации от последнего нажатия (если оно свежее). */
+/** Write the animation start and end into the window node from the last press (if fresh). */
 function applyOrigin(node: HTMLElement): void {
   if (configured.has(node)) return
   configured.add(node)
@@ -96,8 +98,8 @@ function applyOrigin(node: HTMLElement): void {
 }
 
 /**
- * Ref для контента окна: при появлении узла окно настраивается расти из нажатого элемента.
- * Чужой ref (если окну его передали) получает узел как обычно.
+ * Ref for the window content: when the node appears, the window is set up to grow from the
+ * pressed element. A foreign ref (if one was passed to the window) receives the node as usual.
  */
 export function modalOriginRef<T extends HTMLElement>(ref?: Ref<T>): RefCallback<T> {
   return (node) => {
@@ -107,7 +109,7 @@ export function modalOriginRef<T extends HTMLElement>(ref?: Ref<T>): RefCallback
   }
 }
 
-// Слушатель нужен с первого нажатия, а не с первого открытого окна: модуль окна часто
-// грузится отдельным чанком уже после клика. Поэтому подключение — побочным эффектом
-// импорта, а оболочка импортирует модуль заранее (app/providers.tsx).
+// The listener is needed from the first press, not from the first opened window: the window
+// module is often loaded as a separate chunk after the click. So it is installed as a side
+// effect of the import, and the shell imports the module early (app/providers.tsx).
 if (typeof document !== 'undefined') installModalOriginTracker()

@@ -2,7 +2,7 @@ import { useI18n } from 'shared/i18n'
 import { ShieldAlert } from 'lucide-react'
 import { StatusScreen } from './status-screen'
 
-// Экран 403 (недостаточно прав по роли).
+// 403 screen (insufficient permissions for the role).
 export function Forbidden() {
   const { t } = useI18n()
   return (

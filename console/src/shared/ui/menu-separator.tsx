@@ -1,20 +1,21 @@
 import { cn } from '../lib/utils'
 
 /**
- * Линия между группами пунктов меню. Та же, что у `DropdownMenuSeparator`, — для меню,
- * собранных без Radix (контекстные меню строк, сообщений, «три точки» в шапках).
+ * A line between groups of menu items. The same as `DropdownMenuSeparator` — for menus
+ * built without Radix (row context menus, message menus, "three dots" in headers).
  *
- * Главное её место — перед опасными пунктами. Правило для всех меню продукта: красные
- * действия (удалить, заблокировать, выйти) стоят в самом конце и отделены линией, чтобы
- * до них не доходили случайным движением вниз по списку.
+ * Its main place is before dangerous items. A rule for every menu in the product: red
+ * actions (delete, block, sign out) go last and are separated by a line, so they aren't
+ * reached by an accidental move down the list.
  */
 export function MenuSeparator({ className }: { className?: string }) {
   return <div role="separator" className={cn('my-1 h-px shrink-0 bg-border', className)} />
 }
 
 /**
- * Делит пункты меню на обычные и опасные (`danger`), не меняя порядок внутри групп.
- * Меню рисует сначала `safe`, потом — если обе группы непусты — `MenuSeparator` и `danger`.
+ * Splits menu items into regular and dangerous (`danger`), keeping the order within groups.
+ * The menu renders `safe` first, then — if both groups are non-empty — `MenuSeparator` and
+ * `danger`.
  */
 export function splitDanger<T extends { danger?: boolean }>(
   items: T[],

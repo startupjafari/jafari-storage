@@ -12,18 +12,18 @@ const ITEMS: SegmentedTabItem<Status>[] = [
 ]
 
 describe('SegmentedTabs', () => {
-  it('рисует кнопку на каждый раздел', () => {
+  it('renders a button for each section', () => {
     render(<SegmentedTabs items={ITEMS} value="new" onChange={vi.fn()} aria-label="Жалобы" />)
     expect(screen.getAllByRole('button')).toHaveLength(3)
   })
 
-  it('активный раздел помечен aria-pressed', () => {
+  it('the active section is marked aria-pressed', () => {
     render(<SegmentedTabs items={ITEMS} value="done" onChange={vi.fn()} />)
     expect(screen.getByRole('button', { name: 'Решены' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('button', { name: /Новые/ })).toHaveAttribute('aria-pressed', 'false')
   })
 
-  it('клик отдаёт значение раздела', async () => {
+  it('a click passes the section value', async () => {
     const user = userEvent.setup()
     const onChange = vi.fn()
     render(<SegmentedTabs items={ITEMS} value="new" onChange={onChange} />)
@@ -31,15 +31,15 @@ describe('SegmentedTabs', () => {
     expect(onChange).toHaveBeenCalledExactlyOnceWith('done')
   })
 
-  it('счётчик показывается только при непустом значении', () => {
+  it('the counter is shown only for a non-empty value', () => {
     render(<SegmentedTabs items={ITEMS} value="new" onChange={vi.fn()} />)
-    // count: 3 → виден; count: 0 и отсутствующий count → скрыты.
+    // count: 3 → visible; count: 0 and a missing count → hidden.
     expect(screen.getByRole('button', { name: /^Новые\s?3$/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Все' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Решены' })).toBeInTheDocument()
   })
 
-  it('большой счётчик обрезается до 99+', () => {
+  it('a large counter is capped at 99+', () => {
     render(
       <SegmentedTabs
         items={[{ value: 'new', label: 'Новые', count: 150 }]}
@@ -50,7 +50,7 @@ describe('SegmentedTabs', () => {
     expect(screen.getByRole('button', { name: /^Новые\s?99\+$/ })).toBeInTheDocument()
   })
 
-  it('группа доступна по имени', () => {
+  it('the group is accessible by name', () => {
     render(<SegmentedTabs items={ITEMS} value="new" onChange={vi.fn()} aria-label="Жалобы" />)
     expect(screen.getByRole('group', { name: 'Жалобы' })).toBeInTheDocument()
   })

@@ -4,16 +4,16 @@ import { Tabs as TabsPrimitive } from 'radix-ui'
 import { useScrollRow } from 'shared/lib/use-scroll-row'
 import { cn } from 'shared/lib/utils'
 
-// Единый Tabs (radix-ui) в визуальном языке StudentHub — том же, что у SegmentedTabs:
-// видимая дорожка `bg-muted/50` и «приподнятая» активная вкладка `bg-background`.
-// Вариант без дорожки (одна подсветка `bg-primary/10`) пробовали и откатили: на
-// поверхности шапки `bg-sidebar` такие табы почти не читались.
-// На мобильном список вкладок скроллится.
+// A unified Tabs (radix-ui) in the StudentHub visual language — the same as SegmentedTabs:
+// a visible `bg-muted/50` track and a "raised" active tab `bg-background`.
+// A variant without a track (a single `bg-primary/10` highlight) was tried and rolled back: on
+// the `bg-sidebar` header surface such tabs were barely readable.
+// On mobile the tab list scrolls.
 const Tabs = TabsPrimitive.Root
 
 function TabsList({ className, style, ...props }: React.ComponentProps<typeof TabsPrimitive.List>) {
-  // Длинный список вкладок тянется мышью, у краёв затухает и знает, что прокручивается
-  // (shared/lib/use-scroll-row). На тач-экране прокрутка нативная.
+  // A long tab list is dragged with the mouse, fades at the edges, and signals that it scrolls
+  // (shared/lib/use-scroll-row). On a touch screen scrolling is native.
   const row = useScrollRow<HTMLDivElement>()
   return (
     <TabsPrimitive.List

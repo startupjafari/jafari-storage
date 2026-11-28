@@ -3,9 +3,9 @@ import * as React from 'react'
 import { cn } from 'shared/lib/utils'
 import { AREA_SIZE, type ControlSize } from './control-size'
 
-// Системная textarea в стиле Input: то же скругление, границы, hover и «дышащий»
-// синий фокус. Размер из общей шкалы контролов задаёт минимальную высоту и отступы,
-// дальше высота растёт по содержимому (rows/className), не мешая ресайзу.
+// System textarea in the style of Input: the same rounding, borders, hover and "breathing"
+// blue focus. The size from the shared control scale sets the minimum height and padding,
+// after that the height grows with the content (rows/className), without blocking resizing.
 function Textarea({
   className,
   size = 'md',

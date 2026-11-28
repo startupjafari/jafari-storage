@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { setLocale } from 'shared/i18n'
 import { TablePagination, TableSkeletonRows, nextSort, pageItems, sortRows } from './table'
 
-// Берём настоящие ru-строки, а не заглушки: тест заодно ловит пропавший ключ.
+// We use the real ru strings, not stubs: the test also catches a missing key.
 function renderPagination(props: {
   page: number
   total: number
@@ -20,31 +20,31 @@ function renderPagination(props: {
 }
 
 describe('pageItems', () => {
-  it('мало страниц — все номера подряд', () => {
+  it('few pages: all numbers in a row', () => {
     expect(pageItems(1, 4)).toEqual([1, 2, 3, 4])
   })
 
-  it('много страниц — первая, окно вокруг текущей, последняя и пропуски', () => {
+  it('many pages: the first, a window around the current, the last, and gaps', () => {
     expect(pageItems(7, 20)).toEqual([1, 'gap', 6, 7, 8, 'gap', 20])
   })
 
-  it('у краёв пропуск только с одной стороны', () => {
+  it('near the edges the gap is on one side only', () => {
     expect(pageItems(2, 20)).toEqual([1, 2, 3, 'gap', 20])
     expect(pageItems(20, 20)).toEqual([1, 'gap', 19, 20])
   })
 
-  it('одна страница — один номер, без дублей', () => {
+  it('one page: one number, no duplicates', () => {
     expect(pageItems(1, 1)).toEqual([1])
   })
 })
 
 describe('nextSort', () => {
-  it('новая колонка сортируется по возрастанию', () => {
+  it('a new column sorts ascending', () => {
     expect(nextSort(null, 'name')).toEqual({ key: 'name', dir: 'asc' })
     expect(nextSort({ key: 'email', dir: 'desc' }, 'name')).toEqual({ key: 'name', dir: 'asc' })
   })
 
-  it('повторные клики: asc → desc → без сортировки', () => {
+  it('repeated clicks: asc → desc → no sorting', () => {
     expect(nextSort({ key: 'name', dir: 'asc' }, 'name')).toEqual({ key: 'name', dir: 'desc' })
     expect(nextSort({ key: 'name', dir: 'desc' }, 'name')).toBeNull()
   })
@@ -59,28 +59,28 @@ describe('sortRows', () => {
   const value = (r: (typeof rows)[number], key: string): unknown =>
     key === 'name' ? r.name : key === 'score' ? r.score : r.note
 
-  it('без сортировки возвращает исходный порядок тем же массивом', () => {
+  it('without sorting returns the original order as the same array', () => {
     expect(sortRows(rows, null, value)).toBe(rows)
   })
 
-  it('числа сравниваются как числа, а не как строки', () => {
+  it('numbers compare as numbers, not as strings', () => {
     expect(sortRows(rows, { key: 'score', dir: 'asc' }, value).map((r) => r.id)).toEqual([3, 1, 2])
   })
 
-  it('строки — с учётом чисел внутри: «Группа 2» раньше «Группа 10»', () => {
+  it('strings account for embedded numbers: group 2 comes before group 10', () => {
     expect(sortRows(rows, { key: 'name', dir: 'asc' }, value).map((r) => r.id)).toEqual([3, 2, 1])
   })
 
-  it('направление desc переворачивает порядок', () => {
+  it('the desc direction reverses the order', () => {
     expect(sortRows(rows, { key: 'score', dir: 'desc' }, value).map((r) => r.id)).toEqual([2, 1, 3])
   })
 
-  it('пустые значения уходят в конец при любом направлении', () => {
+  it('empty values go last in either direction', () => {
     expect(sortRows(rows, { key: 'note', dir: 'asc' }, value).map((r) => r.id)).toEqual([2, 1, 3])
     expect(sortRows(rows, { key: 'note', dir: 'desc' }, value)[0]!.id).toBe(2)
   })
 
-  it('исходный массив не мутируется', () => {
+  it('the source array is not mutated', () => {
     const copy = [...rows]
     sortRows(rows, { key: 'score', dir: 'asc' }, value)
     expect(rows).toEqual(copy)
@@ -88,18 +88,18 @@ describe('sortRows', () => {
 })
 
 describe('TablePagination', () => {
-  it('считает число страниц по total и limit', () => {
+  it('computes the page count from total and limit', () => {
     renderPagination({ page: 1, total: 57, limit: 20 })
     expect(screen.getByText('57 строк · Страница 1 из 3')).toBeInTheDocument()
   })
 
-  it('на первой странице «назад» недоступна, на последней — «вперёд»', () => {
+  it('on the first page "back" is unavailable, on the last "forward" is', () => {
     renderPagination({ page: 1, total: 40, limit: 20 })
     expect(screen.getByRole('button', { name: 'Предыдущая страница' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Следующая страница' })).toBeEnabled()
   })
 
-  it('стрелка «вперёд» переводит на следующую страницу', async () => {
+  it('the "forward" arrow moves to the next page', async () => {
     const user = userEvent.setup()
     const { onPageChange } = renderPagination({ page: 2, total: 100, limit: 20 })
 
@@ -107,22 +107,22 @@ describe('TablePagination', () => {
     expect(onPageChange).toHaveBeenCalledExactlyOnceWith(3)
   })
 
-  it('страница за пределами выборки прижимается к последней', () => {
-    // Так бывает после сужения фильтра: страница в состоянии осталась прежней.
+  it('a page beyond the selection is clamped to the last one', () => {
+    // This happens after a filter is narrowed: the page in state stayed the same.
     const { onPageChange } = renderPagination({ page: 9, total: 57, limit: 20 })
     expect(screen.getByText('57 строк · Страница 3 из 3')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Следующая страница' })).toBeDisabled()
-    // И сам экран переводится туда: иначе запрос уходит за несуществующей страницей, и
-    // таблица над подвалом пуста.
+    // The screen itself is moved there too: otherwise the request goes for a nonexistent page,
+    // and the table above the footer is empty.
     expect(onPageChange).toHaveBeenCalledWith(3)
   })
 
-  it('пока итог неизвестен (total 0), страницу не трогает', () => {
+  it('while the total is unknown (total 0), leaves the page alone', () => {
     const { onPageChange } = renderPagination({ page: 4, total: 0, limit: 20 })
     expect(onPageChange).not.toHaveBeenCalled()
   })
 
-  it('номер страницы открывает именно её, текущая помечена aria-current', async () => {
+  it('a page number opens exactly that page, the current one is marked aria-current', async () => {
     const user = userEvent.setup()
     const { onPageChange } = renderPagination({ page: 2, total: 100, limit: 20 })
 
@@ -134,7 +134,7 @@ describe('TablePagination', () => {
     expect(onPageChange).toHaveBeenCalledExactlyOnceWith(5)
   })
 
-  it('размер страницы показан селектором, только если варианты переданы', () => {
+  it('page size is shown as a selector only if options are passed', () => {
     setLocale('ru', false)
     const { unmount } = render(
       <TablePagination page={1} total={57} limit={20} onPageChange={vi.fn()} />,
@@ -150,29 +150,29 @@ describe('TablePagination', () => {
       onLimitChange: vi.fn(),
     })
     expect(screen.getByText('На странице')).toBeInTheDocument()
-    // Выбранный размер виден на кнопке селектора, а страниц при 100 строках — одна.
+    // The selected size is visible on the selector button, and with 100 rows there is one page.
     expect(screen.getByRole('combobox')).toHaveTextContent('100')
     expect(screen.getByText('57 строк · Страница 1 из 1')).toBeInTheDocument()
   })
 
-  it('пустая выборка — «1 из 1», а не «0 из 0»', () => {
+  it('an empty selection reads "1 of 1", not "0 of 0"', () => {
     renderPagination({ page: 1, total: 0, limit: 20 })
     expect(screen.getByText('0 строк · Страница 1 из 1')).toBeInTheDocument()
   })
 })
 
-// ── Скелетон строк ───────────────────────────────────────────────────────────
+// ── Row skeleton ─────────────────────────────────────────────────────────────
 
 const TABLE_H = 800
 const HEAD_H = 40
 const ROW_H = 33
 
 /**
- * jsdom не считает раскладку: все размеры нулевые. Подменяем ровно те метрики,
- * которые читает скелетон, и воспроизводим сломанное состояние: у `tbody` высота
- * нулевая (в режиме `Table fill` тело — flex-элемент, и до раскладки родителя это
- * реальное значение), а таблица уже растянута карточкой. Пока счёт шёл по `tbody`,
- * скелетон залипал на восьми строках и оставлял под собой пустоту.
+ * jsdom doesn't compute layout: all sizes are zero. We stub exactly the metrics the skeleton
+ * reads and reproduce the broken state: `tbody` has zero height (in `Table fill` mode the body
+ * is a flex item, and before the parent's layout this is a real value), while the table is
+ * already stretched by the card. While the count was based on `tbody`, the skeleton stuck at
+ * eight rows and left emptiness below it.
  */
 function stubLayout(): () => void {
   const offset = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')
@@ -205,7 +205,7 @@ function stubLayout(): () => void {
 }
 
 describe('TableSkeletonRows', () => {
-  it('заполняет строками всю высоту таблицы, а не первые восемь', () => {
+  it('fills the whole table height with rows, not just the first eight', () => {
     const restore = stubLayout()
     try {
       const { container } = render(
@@ -220,7 +220,7 @@ describe('TableSkeletonRows', () => {
           </tbody>
         </table>,
       )
-      // Свободная высота — таблица минус шапка; строка целиком или её нет.
+      // Free height is the table minus the header; a row fits whole or not at all.
       const expected = Math.floor((TABLE_H - HEAD_H) / ROW_H)
       expect(expected).toBeGreaterThan(8)
       expect(container.querySelectorAll('tbody > tr')).toHaveLength(expected)
@@ -229,7 +229,7 @@ describe('TableSkeletonRows', () => {
     }
   })
 
-  it('строк ровно столько, сколько колонок задано, и колонки не разъезжаются', () => {
+  it('there are exactly as many cells as columns set, and the columns do not drift apart', () => {
     const restore = stubLayout()
     try {
       const { container } = render(
@@ -241,8 +241,8 @@ describe('TableSkeletonRows', () => {
       )
       const firstRow = container.querySelector('tbody > tr')
       expect(firstRow?.querySelectorAll('td')).toHaveLength(3)
-      // Класс видимости колонки доезжает до ячейки скелетона: во время загрузки
-      // ячеек не должно быть больше, чем в шапке.
+      // The column's visibility class reaches the skeleton cell: while loading there must be
+      // no more cells than in the header.
       expect(firstRow?.querySelectorAll('td')[2]).toHaveClass('hidden')
     } finally {
       restore()

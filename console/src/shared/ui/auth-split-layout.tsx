@@ -4,25 +4,26 @@ import { cn } from '../lib/utils'
 import { MeshBrandPanel } from './mesh-brand-panel'
 
 export interface AuthSplitLayoutProps {
-  /** Текст брендовой панели — свой у входа, заявки вуза и работодателя. */
+  /** Brand panel text — separate for sign-in, university application and employer signup. */
   title: string
   subtitle: string
   copyright: string
-  /** Ширина карточки: `xl` — для форм с парными полями, на `md` они складываются в столбец. */
+  /** Card width: `xl` is for forms with paired fields, which stack into a column on `md`. */
   width?: 'md' | 'xl'
   children: ReactNode
 }
 
 /**
- * Split-экран без сессии: вход, регистрация, заявка вуза, регистрация работодателя.
- * Слева брендовая панель (скрыта на мобильном), справа — форма в карточке.
+ * Split screen without a session: sign-in, signup, university application, employer signup.
+ * Brand panel on the left (hidden on mobile), form in a card on the right.
  *
- * Экран полноэкранный и сам не прокручивается: панель стоит на месте всегда, а длинная
- * форма (регистрация, заявка) прокручивается внутри правой колонки. Раньше уезжала вся
- * страница вместе с панелью, и под ней открывалась пустая полоса.
+ * The screen is full-height and doesn't scroll itself: the panel always stays in place, while
+ * a long form (signup, application) scrolls inside the right column. Previously the whole
+ * page scrolled along with the panel, exposing an empty strip below it.
  *
- * Форма короче экрана — по центру колонки; длиннее — от верха с отступами, а не
- * центрированием: отцентрированная, она уходила бы первым полем под верхний край.
+ * A form shorter than the screen is centered in the column; a longer one starts at the top
+ * with padding rather than being centered: a centered one would push its first field
+ * above the top edge.
  */
 export function AuthSplitLayout({
   title,
@@ -35,8 +36,8 @@ export function AuthSplitLayout({
     <div className="flex h-dvh overflow-hidden">
       <MeshBrandPanel title={title} subtitle={subtitle} copyright={copyright} />
 
-      {/* Сетка точек (мобильный) лежит на неподвижном `main`, а прокручивается слой над ней —
-          точки не уезжают вместе с формой. */}
+      {/* The dot grid (mobile) sits on the fixed `main`, and the layer above it scrolls —
+          the dots don't move with the form. */}
       <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
         <div className="auth-dots lg:hidden" aria-hidden />
         <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain p-6">

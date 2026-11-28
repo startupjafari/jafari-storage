@@ -4,27 +4,30 @@ import { useI18n } from 'shared/i18n'
 import { Copy } from 'lucide-react'
 import { toast } from 'sonner'
 
-// Подсказка у обрезанного текста — во всём приложении одним обработчиком.
+// A hint on truncated text — across the whole app with a single handler.
 //
-// Текст с многоточием (`truncate`, `line-clamp-*`, любой `text-overflow: ellipsis`) на
-// наведении мыши или фокусе показывает полный текст с кнопкой «Копировать» — как
-// `TableText` в таблицах. Подсказка только у реально обрезанного: на каждой строке она
-// мешала бы. Отдельный компонент на каждое из трёх сотен мест — то же поведение, но
-// новое место снова оставалось бы без подсказки; здесь его подхватывает само.
+// Text with an ellipsis (`truncate`, `line-clamp-*`, any `text-overflow: ellipsis`) shows the
+// full text with a "Copy" button on mouse hover or focus — like
+// `TableText` in tables. The hint appears only on actually truncated text: on every row it
+// would be a nuisance. A separate component at each of the three hundred places — same behavior,
+// but a new place would again be left without a hint; here it is picked up automatically.
 //
-// Монтируется один раз в providers. Своя подсказка у элемента (TableText) или нежелание
-// её видеть — `data-overflow-hint="off"` на нём или предке. Касание не обрабатываем:
-// наведения на телефоне нет, а долгое нажатие занято системным выделением.
+// Mounted once in providers. An element with its own hint (TableText), or one that shouldn't
+// have it, uses `data-overflow-hint="off"` on itself or an ancestor. Touch isn't handled:
+// there is no hover on a phone, and a long press is taken by system text selection.
 
-/** Пауза перед показом, мс: как у остальных подсказок (TooltipProvider). */
+/** Delay before showing, ms: like the other hints (TooltipProvider). */
 const SHOW_DELAY = 200
-/** Пауза перед скрытием, мс: успеть довести курсор до кнопки «Копировать». */
+/** Delay before hiding, ms: time to move the cursor to the "Copy" button. */
 const HIDE_DELAY = 150
-/** Сколько после прокрутки не искать обрезанный текст под курсором, мс. */
+/** How long after scrolling not to look for truncated text under the cursor, ms. */
 const SCROLL_QUIET = 150
-/** Сколько предков проверять от элемента под курсором: курсор бывает на вложенном span. */
+/**
+ * How many ancestors to check from the element under the cursor: the cursor may be on a nested
+ * span.
+ */
 const MAX_DEPTH = 4
-/** Отступ подсказки от текста и от краёв окна, px. */
+/** Offset of the hint from the text and from the window edges, px. */
 const GAP = 6
 const EDGE = 8
 
@@ -34,8 +37,8 @@ interface Hint {
 }
 
 /**
- * Как обрезается текст элемента: в строку (`text-overflow: ellipsis`), по числу строк
- * (`line-clamp`) или никак.
+ * How an element's text is truncated: to a line (`text-overflow: ellipsis`), by number of
+ * lines (`line-clamp`), or not at all.
  */
 function clipKind(style: CSSStyleDeclaration): 'line' | 'lines' | null {
   if (style.textOverflow === 'ellipsis') return 'line'
@@ -43,14 +46,14 @@ function clipKind(style: CSSStyleDeclaration): 'line' | 'lines' | null {
   return clamp && clamp !== 'none' ? 'lines' : null
 }
 
-/** Ближайший обрезанный элемент от `start` вверх, если подсказка ему положена. */
+/** The nearest truncated element from `start` upward, if it deserves a hint. */
 function findClipped(start: Element | null): HTMLElement | null {
   let el = start instanceof HTMLElement ? start : (start?.parentElement ?? null)
   for (let depth = 0; el && depth < MAX_DEPTH; depth++, el = el.parentElement) {
     if (el.matches('input, textarea, select, [contenteditable="true"]')) return null
     const kind = clipKind(getComputedStyle(el))
     if (!kind) continue
-    // Многоточие задано, но текст влез — подсказка не нужна, и выше искать незачем.
+    // An ellipsis is set but the text fits — no hint needed, and no reason to look higher.
     const clipped =
       kind === 'line' ? el.scrollWidth > el.clientWidth + 1 : el.scrollHeight > el.clientHeight + 1
     if (!clipped || el.closest('[data-overflow-hint="off"]')) return null
@@ -98,9 +101,9 @@ export function OverflowHint() {
     const inHint = (node: EventTarget | null): boolean =>
       node instanceof Node && !!box.current?.contains(node)
 
-    // Прокрутка колесом двигает текст под неподвижным курсором, и pointerover летит на каждый
-    // проехавший элемент — с getComputedStyle на каждом. Во время прокрутки и сразу после неё
-    // подсказка всё равно не нужна (scroll её прячет), поэтому такие события пропускаем.
+    // Wheel scrolling moves text under a stationary cursor, and pointerover fires for every
+    // element that passes by — with getComputedStyle on each. During scrolling and right after it
+    // the hint isn't needed anyway (scroll hides it), so we skip such events.
     let scrolledAt = 0
     const onScroll = (): void => {
       scrolledAt = performance.now()
@@ -116,7 +119,7 @@ export function OverflowHint() {
     const onFocus = (e: FocusEvent): void => {
       if (inHint(e.target)) return
       const node = e.target as Element
-      // Фокус обычно на ссылке, а обрезан вложенный текст.
+      // Focus is usually on a link, while the nested text is truncated.
       const el =
         findClipped(node) ?? findClipped(node.querySelector?.('.truncate, [class*="line-clamp-"]'))
       if (el) scheduleShow(el)
@@ -133,7 +136,7 @@ export function OverflowHint() {
     document.addEventListener('focusin', onFocus, true)
     document.addEventListener('keydown', onKey, true)
     document.addEventListener('pointerdown', onDown, true)
-    // Текст уехал из-под подсказки — она уже не про то место.
+    // The text moved out from under the hint — it's no longer about that place.
     window.addEventListener('scroll', onScroll, true)
     window.addEventListener('resize', hide)
     return () => {
@@ -148,8 +151,8 @@ export function OverflowHint() {
     }
   }, [hide, scheduleHide, scheduleShow])
 
-  // Место считаем по готовому размеру подсказки: под текстом, а не влезает — над ним;
-  // по горизонтали — от начала текста, но не за краем окна.
+  // We position by the hint's final size: below the text, and if it doesn't fit — above it;
+  // horizontally — from the start of the text, but not past the window edge.
   useLayoutEffect(() => {
     const el = box.current
     if (!hint || !el) return

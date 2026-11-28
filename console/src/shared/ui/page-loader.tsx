@@ -1,29 +1,31 @@
 import { cn } from '../lib/utils'
 
 export interface PageLoaderProps {
-  /** Текст под спиннером. */
+  /** Text under the spinner. */
   label: string
-  /** Класс обёртки — задаёт высоту зоны центрирования (по умолчанию на всю высоту родителя). */
+  /**
+   * Wrapper class — sets the height of the centering zone (the parent's full height by default).
+   */
   className?: string
 }
 
-// Центрированный лоадер страницы: кольцо над подписью, по центру вертикали и горизонтали.
+// Centered page loader: a ring above a label, centered vertically and horizontally.
 //
-// Спиннер собран из двух окружностей, а не взят иконкой lucide: у `Loader2` дуга обрублена
-// под углом и «худеет» на изгибе — на пустом экране, где смотреть больше не на что, это
-// читается как кривая деталь. Здесь геометрия ровная: неподвижный след постоянной толщины
-// плюс четверть дуги с круглыми концами поверх него. Вращается весь svg, но след
-// симметричен, поэтому глаз видит одну едущую дугу в идеально круглом кольце.
+// The spinner is built from two circles rather than a lucide icon: `Loader2`'s arc is cut
+// at an angle and "thins" at the bend — on an empty screen, where there is nothing else to look at,
+// it reads as a crooked detail. Here the geometry is even: a static track of constant thickness
+// plus a quarter arc with round caps on top of it. The whole svg rotates, but the track is
+// symmetric, so the eye sees a single arc travelling in a perfectly round ring.
 export function PageLoader({ label, className }: PageLoaderProps) {
   return (
     <div
       role="status"
       aria-live="polite"
       className={cn(
-        // Проявление — с задержкой 150 мс и прозрачным до неё (`fill-mode-backwards`). Обычно
-        // экран готов раньше, и спиннер, мелькнувший на два кадра между двумя экранами,
-        // читался как мерцание; теперь короткая загрузка проходит незаметно, а долгая
-        // показывает лоадер как раньше. Задержка — не движение, reduced-motion её не снимает.
+        // Appears with a 150 ms delay and is transparent until then (`fill-mode-backwards`).
+        // Usually the screen is ready sooner, and a spinner flashing for two frames between two
+        // screens read as flicker; now a short load passes unnoticed, while a long one
+        // shows the loader as before. A delay isn't motion, reduced-motion doesn't remove it.
         'flex min-h-full flex-col items-center justify-center gap-3 animate-in fade-in-0 fill-mode-backwards delay-150 duration-(--motion-page)',
         className,
       )}

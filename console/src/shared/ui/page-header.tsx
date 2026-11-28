@@ -5,37 +5,37 @@ import { cn } from '../lib/utils'
 
 export interface PageHeaderProps {
   title: ReactNode
-  /** Подзаголовок под заголовком (мелкий, приглушённый). */
+  /** Subtitle under the title (small, muted). */
   subtitle?: ReactNode
-  /** Кнопка «назад» слева (детальные/вложенные страницы). */
+  /** "Back" button on the left (detail/nested pages). */
   onBack?: () => void
   backLabel?: string
-  /** Переключатель разделов — обычно `SegmentedTabs`. Стоит справа, перед действиями. */
+  /** Section switcher — usually `SegmentedTabs`. On the right, before the actions. */
   tabs?: ReactNode
   /**
-   * Длинная полоса выбора (например, камеры на стене). Стоит справа, перед действиями, и
-   * шире половины шапки не растёт: лишнее прокручивается по горизонтали, а не переносится.
+   * A long selection strip (e.g. cameras on a wall). On the right, before the actions, and
+   * it doesn't grow wider than half the header: the rest scrolls horizontally instead of wrapping.
    */
   nav?: ReactNode
-  /** Действия справа (кнопки, поиск, скачивание). */
+  /** Actions on the right (buttons, search, download). */
   actions?: ReactNode
   /**
-   * Растянуть шапку на всю ширину области контента, погасив внутренние отступы `main`
-   * (по умолчанию). Выключать там, где шапка стоит не на верхнем уровне страницы —
-   * например внутри колонки grid: отрицательные отступы вытащили бы её из колонки.
+   * Stretch the header to the full width of the content area, cancelling `main`'s inner padding
+   * (default). Turn off where the header isn't at the top level of the page —
+   * for example inside a grid column: negative margins would pull it out of the column.
    */
   bleed?: boolean
   className?: string
 }
 
-// Шапка страницы — самостоятельная горизонтальная полоса в том же визуальном языке,
-// что сайдбар: поверхность `bg-sidebar`, снизу разделительная линия. Внутри в одну
-// строку: [назад] [полоса] Заголовок(+описание) … справа: табы + действия.
+// The page header is a standalone horizontal strip in the same visual language
+// as the sidebar: a `bg-sidebar` surface, a divider line below. Inside, in one
+// row: [back] [strip] Title(+description) … on the right: tabs + actions.
 //
-// Полоса идёт вплотную к сайдбару и к верху области контента, без скругления и внешних
-// отступов. `main` в AppShell задаёт свой padding (p-4 / md:p-6 + safe-area сверху),
-// поэтому шапка гасит его отрицательными margin'ами — значения обязаны совпадать с main.
-// Оформление задаётся здесь одним местом: все страницы уже используют PageHeader.
+// The strip runs flush against the sidebar and the top of the content area, with no rounding or
+// outer margins. `main` in AppShell sets its own padding (p-4 / md:p-6 + safe-area on top),
+// so the header cancels it with negative margins — the values must match main.
+// The styling is defined here in one place: all pages already use PageHeader.
 export function PageHeader({
   title,
   subtitle,
@@ -51,8 +51,8 @@ export function PageHeader({
     <header
       className={cn(
         'flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border bg-sidebar px-4 py-2 md:px-6',
-        // Значения зеркалят padding `main`: p-4 / md:p-6 по бокам и
-        // pt-[calc(1rem+env(safe-area-inset-top))] / md:pt-6 сверху.
+        // The values mirror `main`'s padding: p-4 / md:p-6 on the sides and
+        // pt-[calc(1rem+env(safe-area-inset-top))] / md:pt-6 on top.
         bleed && 'mt-[calc(-1rem-env(safe-area-inset-top))] -mx-4 md:-mx-6 md:-mt-6',
         className,
       )}
@@ -70,12 +70,12 @@ export function PageHeader({
         </Button>
       )}
       <div className="flex min-w-0 items-center gap-3">
-        {/* Вертикальная полоса вместо иконки раздела: та же опора для заголовка, но без
-            картинки, которая на каждой странице своя и спорит с иконкой того же раздела
-            в сайдбаре. */}
+        {/* A vertical strip instead of a section icon: the same anchor for the title, but without
+            an image, which differs on every page and competes with the icon of the same section
+            in the sidebar. */}
         <span className="h-8 w-1 shrink-0 rounded-full bg-primary" aria-hidden />
-        {/* `leading-tight` — полоса шапки не должна расти: с обычной высотой строки
-            заголовок с подзаголовком добавляют к ней лишние ~6 px. */}
+        {/* `leading-tight` — the header strip must not grow: with the normal line height
+            a title with a subtitle adds an extra ~6 px to it. */}
         <div className="min-w-0">
           <h1 className="truncate text-lg leading-tight font-bold">{title}</h1>
           {subtitle && (
@@ -83,23 +83,25 @@ export function PageHeader({
           )}
         </div>
       </div>
-      {/* На телефоне полоса уходит отдельной строкой под заголовок. На широком экране —
-          в строку справа, по ширине своих плашек, но не шире половины шапки: заголовку
-          остаётся место, а длинный список прокручивается. Короткая полоса просто прижата
-          вправо. */}
+      {/* On a phone the strip goes on a separate row under the title. On a wide screen —
+          in the row on the right, as wide as its pills, but no wider than half the header: the
+          title keeps its room, and a long list scrolls. A short strip is simply pushed
+          to the right. */}
       {nav && (
         <div className="order-last -mx-4 w-[calc(100%+2rem)] min-w-0 overflow-x-auto px-4 md:order-none md:mx-0 md:ml-auto md:w-auto md:max-w-1/2 md:px-0">
           {nav}
         </div>
       )}
-      {/* Табы и действия — одна правая зона: полоса читается как «слева кто я, справа чем
-          управляю». `max-w-full` + `flex-wrap`: набор из табов, поиска и кнопки не влезает
-          в строку на телефоне — он переносится внутри шапки, а не вылезает за её край. */}
+      {/* Tabs and actions are one right-hand zone: the strip reads as "on the left who I am, on the
+          right what I control". `max-w-full` + `flex-wrap`: a set of tabs, search and a button
+          doesn't fit in a row on a phone — it wraps inside the header instead of sticking out
+          past its edge. */}
       {(tabs || actions) && (
         <div
           className={cn(
             'flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2',
-            // С полосой выбора вправо прижимает она — второй `ml-auto` поделил бы место пополам.
+            // With a selection strip, it pushes right — a second `ml-auto` would split the space in
+            // half.
             nav ? 'md:ml-0 ml-auto' : 'ml-auto',
           )}
         >

@@ -1,28 +1,29 @@
 import { useCallback, useSyncExternalStore } from 'react'
 
 /**
- * Реактивный медиазапрос.
+ * A reactive media query.
  *
- * Через `useSyncExternalStore`, а не `useState` + `useEffect`: React обязан отрисовать при
- * гидрации ровно то же, что пришло с сервера. Прежняя версия читала `window.matchMedia`
- * синхронно в ленивом инициализаторе состояния — на широком экране первый клиентский рендер
- * получал `true` против серверного `false`, и React ронял «Hydration failed…», перерисовывая
- * поддерево целиком (в чатах это `<aside>` с деталями диалога).
+ * Via `useSyncExternalStore` rather than `useState` + `useEffect`: during hydration React
+ * must render exactly what came from the server. The previous version read `window.matchMedia`
+ * synchronously in a lazy state initializer: on a wide screen the first client render got
+ * `true` against the server's `false`, and React threw "Hydration failed...", re-rendering the
+ * whole subtree (in StudentHub chats, the `<aside>` with the conversation details).
  *
- * `getServerSnapshot` возвращает то же `false`, что и SSR, поэтому разметка совпадает.
- * Настоящее значение React забирает сразу после гидрации, до отрисовки кадра, — раскладка
- * не «мелькает», ради чего инициализатор и появился.
+ * `getServerSnapshot` returns the same `false` as SSR, so the markup matches. React picks up
+ * the real value right after hydration, before painting a frame, so the layout does not
+ * "flash", which is what the initializer was introduced for.
  */
 
-/** Стабильная ссылка: React сравнивает `getServerSnapshot` между рендерами. */
+/** Stable reference: React compares `getServerSnapshot` between renders. */
 const serverSnapshot = (): boolean => false
 
-// matchMedia есть не везде: старые вебвью и jsdom в тестах его не реализуют. Хук общий —
-// без проверки любой рендер его потребителя (табы, чаты, журнал) падал бы там целиком,
-// поэтому в таком окружении отдаём то же `false`, что и SSR: запрос просто не совпал.
+// matchMedia is not available everywhere: old webviews and jsdom in tests do not implement
+// it. The hook is shared, so without a check any render of its consumer (tabs, chats, log)
+// would crash there entirely; in such an environment we return the same `false` as SSR: the
+// query simply did not match.
 const supported = (): boolean => typeof window.matchMedia === 'function'
 
-/** Отписка для случая без `matchMedia`: подписываться было не на что. */
+/** Unsubscribe for the no-`matchMedia` case: there was nothing to subscribe to. */
 const noop = (): void => undefined
 
 export function useMediaQuery(query: string): boolean {

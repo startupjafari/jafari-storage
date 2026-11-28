@@ -1,31 +1,31 @@
 import { useEffect, useRef } from 'react'
 
 /**
- * Системная кнопка «назад» закрывает overlay, а не приложение.
+ * The system "back" button closes the overlay, not the app.
  *
- * В установленном PWA на Android «назад» из корня выходит из приложения целиком. Если
- * открыта модалка, которой нет в истории, жест закрывает всё — человек теряет экран
- * вместо того, чтобы закрыть окно. Поэтому на время жизни overlay кладём в историю
- * запись-пустышку (URL не меняется) и закрываемся по `popstate`.
+ * In an installed Android PWA, "back" from the root exits the whole app. If a modal that is
+ * not in the history is open, the gesture closes everything and the person loses the screen
+ * instead of closing the window. So for the lifetime of the overlay we push a placeholder
+ * entry into the history (the URL does not change) and close on `popstate`.
  *
- * Закрытие крестиком или Esc снимает запись обратно, иначе «назад» уводила бы на
- * пустой шаг. Если к моменту размонтирования верхняя запись уже не наша — значит из
- * окна ушли по ссылке, и трогать историю нельзя: `back()` отменил бы переход.
+ * Closing with the cross or Esc removes the entry again, otherwise "back" would lead to an
+ * empty step. If by the time of unmount the top entry is no longer ours, the user left the
+ * window via a link and the history must not be touched: `back()` would cancel the navigation.
  *
- * Снятие записи отложено на макрозадачу — из-за StrictMode. В dev (`reactStrictMode: true`)
- * React монтирует эффект дважды: setup → cleanup → setup, на том же экземпляре компонента.
- * Если снимать запись синхронно в cleanup, `history.back()` уходит в очередь браузера, а
- * `popstate` от него прилетает уже во ВТОРОЙ setup — тот вызывает `onClose`, и окно
- * закрывается в тот же кадр, в который открылось. Наружу это выглядит как «модалки не
- * открываются вообще». Отложенное снятие второй setup успевает отменить (таймер лежит в
- * `ref`, а он у повторно смонтированного экземпляра сохраняется), при настоящем закрытии
- * отменять некому — и запись снимается как раньше.
+ * Removing the entry is deferred to a macrotask because of StrictMode. In dev
+ * (`reactStrictMode: true`) React mounts the effect twice: setup, cleanup, setup, on the same
+ * component instance. If the entry were removed synchronously in cleanup, `history.back()`
+ * would go into the browser queue and its `popstate` would arrive during the SECOND setup,
+ * which calls `onClose`, and the window would close in the same frame it opened. From outside
+ * this looks like "modals do not open at all". The second setup manages to cancel the deferred
+ * removal (the timer lives in a `ref`, which is preserved for the remounted instance); on a
+ * real close there is nobody to cancel it, and the entry is removed as before.
  *
- * Окна бывают вложенными: из поста открывают пересылку или жалобу. `popstate` получают
- * все открытые окна сразу, а снятие записи вложенного окна (закрыли крестиком) — тоже
- * `popstate`. Раньше на него закрывался и пост под ним. Поэтому в записи лежит вся цепочка
- * открытых окон (`shOverlays`), и окно закрывается, только если его id в текущей записи
- * больше нет: «назад» снимает ровно верхнее окно, а родитель остаётся.
+ * Windows can be nested: from a post you open a forward or a report. `popstate` reaches all
+ * open windows at once, and removing the nested window's entry (closed with the cross) is
+ * also a `popstate`. Previously the post underneath closed on it too. So the entry holds the
+ * whole chain of open windows (`shOverlays`), and a window closes only if its id is no longer
+ * in the current entry: "back" removes exactly the top window and the parent stays.
  */
 
 type OverlayState = { shOverlay?: string; shOverlays?: string[] } | null
@@ -40,7 +40,7 @@ export function useBackClose(onClose: () => void): void {
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
 
-  // Живут дольше одного прогона эффекта: id нашей записи в истории и отложенное её снятие.
+  // These outlive a single effect run: the id of our history entry and its deferred removal.
   const idRef = useRef<string | null>(null)
   const undoRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -48,14 +48,14 @@ export function useBackClose(onClose: () => void): void {
     if (typeof window === 'undefined') return
 
     if (undoRef.current) {
-      // Повторный монтаж того же экземпляра: запись из прошлого setup ещё в истории —
-      // отменяем её снятие и переиспользуем, нового pushState не делаем.
+      // Remount of the same instance: the entry from the previous setup is still in the
+      // history, so cancel its removal and reuse it without a new pushState.
       clearTimeout(undoRef.current)
       undoRef.current = null
     } else {
       const id = `overlay-${++counter}`
       idRef.current = id
-      // Тем же URL: адресная строка и роут не меняются, меняется только длина истории.
+      // Same URL: the address bar and route do not change, only the history length does.
       window.history.pushState(
         { ...window.history.state, shOverlay: id, shOverlays: [...overlayStack(), id] },
         '',
@@ -64,7 +64,7 @@ export function useBackClose(onClose: () => void): void {
 
     let closedByBack = false
     const onPop = (): void => {
-      // Сняли запись окна поверх нашего — наша ещё в истории, закрываться не нам.
+      // The entry of a window above ours was removed: ours is still in the history, not our turn.
       if (idRef.current && overlayStack().includes(idRef.current)) return
       closedByBack = true
       onCloseRef.current()
@@ -73,7 +73,7 @@ export function useBackClose(onClose: () => void): void {
 
     return () => {
       window.removeEventListener('popstate', onPop)
-      // Ушли по «назад» — запись уже снял браузер, делать нечего.
+      // Left via "back": the browser already removed the entry, nothing to do.
       if (closedByBack) {
         idRef.current = null
         return
@@ -89,13 +89,14 @@ export function useBackClose(onClose: () => void): void {
 }
 
 /**
- * Действие, уводящее со страницы (`router.push`), сразу после закрытия окна.
+ * An action that navigates away from the page (`router.push`), right after a window closes.
  *
- * Окно снимает свою запись истории `history.back()` уже после размонтирования. Next при
- * `push` переносит текущий `history.state` в новую запись — вместе с меткой окна, — и
- * отложенный `back()` принимает новую запись за свою: адрес откатывается назад, хотя на
- * экране уже новая страница. Поэтому переход ждём до `popstate` от этого `back()`; если окно
- * записи не снимало (закрыли «назад»), срабатывает страховочный таймер.
+ * The window removes its history entry with `history.back()` only after unmount. On `push`,
+ * Next carries the current `history.state` into the new entry, along with the window's mark,
+ * and the deferred `back()` takes the new entry for its own: the address rolls back even
+ * though the screen already shows the new page. So the navigation waits for the `popstate`
+ * from that `back()`; if the window did not remove an entry (it was closed with "back"), a
+ * safety timer fires.
  */
 export function afterOverlayClose(action: () => void): void {
   let done = false

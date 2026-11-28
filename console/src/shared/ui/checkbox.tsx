@@ -4,14 +4,15 @@ import { Check } from 'lucide-react'
 
 import { cn } from 'shared/lib/utils'
 
-// Системный чекбокс (radix-ui): квадрат со скруглением, синяя заливка при отметке,
-// мягкий фокус-ринг в стиле Input/Select. Управляется через checked/onCheckedChange.
+// System checkbox (radix-ui): a rounded square, blue fill when checked,
+// soft focus ring in the style of Input/Select. Controlled via checked/onCheckedChange.
 //
-// Корень и видимый квадрат — разные элементы. Квадрат остаётся 20×20, а нажимается корень
-// 28×28: цель в 20px меньше минимума WCAG 2.5.8 (24×24), и на телефоне в неё не попасть.
-// Прибавку гасит отрицательный внешний отступ, поэтому в потоке чекбокс занимает те же 20px
-// и раскладка форм не меняется. Увеличивать сам квадрат нельзя — это другой визуальный вес
-// контрола во всех формах сразу (DESIGN_SYSTEM §13: область нажатия растят отступами).
+// The root and the visible square are different elements. The square stays 20×20, while the
+// root is 28×28 for pressing: a 20px target is below the WCAG 2.5.8 minimum (24×24) and hard to
+// hit on a phone. The extra size is offset by a negative outer margin, so the checkbox still
+// takes the same 20px in the flow and form layout doesn't change. The square itself must not
+// grow — that changes the control's visual weight in every form at once (DESIGN_SYSTEM §13:
+// grow the hit area with padding).
 function Checkbox({ className, ...props }: React.ComponentProps<typeof CheckboxPrimitive.Root>) {
   return (
     <CheckboxPrimitive.Root

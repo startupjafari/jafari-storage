@@ -2,9 +2,9 @@ import { X } from 'lucide-react'
 import { cn } from '../lib/utils'
 import type { ControlSize } from './control-size'
 
-// Крестик стоит поверх места, которое триггер оставляет пустым перед шевроном
-// (`SelectClearSlot`): отступ справа = горизонтальный отступ поля + шеврон + зазор −
-// половина разницы размеров крестика и слота.
+// The cross sits over the space the trigger leaves empty before the chevron
+// (`SelectClearSlot`): right offset = the field's horizontal padding + chevron + gap −
+// half the difference between the cross and slot sizes.
 const RIGHT: Record<ControlSize, string> = {
   sm: 'right-7',
   md: 'right-7',
@@ -13,11 +13,12 @@ const RIGHT: Record<ControlSize, string> = {
 }
 
 /**
- * Кнопка «Очистить» у селекта — отдельная кнопка рядом с триггером, а не элемент внутри него.
+ * The "Clear" button of a select is a separate button next to the trigger, not an element inside
+ * it.
  *
- * Раньше это был `<span role="button" tabIndex={-1}>` внутри `<button>`: с клавиатуры до него
- * не добраться, а вложенная интерактивная роль в кнопке — невалидная разметка, которую
- * скринридеры читают как одну кнопку. Родитель обязан быть `relative`.
+ * It used to be a `<span role="button" tabIndex={-1}>` inside a `<button>`: it couldn't be reached
+ * from the keyboard, and a nested interactive role inside a button is invalid markup, which
+ * screen readers read as a single button. The parent must be `relative`.
  */
 export function SelectClearButton({
   size,
@@ -44,7 +45,7 @@ export function SelectClearButton({
   )
 }
 
-/** Пустое место под крестик внутри триггера: подпись не заезжает под него. */
+/** Empty space for the cross inside the trigger: the label doesn't run under it. */
 export function SelectClearSlot() {
   return <span className="size-4 shrink-0" aria-hidden />
 }

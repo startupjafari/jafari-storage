@@ -16,7 +16,7 @@ export interface ConfirmOptions {
   description?: string
   confirmLabel?: string
   cancelLabel?: string
-  // Красная кнопка подтверждения для необратимых/деструктивных действий (удаление и т.п.).
+  // Red confirm button for irreversible/destructive actions (delete, etc.).
   destructive?: boolean
 }
 
@@ -24,7 +24,7 @@ type ConfirmFn = (options?: ConfirmOptions) => Promise<boolean>
 
 const ConfirmContext = createContext<ConfirmFn | null>(null)
 
-// Системный (in-app) confirm вместо браузерного window.confirm — единый стиль во всём приложении.
+// System (in-app) confirm instead of the browser's window.confirm — one style across the app.
 export function useConfirm(): ConfirmFn {
   const fn = useContext(ConfirmContext)
   if (!fn) throw new Error('useConfirm must be used within <ConfirmProvider>')

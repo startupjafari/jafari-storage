@@ -2,28 +2,28 @@ import { useEffect, useRef } from 'react'
 import { useRouter, useRouterState } from '@tanstack/react-router'
 
 /**
- * Esc возвращает на предыдущий экран.
+ * Esc goes back to the previous screen.
  *
- * Ожидание «Esc = назад» человек приносит из десктопных программ, и на вложенных экранах
- * (карточка вакансии, настройки, вкладка раздела) искать кнопку «назад» глазами не нужно.
+ * People bring the "Esc = back" expectation from desktop programs, so on nested screens
+ * (a job card, settings, a section tab) there is no need to look for a "back" button.
  *
- * Esc — клавиша перегруженная, поэтому право на неё уступается по очереди:
- *   1) открытый слой (диалог, меню, поповер, просмотр медиа) — Esc закрывает его;
- *   2) фокус в поле ввода — Esc выводит из поля, но со страницы не уводит;
- *   3) всё остальное — переход назад.
+ * Esc is an overloaded key, so the right to it is yielded in turn:
+ *   1) an open layer (dialog, menu, popover, media viewer): Esc closes it;
+ *   2) focus in an input: Esc leaves the field but does not leave the page;
+ *   3) everything else: navigate back.
  *
- * Договорённость для слоёв: обработал Esc — вызови `preventDefault()`. Порядок слушателей
- * тут не помощник: этот хук подписывается при старте приложения, то есть РАНЬШЕ любой
- * панели, и без договорённости панель закрывалась бы, а страница тем же нажатием уезжала
- * назад. Поэтому решение о переходе откладывается на макрозадачу — к ней все остальные
- * слушатели уже отработали и успели пометить событие.
+ * Convention for layers: if you handled Esc, call `preventDefault()`. Listener order does not
+ * help here: this hook subscribes at app start, i.e. BEFORE any panel, and without the
+ * convention a panel would close while the page went back on the same keypress. So the
+ * decision to navigate is deferred to a macrotask, by which time all other listeners have run
+ * and have had a chance to mark the event.
  *
- * Радиксовые слои `preventDefault` не зовут, поэтому у них есть второй признак — узел в
- * DOM (`role="dialog"`, обёртка поппера). Его снимаем СИНХРОННО, до размонтирования:
- * в макрозадаче закрытая панель со страницы уже исчезнет.
+ * Radix layers do not call `preventDefault`, so there is a second signal: a node in the DOM
+ * (`role="dialog"`, the popper wrapper). We capture it SYNCHRONOUSLY, before unmount: in the
+ * macrotask the closed panel will already be gone from the page.
  */
 
-/** Признаки открытого слоя: role диалога (radix, свои модалки), попперы radix, свой маркер. */
+/** Signs of an open layer: dialog role (radix, custom modals), radix poppers, own marker. */
 const OVERLAY_SELECTOR =
   '[role="dialog"],[role="alertdialog"],[data-radix-popper-content-wrapper],[data-overlay]'
 
@@ -36,8 +36,8 @@ function isEditable(element: Element | null): element is HTMLElement {
 export function useEscapeBack(): void {
   const router = useRouter()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
-  // Был ли хоть один переход внутри приложения. Без этого Esc на странице, открытой прямой
-  // ссылкой, уводил бы из приложения совсем — в поисковую выдачу или пустую вкладку.
+  // Whether there has been at least one navigation inside the app. Without it, Esc on a page
+  // opened by a direct link would leave the app entirely, to search results or a blank tab.
   const navigated = useRef(false)
   const entry = useRef(pathname)
 
@@ -48,9 +48,9 @@ export function useEscapeBack(): void {
   useEffect(() => {
     function onKey(event: KeyboardEvent): void {
       if (event.key !== 'Escape' || event.defaultPrevented) return
-      // Esc с модификатором — не наш случай: это сочетание, а не отмена.
+      // Esc with a modifier is not ours: it is a shortcut, not a cancel.
       if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
-      // Снимок до того, как слой успеет размонтироваться.
+      // Snapshot before the layer has a chance to unmount.
       const hadOverlay = document.querySelector(OVERLAY_SELECTOR) !== null
 
       const active = document.activeElement
@@ -60,7 +60,7 @@ export function useEscapeBack(): void {
       }
 
       setTimeout(() => {
-        // Слой был открыт или кто-то уже обработал нажатие — страница остаётся на месте.
+        // A layer was open or someone already handled the press: the page stays where it is.
         if (hadOverlay || event.defaultPrevented) return
         if (!navigated.current || window.history.length <= 1) return
         router.history.back()

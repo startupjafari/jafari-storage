@@ -2,17 +2,17 @@ import type { ComponentProps } from 'react'
 import { useScrollRow } from 'shared/lib/use-scroll-row'
 import { cn } from 'shared/lib/utils'
 
-// Горизонтальный ряд, который может не влезть в экран: чипы, миниатюры, тулбар, шаги.
-// Полосу прокрутки такие ряды не показывают (она перекрывает кромку содержимого), поэтому
-// сами по себе они не сообщают ни что прокручиваются, ни как это сделать мышью. Здесь
-// собрано всё сразу: скрытая прокрутка, перетаскивание мышью с инерцией (на тач-экране —
-// нативная прокрутка, §7.1) и затухание у краёв как подсказка «есть ещё».
+// A horizontal row that may not fit on the screen: chips, thumbnails, a toolbar, steps.
+// Such rows don't show a scrollbar (it covers the content's edge), so
+// on their own they don't signal that they scroll, or how to do it with a mouse. Here
+// everything is combined: hidden scrolling, mouse drag with inertia (on a touch screen —
+// native scrolling, §7.1) and edge fading as a "there's more" hint.
 //
-// Табы с выбранным значением берут не это, а `SegmentedTabs`: у них поверх ряда ещё
-// доводка активного пункта в видимую зону и сворачивание в селектор на узком экране.
+// Tabs with a selected value use `SegmentedTabs` instead: on top of the row it also has
+// scrolling the active item into view and collapsing into a select on a narrow screen.
 
 export interface ScrollRowProps extends ComponentProps<'div'> {
-  /** Затухание у краёв. Выключить, если ряд лежит на неоднородном фоне и маска его режет. */
+  /** Edge fading. Turn off if the row sits on a non-uniform background and the mask cuts it. */
   fade?: boolean
 }
 
@@ -25,7 +25,7 @@ export function ScrollRow({ className, style, fade = true, children, ...props }:
       ref={row.ref}
       className={cn(
         'flex min-w-0 max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
-        // Курсор-рука только там, где есть мышь и есть куда тянуть.
+        // A hand cursor only where there is a mouse and somewhere to drag.
         row.overflowing && 'cursor-grab',
         row.dragging && 'cursor-grabbing select-none',
         className,

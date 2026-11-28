@@ -46,7 +46,7 @@ function DialogContent({
     <DialogPrimitive.Portal data-slot="dialog-portal">
       <DialogOverlay />
       <DialogPrimitive.Content
-        // Окно вырастает из элемента, которым его открыли (shared/lib/modal-origin).
+        // The window grows out of the element that opened it (shared/lib/modal-origin).
         ref={modalOriginRef(ref)}
         data-slot="dialog-content"
         className={cn(

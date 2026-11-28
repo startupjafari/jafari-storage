@@ -2,16 +2,17 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { prefersReducedMotion } from './spring'
 
 /**
- * Закрытие слоя с анимацией ухода.
+ * Closing a layer with an exit animation.
  *
- * Появление слоям даётся даром (`animate-in` проигрывается при монтировании), а исчезновение —
- * нет: родитель снимает слой с рендера, и тот пропадает кадром, без всякого перехода. Глазу это
- * читается как сбой — только что на экране была панель, и вдруг её нет.
+ * Layers get their entrance for free (`animate-in` plays on mount), but not the exit: the
+ * parent removes the layer from the render and it vanishes in one frame, with no transition.
+ * To the eye this reads as a glitch: a panel was just on screen and suddenly it is gone.
  *
- * Хук разводит два момента во времени: `dismiss()` сначала переводит слой в состояние `closing`
- * (на нём висят `animate-out`-классы), и лишь по истечении анимации зовёт `onClose` родителя.
- * Повторные вызовы игнорируются — иначе тап по пункту меню и тап по затемнению запустили бы
- * два таймера. При `prefers-reduced-motion` закрываем сразу: анимации ухода там просто нет.
+ * The hook separates the two moments in time: `dismiss()` first puts the layer into the
+ * `closing` state (which carries the `animate-out` classes) and only after the animation ends
+ * calls the parent's `onClose`. Repeated calls are ignored, otherwise a tap on a menu item and
+ * a tap on the backdrop would start two timers. With `prefers-reduced-motion` we close at
+ * once: there is simply no exit animation.
  */
 export function useDismissAnimation(
   onClose: () => void,

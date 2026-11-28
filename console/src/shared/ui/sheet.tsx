@@ -5,10 +5,10 @@ import { useI18n } from 'shared/i18n'
 
 import { cn } from 'shared/lib/utils'
 
-// Выдвижная панель (radix Dialog) в языке StudentHub. `side`:
-// - right/left — боковой Drawer (десктоп: детали, фильтры, workspace-панель);
-// - bottom — BottomSheet (мобильные действия/детали).
-// Модальное окно по центру — отдельный компонент `Modal`. Оба на Radix Dialog.
+// Slide-out panel (radix Dialog) in the StudentHub language. `side`:
+// - right/left — a side Drawer (desktop: details, filters, workspace panel);
+// - bottom — BottomSheet (mobile actions/details).
+// A centered modal window is a separate component, `Modal`. Both are on Radix Dialog.
 const Sheet = SheetPrimitive.Root
 const SheetTrigger = SheetPrimitive.Trigger
 const SheetClose = SheetPrimitive.Close
@@ -23,7 +23,7 @@ const SIDE = {
 
 interface SheetContentProps extends React.ComponentProps<typeof SheetPrimitive.Content> {
   side?: keyof typeof SIDE
-  /** Убрать встроенную кнопку-крестик (когда шапка своя). */
+  /** Remove the built-in close button (when the header is custom). */
   hideClose?: boolean
 }
 

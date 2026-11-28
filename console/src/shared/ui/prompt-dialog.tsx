@@ -6,7 +6,7 @@ import { Button } from './button'
 import { Input } from './input'
 import { Textarea } from './textarea'
 
-// Системный prompt с текстовым вводом (замена window.prompt) — единый стиль, доступность.
+// System prompt with text input (a replacement for window.prompt) — one style, accessibility.
 export function PromptDialog({
   open,
   title,
@@ -24,7 +24,7 @@ export function PromptDialog({
   placeholder?: string
   multiline?: boolean
   required?: boolean
-  /** Исходное значение поля — для переименования: правят текущее название, а не вводят заново. */
+  /** Initial field value — for renaming: edit the current name rather than type anew. */
   defaultValue?: string
   submitLabel: string
   cancelLabel: string
@@ -69,8 +69,8 @@ export function PromptDialog({
               if (!disabled) onSubmit(value.trim())
             }}
           >
-            {/* Подписи у поля нет — её роль играет заголовок окна; без aria-label скринридер
-                объявлял бы безымянное «поле ввода». */}
+            {/* The field has no label — the window title plays its role; without aria-label a
+                screen reader would announce an unnamed "input field". */}
             {multiline ? (
               <Textarea
                 autoFocus

@@ -8,22 +8,22 @@ import { Skeleton } from './skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from './tooltip'
 import { cn } from '../lib/utils'
 
-// Базовая таблица проекта. Пять свойств, которых не было в ручной вёрстке:
-//   1) скроллится `tbody` (`Table scrollBody`) — шапка стоит НАД полосой прокрутки, а не
-//      уезжает под неё, и строки не проезжают под заголовками;
-//   2) шапка отличается поверхностью (`bg-muted`) — видно, что это не первая строка данных;
-//   3) сортировка по любой колонке (`TableHead sortKey` + `useTableSort`);
-//   4) своя ширина колонки (`cols` у `Table` + `Table fixed`);
-//   5) не влезшее значение — `TableText`: обрезка, а на наведении полный текст с копированием.
+// The project's base table. Five properties that hand-made markup lacked:
+//   1) `tbody` scrolls (`Table scrollBody`): the header sits ABOVE the scrollbar instead of
+//      sliding under it, and rows don't pass under the headings;
+//   2) the header differs in surface (`bg-muted`): it's visible that it isn't the first data row;
+//   3) sorting by any column (`TableHead sortKey` + `useTableSort`);
+//   4) its own column width (`cols` on `Table` + `Table fixed`);
+//   5) a value that doesn't fit is `TableText`: truncated, with the full text and copy on hover.
 //
-// Липкость задана на `th`, а не на `thead`: sticky на группе строк Safari игнорирует.
-// Нижняя граница шапки — inset-тень, а не `border-b`: при `border-collapse` граница
-// принадлежит соседней строке и уезжает вместе с ней при скролле.
+// Stickiness is set on `th`, not on `thead`: Safari ignores sticky on a row group.
+// The header's bottom border is an inset shadow, not `border-b`: with `border-collapse` the
+// border belongs to the neighbouring row and scrolls away together with it.
 
 /**
- * Скролл-контейнер для двумерных таблиц (матрица журнала оценок): прокрутка сразу по двум
- * осям, шапка и первая колонка держатся на `sticky`. Обычным спискам он не нужен — там
- * скроллится `tbody` (`Table scrollBody`).
+ * Scroll container for two-dimensional tables (a gradebook matrix): scrolling along both
+ * axes at once, with the header and the first column held by `sticky`. Ordinary lists don't
+ * need it: there `tbody` scrolls (`Table scrollBody`).
  */
 export function TableScroll({ className, ...props }: ComponentProps<'div'>) {
   return (
@@ -35,11 +35,11 @@ export function TableScroll({ className, ...props }: ComponentProps<'div'>) {
   )
 }
 
-// Ширины колонок раздаются через CSS-переменные `--col-N`: в режиме scrollBody шапка и
-// каждая строка тела — отдельные таблицы, и `width` у `th` на строки тела уже не влияет
-// (они делили бы ширину равномерно, из-за чего заголовок и значение расходятся). Селекторы
-// статические — Tailwind не умеет генерировать nth-child на ходу; десяти колонок хватает
-// всем таблицам проекта, лишние переменные просто не заданы (`auto`).
+// Column widths are distributed through `--col-N` CSS variables: in scrollBody mode the header
+// and every body row are separate tables, and `width` on `th` no longer affects the body rows
+// (they would split the width evenly, so the heading and the value drift apart). The selectors
+// are static because Tailwind can't generate nth-child on the fly; ten columns are enough for
+// every table in the project, the extra variables are simply unset (`auto`).
 const COL_WIDTHS = [
   '[&_tr>*:nth-child(1)]:w-[var(--col-1,auto)]',
   '[&_tr>*:nth-child(2)]:w-[var(--col-2,auto)]',
@@ -53,11 +53,12 @@ const COL_WIDTHS = [
   '[&_tr>*:nth-child(10)]:w-[var(--col-10,auto)]',
 ].join(' ')
 
-// Те же ширины для узкого экрана. Проценты, рассчитанные на шесть-восемь колонок, на 375px
-// дают колонку в 34px — с учётом отступов ячейки на содержимое остаётся 2–20px, и заголовок
-// с кнопкой сортировки становится нечитаемым столбиком многоточий. Колонки, скрытые классом
-// `hidden md:table-cell`, свою долю не занимают, но и не отдают её соседям: ширины заданы
-// явно, поэтому второй набор нужен отдельно. Переменная не задана — берётся широкая.
+// The same widths for a narrow screen. Percentages computed for six to eight columns give a
+// 34px column at 375px: after the cell padding only 2-20px remain for content, and a heading
+// with a sort button turns into an unreadable column of ellipses. Columns hidden with the
+// `hidden md:table-cell` class don't take their share, but don't give it to their neighbours
+// either: the widths are set explicitly, so a second set is needed separately. If a variable
+// is unset, the wide one is used.
 const COL_WIDTHS_NARROW = [
   'max-md:[&_tr>*:nth-child(1)]:w-[var(--col-1-narrow,var(--col-1,auto))]',
   'max-md:[&_tr>*:nth-child(2)]:w-[var(--col-2-narrow,var(--col-2,auto))]',
@@ -82,41 +83,41 @@ export function Table({
   ...props
 }: ComponentProps<'table'> & {
   /**
-   * Фиксированная раскладка: ширины колонок берутся из `cols`, а не из содержимого. Обязательна там, где значения обрезаются — при `auto` длинная
-   * строка распирает колонку вместо обрезки. Матрицы (журнал оценок) — без неё.
+   * Fixed layout: column widths come from `cols`, not from the content. Required where values
+   * are truncated: with `auto` a long string pushes the column apart instead of being truncated.
+   * Matrices (gradebook) go without it.
    */
   fixed?: boolean
   /**
-   * Прокрутка внутри `tbody`: шапка остаётся над полосой прокрутки, строки под неё не
-   * заезжают. Высоту задаёт `max-h-*` у `TableBody` (по умолчанию `max-h-[60vh]`).
+   * Scrolling inside `tbody`: the header stays above the scrollbar, rows don't slide under it.
+   * The height is set by `max-h-*` on `TableBody` (default `max-h-[60vh]`).
    */
   scrollBody?: boolean
   /**
-   * Занять всю свободную высоту (вместо `max-h-*`): таблица доходит до низа области
-   * контента, а строки делят эту высоту между собой — на высоком экране страница из
-   * двадцати строк заполняет карточку целиком, а не половину. Строк больше, чем места, —
-   * каждая остаётся своей нормальной высоты, и тело таблицы прокручивается. Списки
-   * короче десяти строк не растягиваются вовсе: остаются нормальной высоты.
-   * Требует flex-цепочки до `main`: у обёртки страницы и у `Card` — `flex min-h-0 flex-1`.
+   * Take all the free height (instead of `max-h-*`): the table reaches the bottom of the
+   * content area and the rows share that height between them, so on a tall screen a page of
+   * twenty rows fills the card entirely, not half of it. With more rows than room, each keeps
+   * its normal height and the table body scrolls. Lists shorter than ten rows aren't stretched
+   * at all: they stay at normal height.
    */
   fill?: boolean
   /**
-   * Ширины колонок по порядку — CSS-значения (`'12%'`, `'8rem'`). Задаются на таблице, а не
-   * на отдельной ячейке шапки: только так одна и та же ширина достаётся и шапке, и строкам
-   * тела, которые в режиме `scrollBody` являются отдельными таблицами.
+   * Column widths in order: CSS values (`'12%'`, `'8rem'`). Set on the table, not on an
+   * individual header cell: only that way the same width reaches both the header and the body
+   * rows, which in `scrollBody` mode are separate tables.
    */
   cols?: readonly string[]
   /**
-   * Ширины колонок до `md`. Нужны там, где часть колонок скрыта классом
-   * `hidden md:table-cell`: доли из `cols` рассчитаны на полный набор, и оставшимся
-   * колонкам достаётся по 30–40px вместе с отступами. Не задано — используются `cols`.
+   * Column widths below `md`. Needed where some columns are hidden with the
+   * `hidden md:table-cell` class: the shares in `cols` are computed for the full set, and the
+   * remaining columns get 30-40px each including padding. If unset, `cols` is used.
    */
   colsNarrow?: readonly string[]
 }) {
   const ref = useRef<HTMLTableElement>(null)
-  // Полоса прокрутки съедает ширину только у `tbody`, поэтому шапка без компенсации
-  // оказывается шире тела и колонки расходятся. Ширину полосы даёт сам браузер —
-  // измеряем её и отдаём в `--table-gutter`, из которого шапка вычитает свою ширину.
+  // The scrollbar eats width only in `tbody`, so without compensation the header ends up wider
+  // than the body and the columns drift apart. The browser itself provides the scrollbar width:
+  // we measure it and expose it as `--table-gutter`, which the header subtracts from its width.
   const [gutter, setGutter] = useState(0)
   useEffect(() => {
     if (!scrollBody) return
@@ -124,18 +125,18 @@ export function Table({
     if (!body) return
     const measure = (): void => {
       setGutter(body.offsetWidth - body.clientWidth)
-      // Прокручиваемое тело без ссылок и кнопок в строках (журнал аудита) иначе не
-      // прокрутить с клавиатуры (WCAG 2.1.1, axe scrollable-region-focusable): даём ему фокус,
-      // но только пока ему есть что прокручивать — лишняя остановка Tab ни к чему.
+      // A scrollable body with no links or buttons in its rows (audit log) otherwise can't be
+      // scrolled from the keyboard (WCAG 2.1.1, axe scrollable-region-focusable): we give it
+      // focus, but only while it has something to scroll: an extra Tab stop is pointless.
       if (body.scrollHeight > body.clientHeight) body.tabIndex = 0
       else body.removeAttribute('tabindex')
     }
     measure()
-    // Строк стало больше/меньше — полоса появляется и исчезает, ширину надо пересчитать.
+    // Rows were added/removed: the scrollbar appears or disappears, the width must be recomputed.
     const observer = new ResizeObserver(measure)
     observer.observe(body)
-    // Тело растянуто на свободную высоту (`fill`): пришедшие строки меняют только
-    // scrollHeight, размер самого tbody прежний — ResizeObserver этого не видит.
+    // The body is stretched to the free height (`fill`): arriving rows change only
+    // scrollHeight, the size of tbody itself stays the same: ResizeObserver doesn't see that.
     const rows = new MutationObserver(measure)
     rows.observe(body, { childList: true })
     return () => {
@@ -159,27 +160,27 @@ export function Table({
         fixed && 'table-fixed',
         cols && COL_WIDTHS,
         colsNarrow && COL_WIDTHS_NARROW,
-        // `thead` и каждая строка `tbody` становятся самостоятельными таблицами — только так
-        // `tbody` можно сделать скролл-контейнером, оставив шапку снаружи.
+        // `thead` and every `tbody` row become standalone tables: only that way can `tbody` be
+        // made a scroll container while leaving the header outside.
         scrollBody &&
           'block [&>tbody>tr]:table [&>tbody>tr]:w-full [&>tbody>tr]:table-fixed [&>thead]:table [&>thead]:table-fixed',
         scrollBody && !fill && '[&>tbody]:block',
-        // Тело — flex-колонка на всю свободную высоту, строки делят её поровну:
-        // `grow` растягивает их, пока есть свободное место (страница из двадцати строк
-        // заполняет карточку целиком), а `shrink-0` не даёт сжаться ниже своей высоты,
-        // когда строк больше, чем места, — тогда включается прокрутка тела. Минимум для
-        // строки — её собственная высота (padding ячейки), отдельным `min-h` не задаётся.
+        // The body is a flex column over all the free height, rows share it equally:
+        // `grow` stretches them while there is free room (a page of twenty rows fills the card
+        // entirely), and `shrink-0` stops them from shrinking below their own height when there
+        // are more rows than room, which is when body scrolling kicks in. The minimum for a row
+        // is its own height (cell padding), no separate `min-h` is set.
         //
-        // Растягиваются только списки от десяти строк: `:has(> tr:nth-child(10))` — это и
-        // есть проверка «строк не меньше десяти», считать их в JS не нужно. Три строки во
-        // весь экран выглядят сломанной вёрсткой, а не заполненной таблицей, поэтому
-        // короткий список остаётся нормальной высоты, со свободным местом под собой.
+        // Only lists of ten rows or more stretch: `:has(> tr:nth-child(10))` is the check
+        // "at least ten rows", so there is no need to count them in JS. Three rows across the
+        // whole screen look like broken markup rather than a filled table, so a short list
+        // stays at normal height, with free space below it.
         scrollBody &&
           fill &&
           'flex min-h-0 flex-1 flex-col [&>tbody]:flex [&>tbody]:min-h-0 [&>tbody]:max-h-none [&>tbody]:flex-1 [&>tbody]:flex-col [&>tbody>tr]:shrink-0 [&>tbody:has(>tr:nth-child(10))>tr]:grow',
-        // Шапка на `calc(100% - полоса прокрутки)` оставляет справа от себя полоску шириной
-        // полосы — «пустой угол». Заливка таблицы = цвет шапки, заливка тела = цвет карточки:
-        // угол становится продолжением шапки, а строки остаются на своём фоне.
+        // A header at `calc(100% - scrollbar)` leaves a strip the width of the scrollbar to its
+        // right: an "empty corner". Table fill = header color, body fill = card color: the
+        // corner becomes a continuation of the header, and the rows keep their own background.
         scrollBody && 'bg-muted [&>tbody]:bg-card',
         className,
       )}
@@ -192,8 +193,8 @@ export function TableHeader({ className, ...props }: ComponentProps<'thead'>) {
   return (
     <thead
       data-slot="table-header"
-      // Ширина минус полоса прокрутки `tbody` (вне режима scrollBody переменная = 0,
-      // и ширина у группы строк всё равно игнорируется).
+      // Width minus the `tbody` scrollbar (outside scrollBody mode the variable is 0, and the
+      // width of a row group is ignored anyway).
       className={cn(
         'w-[calc(100%-var(--table-gutter,0px))] text-sm text-muted-foreground',
         className,
@@ -207,8 +208,8 @@ export function TableBody({ className, ...props }: ComponentProps<'tbody'>) {
   return (
     <tbody
       data-slot="table-body"
-      // max-h/overflow работают только когда родительская `Table` в режиме scrollBody;
-      // у обычной группы строк браузер их игнорирует.
+      // max-h/overflow work only when the parent `Table` is in scrollBody mode;
+      // the browser ignores them on a regular row group.
       className={cn(
         'max-h-[60vh] divide-y divide-border overflow-y-auto overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:ring-inset',
         className,
@@ -224,22 +225,22 @@ export function TableRow({ className, ...props }: ComponentProps<'tr'>) {
 
 export interface TableHeadProps extends Omit<ComponentProps<'th'>, 'onClick'> {
   /**
-   * Числовая колонка: заголовок прижимается вправо, к самим числам.
-   * Одним `text-right` этого не добиться — у сортируемого заголовка внутри `th` лежит
-   * кнопка `flex w-full`, и выравнивание текста ячейки на неё не действует: подпись
-   * оставалась у левого края колонки, а числа стояли у правого.
+   * Numeric column: the heading is pushed right, toward the numbers themselves.
+   * `text-right` alone doesn't achieve this: a sortable heading has a `flex w-full` button
+   * inside the `th`, and the cell's text alignment doesn't affect it: the label stayed at the
+   * column's left edge while the numbers sat at the right.
    */
   numeric?: boolean
-  /** Ключ сортировки. Задан — заголовок становится кнопкой сортировки. */
+  /** Sort key. When set, the heading becomes a sort button. */
   sortKey?: string
-  /** Текущая сортировка таблицы (из `useTableSort`). */
+  /** The table's current sort (from `useTableSort`). */
   sort?: SortState | null
   onSort?: (key: string) => void
 }
 
 /**
- * Ячейка шапки: липнет к верху скролл-контейнера, поверхность `bg-muted` — шапка
- * читается как шапка, а не как первая строка данных.
+ * Header cell: sticks to the top of the scroll container, `bg-muted` surface: the header
+ * reads as a header, not as the first data row.
  */
 export function TableHead({
   className,
@@ -259,8 +260,8 @@ export function TableHead({
       data-slot="table-head"
       aria-sort={dir === 'asc' ? 'ascending' : dir === 'desc' ? 'descending' : undefined}
       className={cn(
-        // До `md` отступы ячейки вдвое уже: на 375px пара по 16px съедала треть колонки,
-        // и на содержимое оставалось 20–40px.
+        // Below `md` the cell padding is half as wide: a pair of 16px ate a third of the column
+        // at 375px, leaving 20-40px for content.
         'sticky top-0 z-10 bg-muted px-2 py-2 font-semibold shadow-[inset_0_-1px_0_var(--border)] md:px-4',
         numeric && 'text-right',
         className,
@@ -272,10 +273,10 @@ export function TableHead({
           type="button"
           onClick={() => onSort(sortKey)}
           className={cn(
-            // Кнопка во всю ширину и высоту ячейки — кликабелен весь заголовок, а не только
-            // текст. `-my-2 py-2` забирает вертикальные отступы `th`: строка в 20px меньше
-            // минимальной цели нажатия WCAG 2.5.8 (24×24), а с отступами ячейки выходит 36px.
-            // Внешний отрицательный отступ гасит прибавку — высота шапки не меняется.
+            // The button spans the cell's full width and height: the whole heading is clickable,
+            // not just the text. `-my-2 py-2` takes over the `th` vertical padding: a 20px row is
+            // below the WCAG 2.5.8 minimum target (24x24), and with cell padding it comes to 36px.
+            // The outer negative margin cancels the addition: the header height doesn't change.
             'flex w-full cursor-pointer items-center gap-1 -my-2 py-2 transition-colors hover:text-foreground',
             numeric ? 'justify-end text-right' : 'text-left',
             active && 'text-foreground',
@@ -296,9 +297,9 @@ export function TableCell({ className, ...props }: ComponentProps<'td'>) {
 }
 
 /**
- * Отсутствующее значение в ячейке: слово «пусто», а не прочерк. Прочерк читается и как
- * «нет данных», и как настоящее значение (минус, диапазон), а скринридер его пропускает.
- * Правило общее для всех таблиц (DESIGN_SYSTEM §10.7).
+ * A missing value in a cell: the word "empty", not a dash. A dash reads both as
+ * "no data" and as a real value (minus, range), and a screen reader skips it.
+ * The rule is shared by all tables (DESIGN_SYSTEM §10.7).
  */
 export function TableEmpty({ className }: { className?: string }) {
   const { t } = useI18n()
@@ -306,10 +307,10 @@ export function TableEmpty({ className }: { className?: string }) {
 }
 
 /**
- * Значение в одну строку: не влезло — обрезается, а на наведении показывает полный
- * текст с кнопкой «Копировать» (подсказка hoverable, текст в ней можно выделить).
- * Подсказка появляется только у реально обрезанных значений — иначе она мешала бы
- * на каждой ячейке. Пустое значение (`null`, `''`) — это `TableEmpty`.
+ * A single-line value: if it doesn't fit it is truncated, and on hover it shows the full
+ * text with a "Copy" button (the tooltip is hoverable, its text can be selected).
+ * The tooltip appears only for values that are actually truncated, otherwise it would get in
+ * the way on every cell. An empty value (`null`, `''`) is `TableEmpty`.
  */
 export function TableText({
   value,
@@ -322,8 +323,8 @@ export function TableText({
   const ref = useRef<HTMLSpanElement>(null)
   const [clipped, setClipped] = useState(false)
 
-  // Проверяем на входе курсора/фокуса, а не в эффекте: ширина колонки зависит от
-  // раскладки таблицы, и на момент монтирования она ещё не финальная.
+  // We check when the cursor/focus enters, not in an effect: the column width depends on the
+  // table layout, and at mount time it isn't final yet.
   function check(): void {
     const el = ref.current
     if (el) setClipped(el.scrollWidth > el.clientWidth + 1)
@@ -336,7 +337,7 @@ export function TableText({
     )
   }
 
-  // Проверка после хуков: порядок хуков не должен зависеть от значения ячейки.
+  // The check comes after the hooks: hook order must not depend on the cell value.
   if (value == null || value.trim() === '') return <TableEmpty className={className} />
 
   return (
@@ -347,7 +348,7 @@ export function TableText({
           onMouseEnter={check}
           onFocus={check}
           tabIndex={clipped ? 0 : undefined}
-          // Своя подсказка — общая (OverflowHint) здесь была бы второй.
+          // A custom tooltip: the shared one (OverflowHint) would be a second one here.
           data-overflow-hint="off"
           className={cn('block truncate', className)}
         >
@@ -374,17 +375,17 @@ export function TableText({
 }
 
 /**
- * Строки-заглушки на время загрузки. Таблица при этом рендерится целиком: шапка, ширины
- * колонок и подвал на месте, меняется только содержимое строк — экран не «прыгает», когда
- * данные приходят (FRONTEND_RULES: скелетон повторяет геометрию контента).
+ * Placeholder rows while loading. The table renders in full: the header, column widths and
+ * footer are in place, only the row contents change, so the screen doesn't "jump" when the
+ * data arrives (FRONTEND_RULES: a skeleton repeats the content geometry).
  */
 /**
- * Скелетон строк на время загрузки.
+ * Skeleton rows while loading.
  *
- * `columns` — либо число колонок, либо их классы видимости по порядку. Второе нужно
- * таблицам, которые прячут часть колонок на узком экране: скелетон обязан скрывать те
- * же самые, иначе во время загрузки строк оказывается больше ячеек, чем в шапке, и
- * колонки разъезжаются.
+ * `columns` is either the number of columns or their visibility classes in order. The latter
+ * is needed for tables that hide some columns on a narrow screen: the skeleton must hide the
+ * same ones, otherwise while loading the rows have more cells than the header and the
+ * columns drift apart.
  */
 export function TableSkeletonRows({
   columns,
@@ -394,20 +395,20 @@ export function TableSkeletonRows({
   rows?: number
 }) {
   const cells = typeof columns === 'number' ? Array.from<undefined>({ length: columns }) : columns
-  // Заглушка занимает всю высоту таблицы, а не первые восемь строк: на высоком экране под
-  // фиксированным числом строк оставалась пустота — читалось как «данные пришли, их мало».
-  // Сколько строк влезает, считаем сами: свободная высота / высота строки.
+  // The placeholder takes the table's whole height, not the first eight rows: on a tall screen
+  // a fixed row count left emptiness, which read as "the data arrived, there is little of it".
+  // We count how many rows fit ourselves: free height / row height.
   //
-  // Свободную высоту берём у самой `table`, а не у `tbody`. В режиме `Table fill` тело —
-  // flex-элемент с `flex-1`, и его высота зависит от раскладки родителя: на момент эффекта
-  // она бывает ещё нулевой либо равной высоте содержимого, и тогда `clientHeight / h` даёт
-  // ровно те же восемь строк, с которых начали, — счётчик залипал. `table` растянута
-  // карточкой (`flex-1` в цепочке до `main`), её высота определена всегда; `thead` вычитаем,
-  // он стоит над телом.
+  // We take the free height from the `table` itself, not from `tbody`. In `Table fill` mode
+  // the body is a `flex-1` flex item, and its height depends on the parent's layout: at the
+  // time of the effect it may still be zero or equal to the content height, and then
+  // `clientHeight / h` gives exactly the same eight rows we started with: the counter stuck.
+  // `table` is stretched by the card (`flex-1` in the chain up to `main`), so its height is
+  // always defined; we subtract `thead`, which sits above the body.
   //
-  // Высоту строки берём у первой отрисованной и запоминаем: при десяти и более строках они
-  // растягиваются флексом (`grow` у `Table fill`), и повторный замер брал бы уже растянутую
-  // высоту, с каждым пересчётом занижая число строк.
+  // We take the row height from the first rendered row and remember it: with ten or more rows
+  // they are stretched by flex (`grow` on `Table fill`), and a repeat measurement would take
+  // the already stretched height, underestimating the row count with each recalculation.
   const firstRow = useRef<HTMLTableRowElement>(null)
   const rowHeight = useRef(0)
   const [count, setCount] = useState(rows)
@@ -421,16 +422,16 @@ export function TableSkeletonRows({
       rowHeight.current ||= row.offsetHeight
       const h = rowHeight.current
       const available = table.clientHeight - (head?.offsetHeight ?? 0)
-      // Раскладка ещё не сложилась — ждём уведомления наблюдателя, а не занижаем счёт.
+      // The layout hasn't settled yet: wait for the observer's notification, don't undercount.
       if (!h || available <= 0) return
-      // Округление вниз: строка целиком или её нет. Лишняя строка вылезала бы за тело и
-      // включала прокрутку у заглушки, которой прокручивать нечего. Остаток меньше строки
-      // добирают сами строки: от десяти штук у них `grow`.
+      // Round down: a row fits whole or not at all. An extra row would stick out of the body and
+      // turn on scrolling for a placeholder that has nothing to scroll. The remainder smaller
+      // than a row is made up by the rows themselves: from ten of them they have `grow`.
       setCount(Math.max(1, Math.floor(available / h)))
     }
     measure()
-    // Наблюдаем и таблицу, и тело: первое ловит изменение размера окна и позднюю раскладку,
-    // второе — появление полосы прокрутки.
+    // We observe both the table and the body: the first catches window resizes and late
+    // layout, the second catches the scrollbar appearing.
     const observer = new ResizeObserver(measure)
     observer.observe(table)
     observer.observe(body)
@@ -451,7 +452,7 @@ export function TableSkeletonRows({
   )
 }
 
-// ── Сортировка ───────────────────────────────────────────────────────────────
+// ── Sorting ──────────────────────────────────────────────────────────────────
 
 export type SortDirection = 'asc' | 'desc'
 export interface SortState {
@@ -459,7 +460,7 @@ export interface SortState {
   dir: SortDirection
 }
 
-/** Следующее состояние по клику: asc → desc → без сортировки. */
+/** The next state on click: asc → desc → no sorting. */
 export function nextSort(sort: SortState | null, key: string): SortState | null {
   if (sort?.key !== key) return { key, dir: 'asc' }
   return sort.dir === 'asc' ? { key, dir: 'desc' } : null
@@ -470,11 +471,11 @@ const isEmpty = (v: unknown): boolean => v == null || v === ''
 function compare(a: unknown, b: unknown): number {
   if (typeof a === 'number' && typeof b === 'number') return a - b
   if (typeof a === 'boolean' && typeof b === 'boolean') return Number(a) - Number(b)
-  // numeric: 'Группа 2' < 'Группа 10', а не наоборот по кодам символов.
+  // numeric: 'Group 2' < 'Group 10', rather than the reverse by character codes.
   return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' })
 }
 
-/** Сортировка строк по значению колонки. Исходный массив не меняется. */
+/** Sort rows by a column's value. The source array isn't modified. */
 export function sortRows<T>(
   rows: T[],
   sort: SortState | null,
@@ -485,8 +486,8 @@ export function sortRows<T>(
   return [...rows].sort((a, b) => {
     const av = value(a, sort.key)
     const bv = value(b, sort.key)
-    // Пустые — всегда в конце, в обоих направлениях: иначе разворот сортировки
-    // поднимает наверх страницу прочерков вместо данных.
+    // Empty values always go last, in both directions: otherwise reversing the sort
+    // would raise a page of dashes to the top instead of data.
     if (isEmpty(av) || isEmpty(bv)) {
       return isEmpty(av) && isEmpty(bv) ? 0 : isEmpty(av) ? 1 : -1
     }
@@ -495,9 +496,9 @@ export function sortRows<T>(
 }
 
 /**
- * Только состояние сортировки, без пересортировки данных: порядок задаёт сервер
- * (`sort`/`order` в запросе). Для серверных списков — этот хук, иначе сортировалась бы
- * лишь открытая страница.
+ * Only the sort state, without re-sorting the data: the order is set by the server
+ * (`sort`/`order` in the request). For server lists use this hook, otherwise only the
+ * open page would be sorted.
  */
 export function useSortState(initial: SortState | null = null): {
   sort: SortState | null
@@ -508,16 +509,16 @@ export function useSortState(initial: SortState | null = null): {
 }
 
 /**
- * Состояние сортировки + сортировка на клиенте. Только для данных, которые уже целиком
- * на клиенте (предпросмотр импорта, матрица журнала). `value` обязан быть стабильным
- * (объявлен вне компонента), иначе пересортировка на каждый рендер.
+ * Sort state + client-side sorting. Only for data that is already entirely on the client
+ * (import preview, gradebook matrix). `value` must be stable (declared outside the
+ * component), otherwise it re-sorts on every render.
  */
 /**
- * Состояние серверной таблицы: страница, размер и порядок в одном месте.
+ * Server table state: page, size and order in one place.
  *
- * `query` отдаётся готовым к отправке — его же кладут в ключ кэша. Смена сортировки
- * и размера страницы сбрасывает на первую: иначе пользователь остаётся на пятой
- * странице заново упорядоченного списка, а при большом размере её может уже не быть.
+ * `query` is handed over ready to send: it is also what goes into the cache key. Changing the
+ * sort or the page size resets to the first page: otherwise the user stays on the fifth page
+ * of a freshly reordered list, and with a large page size it may no longer exist.
  */
 export function usePagedSort<S extends string = string>(
   initialLimit = 20,
@@ -547,8 +548,8 @@ export function usePagedSort<S extends string = string>(
       setLimitRaw(next)
       setPage(1)
     },
-    // Ключ колонки приходит из sortKey заголовка — он же значение серверного enum.
-    // Параметр S сужает тип до допустимых колонок конкретного списка.
+    // The column key comes from the heading's sortKey, which is also the server enum value.
+    // The S parameter narrows the type to the columns valid for a specific list.
     query: { page, limit, ...(sort ? { sort: sort.key as S, order: sort.dir } : {}) },
   }
 }
@@ -563,11 +564,11 @@ export function useTableSort<T>(
   return { rows: sorted, sort, toggle: (key) => setSort((s) => nextSort(s, key)) }
 }
 
-// ── Пагинация ────────────────────────────────────────────────────────────────
+// ── Pagination ───────────────────────────────────────────────────────────────
 
 /**
- * Номера страниц для переключателя: первая, последняя, окно вокруг текущей,
- * между ними — пропуски. Без окна кнопок было бы столько же, сколько страниц.
+ * Page numbers for the switcher: first, last, a window around the current one, with gaps
+ * between them. Without a window there would be as many buttons as there are pages.
  */
 export function pageItems(current: number, pages: number, span = 1): (number | 'gap')[] {
   const shown = new Set<number>([1, pages])
@@ -577,8 +578,8 @@ export function pageItems(current: number, pages: number, span = 1): (number | '
   const out: (number | 'gap')[] = []
   let prev = 0
   for (const p of [...shown].sort((a, b) => a - b)) {
-    // Пропуск ставим только если он скрывает больше одной страницы: «1 … 3 4» вместо
-    // «1 2 3 4» — это подмена номера многоточием той же ширины, без всякой выгоды.
+    // We put in a gap only if it hides more than one page: "1 … 3 4" instead of "1 2 3 4" would
+    // replace a number with an ellipsis of the same width, with no benefit at all.
     if (p - prev === 2) out.push(p - 1)
     else if (prev > 0 && p - prev > 1) out.push('gap')
     out.push(p)
@@ -588,23 +589,23 @@ export function pageItems(current: number, pages: number, span = 1): (number | '
 }
 
 export interface TablePaginationProps {
-  /** Текущая страница, с единицы. */
+  /** The current page, one-based. */
   page: number
-  /** Всего строк во всей выборке (не на странице) — из `meta.total` ответа. */
+  /** Total rows in the whole selection (not on the page): from the response's `meta.total`. */
   total: number
-  /** Размер страницы. */
+  /** Page size. */
   limit: number
   onPageChange: (page: number) => void
   /**
-   * Варианты размера страницы. Заданы вместе с `onLimitChange` — в подвале появляется
-   * селектор «на странице». Предел серверной схемы — 200 строк.
+   * Page size options. Set together with `onLimitChange`: a "per page" selector appears in
+   * the footer. The server schema's limit is 200 rows.
    */
   limitOptions?: readonly number[]
   onLimitChange?: (limit: number) => void
   className?: string
 }
 
-/** Подвал таблицы: сколько всего строк, размер страницы, номера страниц и переход по ним. */
+/** Table footer: total row count, page size, page numbers and navigation through them. */
 export function TablePagination({
   page,
   total,
@@ -618,10 +619,11 @@ export function TablePagination({
   const pages = Math.max(1, Math.ceil(total / limit))
   const current = Math.min(Math.max(page, 1), pages)
 
-  // Страница за пределами выборки (удалили последнюю строку последней страницы, сменили
-  // размер страницы) — переводим экран на последнюю существующую. Зажать номер только для
-  // показа мало: подвал говорил «последняя страница», а таблица над ним была пустой, потому
-  // что запрос уходил за несуществующей. `total > 0` — пока ответа нет, итог неизвестен.
+  // The page is outside the selection (the last row of the last page was deleted, the page size
+  // changed): we move the screen to the last existing one. Clamping the number just for display
+  // isn't enough: the footer said "last page" while the table above it was empty, because the
+  // request went for a nonexistent one. `total > 0`: while there is no response, the total is
+  // unknown.
   useEffect(() => {
     if (total > 0 && page > pages) onPageChange(pages)
   }, [total, page, pages, onPageChange])
