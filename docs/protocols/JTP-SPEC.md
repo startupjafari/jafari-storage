@@ -273,6 +273,9 @@ Rules:
    the object stays readable through S3 `GetObject` byte for byte.
 5. Chunk existence is only revealed inside the caller's tenant, and chunks
    are only served through an object version the caller may read.
+6. Versions in a storage class that requires a restore (S3 RestoreObject,
+   `[restore] required_classes`) serve their manifest but no chunks until
+   they are restored: `403 InvalidObjectState`, as S3 `GetObject` answers.
 
 ### 9.1 JTP FastCDC v1
 
