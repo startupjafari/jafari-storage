@@ -415,6 +415,26 @@ impl StorageCore {
     // Copy (zero-copy: the new version references the source blobs)
     // -----------------------------------------------------------------------
 
+    /// Resolve the source of a copy (CopyObject, UploadPartCopy) and apply
+    /// the `x-amz-copy-source-if-*` conditions: for copies every failed
+    /// condition is a 412, never a 304.
+    pub(crate) async fn copy_source(
+        &self,
+        bucket: &Bucket,
+        key: &str,
+        version_id: Option<&str>,
+        conditions: &ReadConditions,
+    ) -> Result<ObjectVersion> {
+        let source = self.resolve_version(bucket, key, version_id).await?;
+        conditions
+            .evaluate(&source.etag, source.last_modified)
+            .map_err(|err| match err {
+                StorageError::NotModified { .. } => StorageError::PreconditionFailed,
+                other => other,
+            })?;
+        Ok(source)
+    }
+
     pub async fn copy_object(
         &self,
         ctx: &RequestContext,
@@ -428,20 +448,13 @@ impl StorageCore {
             self.bucket_for(ctx, &input.bucket).await?
         };
         let source = self
-            .resolve_version(
+            .copy_source(
                 &source_bucket,
                 &input.source_key,
                 input.source_version_id.as_deref(),
+                &input.source_conditions,
             )
             .await?;
-        // For copies, every failed source condition is a 412 (never 304).
-        input
-            .source_conditions
-            .evaluate(&source.etag, source.last_modified)
-            .map_err(|err| match err {
-                StorageError::NotModified { .. } => StorageError::PreconditionFailed,
-                other => other,
-            })?;
 
         let same_object = source_bucket.id == bucket.id && source.key == input.key;
         if same_object
