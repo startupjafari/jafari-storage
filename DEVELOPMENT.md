@@ -157,6 +157,15 @@ cargo bench -p storage-checksum --bench checksums   # BLAKE3, MD5, SHA-256, CRC 
 cargo bench -p storage-auth --bench auth            # SigV4 verify, aws-chunked decode, policy evaluation
 cargo bench -p storage-engine --bench blobs         # blob write (strict/relaxed) and verified read
 cargo bench -p storage-metadata --bench metadata    # put path, group commit vs one fsync per upload
+cargo bench -p storage-metadata --bench ann         # semantic search: exact vs HNSW at 10k/100k vectors
+```
+
+The CDC profile harness compares chunking profiles on generated corpora
+(dedup of a second version, chunk counts, chunking speed):
+
+```bash
+benchmarks/cdc/make-corpora.sh /tmp/corpora
+cargo run --release -p jafari-sdk --example cdc_profiles -- /tmp/corpora
 ```
 
 Load tests use [k6](https://k6.io) against a fresh release build (k6 runs

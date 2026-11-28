@@ -293,6 +293,11 @@ clients); `sdks/cdc-vectors.json` holds conformance vectors.
   cut the chunk is `min(n, max)` bytes.
 * Profile: `min 256 KiB, avg 1 MiB, max 4 MiB` (advertised under
   `chunking`); `avg` is a power of two and `min < avg < max`.
+  The profile and normalization level (one bit either side of `bits`)
+  were checked against smaller, larger and differently normalized
+  profiles on representative corpora; see `docs/benchmarks.md` (delta
+  transfer) for the results and when a second, negotiated profile would
+  pay off.
 * Vector data: the little-endian bytes of successive SplitMix64 outputs
   from the case seed, truncated to the case length.
 
@@ -371,6 +376,11 @@ with `304`; delivery URLs addressed by `versionId` (or `variant` plus
   embedder (words and character trigrams; tolerant of typos and word
   forms, no model download) or a local model server (`search.embedder =
   "http"`).
+  When the searched buckets hold at least `search.ann.threshold` vectors
+  (default 10 000), candidates come from an approximate nearest-neighbour
+  (HNSW) index instead of a full scan: the same filters and authorization
+  apply, scores are still exact cosine similarities, and the ranking
+  matches exact search with recall@10 ≥ 0.95.
 * `hybrid`: reciprocal rank fusion (k = 60) of both lists.
 * Results only come from buckets the caller may list, so search never
   reveals keys that a listing would not.
