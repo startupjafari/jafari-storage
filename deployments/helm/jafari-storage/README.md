@@ -69,8 +69,16 @@ helm install storage deployments/helm/jafari-storage -n storage \
   --set cluster.enabled=true \
   --set config.metadata.backend=postgres \
   --set secrets.existingSecret=jafari-storage-credentials \
-  --set config.cluster.replicas=2
+  --set config.cluster.replicas=2 \
+  --set config.cluster.write_quorum=2
 ```
+
+`write_quorum` is the number of copies made before a write is
+acknowledged. With the default of 1, the second copy is made by the next
+replication pass (about a minute later); an object written in that window
+cannot be read while the node holding its only copy is down. Set it to
+`config.cluster.replicas` so that every acknowledged write survives the
+loss of one pod (writes then need that many live nodes).
 
 Every pod gets `JAFARI_CLUSTER__NODE_ID` = its pod name and
 `JAFARI_CLUSTER__ADVERTISE_URL=http://<pod>.<release>-jafari-storage-headless.<namespace>.svc.<clusterDomain>:9100`.
@@ -318,6 +326,7 @@ server reads as unknown `JAFARI_*` configuration keys and refuses to start.
 
 ```bash
 scripts/helm-check.sh   # helm lint + template + kubeconform for every ci/*-values.yaml
+scripts/kind-smoke.sh   # install into a kind cluster: standalone + 3-pod cluster (DEVELOPMENT.md)
 ```
 
 `ci/*-values.yaml` hold the combinations CI renders (cluster with an

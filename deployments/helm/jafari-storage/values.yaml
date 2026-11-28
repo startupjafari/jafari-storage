@@ -98,7 +98,9 @@ config:
     jurisdiction: local
     weight: 100
     # Copies of every blob across nodes and copies made before a write is
-    # acknowledged (cluster mode).
+    # acknowledged (cluster mode). With write_quorum < replicas, a fresh
+    # object has one copy until the next replication pass (about a minute);
+    # set write_quorum = replicas to survive losing a pod right after a write.
     replicas: 2
     write_quorum: 1
   cache:
@@ -188,8 +190,9 @@ cluster:
   enabled: false
   # Take each pod's zone from one of its labels, e.g.
   # topology.kubernetes.io/zone (needs a cluster that copies node topology
-  # labels onto pods, KEP-4742 PodTopologyLabelsAdmission). Empty: every pod
-  # uses config.cluster.zone.
+  # labels onto pods, KEP-4742 PodTopologyLabelsAdmission; on by default in
+  # Kubernetes 1.37. A pod without the label gets an empty zone).
+  # Empty: every pod uses config.cluster.zone.
   zoneFromPodLabel: ""
 
 # -----------------------------------------------------------------------------
