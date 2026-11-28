@@ -7,11 +7,11 @@
 //! * `jafari_kms_request_duration_seconds{provider, operation}`;
 //! * `jafari_kms_retries_total{provider, operation}`.
 
-use tracing::Instrument as _;
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tracing::Instrument as _;
 
 use storage_core::errors::{Result, StorageError};
 use zeroize::Zeroizing;
@@ -232,9 +232,7 @@ where
     let mut attempt = 0;
     loop {
         attempt += 1;
-        let request = build()
-            .await?
-            .headers(storage_telemetry::current_headers());
+        let request = build().await?.headers(storage_telemetry::current_headers());
         let (retry, error) = match request.send().await {
             Ok(response) => {
                 let status = response.status();
