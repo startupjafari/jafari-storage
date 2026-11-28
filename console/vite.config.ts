@@ -1,6 +1,10 @@
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import { fileURLToPath } from 'node:url';
+
+// FSD layers are imported by name (`shared/ui`, `widgets/app-shell`), as in StudentHub.
+const src = fileURLToPath(new URL('./src/', import.meta.url));
 
 // The admin listener the dev server proxies API calls to.
 const adminUrl = process.env.JAFARI_ADMIN_URL ?? 'http://127.0.0.1:9001';
@@ -9,6 +13,9 @@ export default defineConfig({
   // Served by the admin listener under /console/ (same origin as the API).
   base: '/console/',
   plugins: [react(), tailwindcss()],
+  resolve: {
+    alias: [{ find: /^(shared|entities|features|widgets|pages)\//, replacement: `${src}$1/` }],
+  },
   server: {
     proxy: {
       '/admin': { target: adminUrl, changeOrigin: true },

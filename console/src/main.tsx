@@ -1,9 +1,9 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { App } from './app/App';
-import { applyTheme, loadTheme } from './lib/theme';
-import { initLocale } from './i18n';
-import './styles.css';
+import { App } from './app/app';
+import { applyTheme, loadTheme } from 'shared/lib/theme';
+import { initLocale } from 'shared/i18n';
+import './app/globals.css';
 
 applyTheme(loadTheme());
 initLocale();

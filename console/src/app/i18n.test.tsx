@@ -3,9 +3,9 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryHistory } from '@tanstack/react-router';
 import { QueryClient } from '@tanstack/react-query';
-import { App } from './App';
-import { setToken } from '../api/auth';
-import { setLocale } from '../i18n';
+import { App } from './app';
+import { setToken } from 'shared/api/auth';
+import { setLocale } from 'shared/i18n';
 import { INFO, apiError, mockApi, notImplemented } from '../test/mockApi';
 
 function renderAt(path: string) {
