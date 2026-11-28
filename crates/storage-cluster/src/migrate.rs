@@ -212,7 +212,7 @@ async fn place_blob(
     }
 }
 
-async fn drop_node_copy(
+pub(crate) async fn drop_node_copy(
     store: &TieredBlobStore,
     blob: &storage_core::types::BlobId,
     node: &Location,

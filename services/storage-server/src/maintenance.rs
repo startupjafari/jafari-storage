@@ -119,12 +119,11 @@ pub async fn lifecycle_pass(runtime: &Runtime) -> anyhow::Result<Vec<LifecycleRe
                 continue;
             }
         };
-        let changed = report.expired
-            + report.noncurrent_deleted
-            + report.delete_markers_removed
-            + report.uploads_aborted;
+        let changed = report.changes();
         if changed > 0 {
             metrics::counter!("jafari_lifecycle_actions_total").increment(changed);
+            metrics::counter!("jafari_lifecycle_transitions_total")
+                .increment(report.transitioned + report.noncurrent_transitioned);
             runtime
                 .audit
                 .record(
@@ -137,6 +136,28 @@ pub async fn lifecycle_pass(runtime: &Runtime) -> anyhow::Result<Vec<LifecycleRe
         reports.push(report);
     }
     Ok(reports)
+}
+
+/// Move the data of objects in backend-tiered storage classes (lifecycle
+/// transitions, writes in such a class) to their backend.
+pub async fn tiering_pass(
+    runtime: &Runtime,
+) -> anyhow::Result<storage_cluster::tiering::TierReport> {
+    let portable = &runtime.config.portable;
+    let report = storage_cluster::tiering::tier_pass(
+        &runtime.placement,
+        runtime.core.storage_classes(),
+        storage_cluster::tiering::TierOptions {
+            max_moves: portable.tiering_batch.max(1),
+            max_bytes: portable.tiering_bytes_per_pass.max(1),
+        },
+        Utc::now(),
+    )
+    .await?;
+    if report.moved + report.retried > 0 {
+        tracing::info!(?report, "tiering pass");
+    }
+    Ok(report)
 }
 
 /// Deliver pending outbox events to subscribers (at-least-once).
@@ -602,7 +623,7 @@ fn spawn_placement(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cance
     }
 
     let rt = runtime.clone();
-    let holder = node;
+    let holder = node.clone();
     let period = Duration::from_secs(portable.migration_interval_secs.max(1));
     let budget = Duration::from_secs(portable.migration_budget_secs.max(1));
     tracker.spawn(every(
@@ -624,6 +645,37 @@ fn spawn_placement(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cance
             Ok(())
         },
     ));
+
+    // Storage-class tiers: one node at a time, as maintenance work.
+    if portable.tiering_interval_secs > 0 {
+        let rt = runtime.clone();
+        let holder = node.clone();
+        let stop = shutdown.clone();
+        let period = Duration::from_secs(portable.tiering_interval_secs);
+        tracker.spawn(every(
+            period,
+            shutdown.clone(),
+            "tiering",
+            async move || {
+                if !rt
+                    .metadata
+                    .try_lease("tiering", &holder, period * 5)
+                    .await?
+                {
+                    return Ok(());
+                }
+                let Some(_slot) = rt
+                    .governor
+                    .adaptive()
+                    .background(Priority::Maintenance, &stop)
+                    .await
+                else {
+                    return Ok(());
+                };
+                tiering_pass(&rt).await.map(|_| ())
+            },
+        ));
+    }
 
     if runtime.config.search.enabled && runtime.config.search.reindex_on_start {
         let rt = runtime;

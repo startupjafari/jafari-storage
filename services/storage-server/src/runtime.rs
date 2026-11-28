@@ -361,6 +361,7 @@ impl Runtime {
                 max_parts: 10_000,
                 verify_on_read: config.storage.verify_on_read,
                 dedup: config.storage.dedup,
+                storage_classes: config.storage_classes()?,
             },
             config.server.region.clone(),
         ));

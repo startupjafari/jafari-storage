@@ -161,6 +161,13 @@ pub struct PortableConfig {
     pub migration_budget_secs: u64,
     /// Remove backend objects no copy record accounts for (0 = never).
     pub backend_sweep_hours: u64,
+    /// How often queued tier moves (data of objects in storage classes
+    /// kept on a backend) are worked on (0 = never).
+    pub tiering_interval_secs: u64,
+    /// Queued tier moves looked at per pass.
+    pub tiering_batch: u32,
+    /// Bytes one tiering pass may copy before it yields.
+    pub tiering_bytes_per_pass: u64,
 }
 
 impl Default for PortableConfig {
@@ -169,11 +176,37 @@ impl Default for PortableConfig {
             migration_interval_secs: 10,
             migration_budget_secs: 30,
             backend_sweep_hours: 24,
+            tiering_interval_secs: 60,
+            tiering_batch: 200,
+            tiering_bytes_per_pass: 1024 * 1024 * 1024,
         }
     }
 }
 
+/// Every storage class Jafari knows, local: classes stay labels until an
+/// operator points them at a backend.
+pub(super) fn default_storage_classes() -> std::collections::BTreeMap<String, String> {
+    storage_core::storage_class::KNOWN
+        .iter()
+        .filter(|c| c.name != storage_core::storage_class::STANDARD)
+        .map(|c| (c.name.to_owned(), "local".to_owned()))
+        .collect()
+}
+
+impl super::Config {
+    /// The configured storage classes (validated by `Config::validate`).
+    pub fn storage_classes(&self) -> anyhow::Result<storage_core::storage_class::StorageClasses> {
+        storage_core::storage_class::StorageClasses::from_config(
+            self.storage_classes
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str())),
+        )
+        .map_err(|e| anyhow::anyhow!("storage_classes: {e}"))
+    }
+}
+
 pub(super) fn validate(config: &super::Config) -> anyhow::Result<()> {
+    config.storage_classes()?;
     let c = &config.cluster;
     if !storage_cluster::residency::valid_label(&c.jurisdiction) {
         bail!("cluster.jurisdiction must be 1-32 of [a-z0-9-]");
