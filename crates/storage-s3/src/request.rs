@@ -60,15 +60,74 @@ fn decode(raw: &str) -> Result<String, S3Error> {
         })
 }
 
-/// Bucket, key and sub-resources addressed by a request (path-style).
+/// The host a request was sent to: the `Host` header, or the authority of
+/// the request URI (HTTP/2 `:authority`).
+pub fn request_host<'a>(uri: &'a Uri, headers: &'a HeaderMap) -> Option<&'a str> {
+    headers
+        .get(http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| uri.authority().map(|a| a.as_str()))
+}
+
+/// Normalize a configured virtual-host base domain: trimmed, lower case,
+/// without a trailing dot. `None` when it is not a plain DNS name (no port,
+/// wildcard, scheme or path).
+pub fn normalize_virtual_host_domain(raw: &str) -> Option<String> {
+    let domain = raw.trim();
+    let domain = domain.strip_suffix('.').unwrap_or(domain);
+    let valid = !domain.is_empty()
+        && domain.len() <= 253
+        && domain.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        });
+    valid.then(|| domain.to_ascii_lowercase())
+}
+
+/// The bucket label of a virtual-hosted-style host (`bucket.<domain>`, any
+/// port), or `None` for path-style requests: a host that is one of the
+/// `domains` itself, or not below any of them (IP addresses, other names).
+/// Host names are case-insensitive, so the label comes back lower-cased.
+/// `domains` must be normalized ([`normalize_virtual_host_domain`]); when
+/// several match, the longest wins (`b.s3.example.com` with both
+/// `example.com` and `s3.example.com` is bucket `b`).
+pub fn virtual_host_bucket(host: &str, domains: &[String]) -> Option<String> {
+    if domains.is_empty() || host.starts_with('[') {
+        return None;
+    }
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    };
+    let name = name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase();
+    if domains.contains(&name) {
+        return None;
+    }
+    domains
+        .iter()
+        .filter_map(|domain| name.strip_suffix(domain.as_str())?.strip_suffix('.'))
+        .filter(|bucket| !bucket.is_empty())
+        .min_by_key(|bucket| bucket.len())
+        .map(str::to_owned)
+}
+
+/// Bucket, key and sub-resources addressed by a request.
 #[derive(Debug, Clone)]
 pub struct Target {
     pub bucket: Option<String>,
     pub key: Option<String>,
     pub query: Query,
+    /// The bucket came from the host (`bucket.<domain>/key`), not the path.
+    pub virtual_hosted: bool,
 }
 
 impl Target {
+    /// Path-style addressing: `/bucket/key`.
     pub fn parse(uri: &Uri) -> Result<Self, S3Error> {
         let path = uri.path();
         let path = path.strip_prefix('/').unwrap_or(path);
@@ -80,6 +139,32 @@ impl Target {
             bucket: (!bucket.is_empty()).then(|| decode(bucket)).transpose()?,
             key: (!key.is_empty()).then(|| decode(key)).transpose()?,
             query: Query::parse(uri.query().unwrap_or(""))?,
+            virtual_hosted: false,
+        })
+    }
+
+    /// Virtual-hosted style when the host is `bucket.<one of domains>` (the
+    /// whole path is then the key), path style otherwise. A host label that
+    /// is not a valid bucket name is refused (`InvalidBucketName`) rather
+    /// than reinterpreted.
+    pub fn from_request(
+        uri: &Uri,
+        headers: &HeaderMap,
+        domains: &[String],
+    ) -> Result<Self, S3Error> {
+        let Some(bucket) =
+            request_host(uri, headers).and_then(|host| virtual_host_bucket(host, domains))
+        else {
+            return Self::parse(uri);
+        };
+        storage_core::types::names::validate_bucket_name(&bucket)?;
+        let path = uri.path();
+        let key = path.strip_prefix('/').unwrap_or(path);
+        Ok(Self {
+            bucket: Some(bucket),
+            key: (!key.is_empty()).then(|| decode(key)).transpose()?,
+            query: Query::parse(uri.query().unwrap_or(""))?,
+            virtual_hosted: true,
         })
     }
 
@@ -134,6 +219,7 @@ pub enum Operation {
     DeleteObjectTagging,
     CreateMultipartUpload,
     UploadPart,
+    UploadPartCopy,
     CompleteMultipartUpload,
     AbortMultipartUpload,
     ListParts,
@@ -277,12 +363,10 @@ impl Operation {
                 let copy = headers.contains_key("x-amz-copy-source");
                 match *method {
                     Method::PUT if q.has("tagging") => Self::PutObjectTagging,
-                    Method::PUT if q.has("partNumber") && q.has("uploadId") => {
-                        if copy {
-                            return Err(S3Error::not_implemented("UploadPartCopy"));
-                        }
-                        Self::UploadPart
+                    Method::PUT if q.has("partNumber") && q.has("uploadId") && copy => {
+                        Self::UploadPartCopy
                     }
+                    Method::PUT if q.has("partNumber") && q.has("uploadId") => Self::UploadPart,
                     Method::PUT if copy => Self::CopyObject,
                     Method::PUT => Self::PutObject,
                     Method::GET if q.has("tagging") => Self::GetObjectTagging,
@@ -335,6 +419,7 @@ impl Operation {
             Self::DeleteObjectTagging => "DeleteObjectTagging",
             Self::CreateMultipartUpload => "CreateMultipartUpload",
             Self::UploadPart => "UploadPart",
+            Self::UploadPartCopy => "UploadPartCopy",
             Self::CompleteMultipartUpload => "CompleteMultipartUpload",
             Self::AbortMultipartUpload => "AbortMultipartUpload",
             Self::ListParts => "ListParts",
@@ -373,6 +458,7 @@ impl Operation {
             | Self::CopyObject
             | Self::CreateMultipartUpload
             | Self::UploadPart
+            | Self::UploadPartCopy
             | Self::CompleteMultipartUpload => S3Action::PutObject,
             Self::GetObject | Self::HeadObject if versioned => S3Action::GetObjectVersion,
             Self::GetObject | Self::HeadObject => S3Action::GetObject,
@@ -406,6 +492,87 @@ mod tests {
         assert_eq!(t.key(), "/leading");
         let t = target("/");
         assert_eq!(t.bucket, None);
+    }
+
+    #[test]
+    fn parses_virtual_hosted_targets() {
+        let domains = vec!["s3.example.com".to_owned(), "example.com".to_owned()];
+        let parse = |host: &str, uri: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(http::header::HOST, host.parse().unwrap());
+            Target::from_request(&uri.parse().unwrap(), &headers, &domains)
+        };
+        let t = parse("photos.s3.example.com", "/dir/a%20b.jpg?versionId=v").unwrap();
+        assert!(t.virtual_hosted);
+        assert_eq!(t.bucket(), "photos");
+        assert_eq!(t.key(), "dir/a b.jpg");
+        assert_eq!(t.query.get("versionId"), Some("v"));
+        assert_eq!(t.resource(), "/photos/dir/a b.jpg");
+        // Ports, case and a trailing dot do not matter; the longest domain wins.
+        let t = parse("My.Bucket.S3.Example.COM.:9000", "/").unwrap();
+        assert_eq!((t.bucket(), t.key.as_deref()), ("my.bucket", None));
+        let t = parse("bkt.example.com", "//k").unwrap();
+        assert_eq!((t.bucket(), t.key()), ("bkt", "/k"));
+        // The base domain itself, other hosts and IPs are path style.
+        for host in [
+            "s3.example.com",
+            "s3.example.com:9000",
+            "example.com",
+            "127.0.0.1:9000",
+            "[::1]:9000",
+            "bucket.other.org",
+            "notexample.com",
+        ] {
+            let t = parse(host, "/bucket/key").unwrap();
+            assert!(!t.virtual_hosted, "{host}");
+            assert_eq!((t.bucket(), t.key()), ("bucket", "key"), "{host}");
+        }
+        // Without configured domains everything is path style.
+        let mut headers = HeaderMap::new();
+        headers.insert(http::header::HOST, "b.s3.example.com".parse().unwrap());
+        let t = Target::from_request(&"/x/y".parse().unwrap(), &headers, &[]).unwrap();
+        assert_eq!((t.bucket(), t.key()), ("x", "y"));
+        // HTTP/2 carries the host in the URI authority.
+        let t = Target::from_request(
+            &"http://bkt.s3.example.com:9000/k".parse().unwrap(),
+            &HeaderMap::new(),
+            &domains,
+        )
+        .unwrap();
+        assert_eq!((t.bucket(), t.key()), ("bkt", "k"));
+        // Labels that are not bucket names are refused, not reinterpreted.
+        for host in [
+            "-bad.s3.example.com",
+            "ab.s3.example.com",
+            "a_b.example.com",
+        ] {
+            let err = parse(host, "/k").unwrap_err();
+            assert_eq!(err.code, "InvalidBucketName", "{host}");
+        }
+    }
+
+    #[test]
+    fn normalizes_virtual_host_domains() {
+        assert_eq!(
+            normalize_virtual_host_domain(" S3.Example.com. ").as_deref(),
+            Some("s3.example.com")
+        );
+        assert_eq!(
+            normalize_virtual_host_domain("localhost").as_deref(),
+            Some("localhost")
+        );
+        for bad in [
+            "",
+            ".",
+            "*.example.com",
+            "s3.example.com:9000",
+            "http://s3.example.com",
+            "a..b",
+            "-a.com",
+            "s3.example.com/x",
+        ] {
+            assert_eq!(normalize_virtual_host_domain(bad), None, "{bad}");
+        }
     }
 
     #[test]
@@ -451,6 +618,11 @@ mod tests {
         assert_eq!(
             Operation::identify(&Method::PUT, &target("/b/k"), &copy).unwrap(),
             Operation::CopyObject
+        );
+        assert_eq!(
+            Operation::identify(&Method::PUT, &target("/b/k?partNumber=2&uploadId=x"), &copy)
+                .unwrap(),
+            Operation::UploadPartCopy
         );
     }
 }

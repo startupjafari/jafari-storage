@@ -46,9 +46,24 @@ pub fn data_router(s3: Arc<S3State>, node: Arc<NodeInfo>) -> Router {
         .route("/jtp/{*rest}", any(jtp_not_found))
         .with_state(state)
         .merge(storage_jtp::router(s3.clone()));
-    jtp.merge(storage_s3::router(s3))
+    jtp.merge(storage_s3::router(s3.clone()))
+        .layer(middleware::from_fn_with_state(s3, virtual_hosted))
         .layer(middleware::from_fn(access_log))
         .layer(middleware::from_fn(catch_panic))
+}
+
+/// Virtual-hosted-style requests (`bucket.<domain>/key`) address a bucket
+/// whatever their path: a key such as `jtp/v1/capabilities` is an object,
+/// not a protocol endpoint. They go straight to S3; the protocol prefixes
+/// apply to path-style requests only.
+async fn virtual_hosted(State(s3): State<Arc<S3State>>, request: Request, next: Next) -> Response {
+    if s3
+        .config
+        .is_virtual_hosted(request.uri(), request.headers())
+    {
+        return storage_s3::handle(State(s3), request).await;
+    }
+    next.run(request).await
 }
 
 /// JTP capability negotiation. Features are reported as available only once

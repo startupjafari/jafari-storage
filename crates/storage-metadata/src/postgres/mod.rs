@@ -474,8 +474,12 @@ async fn remove_version(tx: &mut PgTx, seq: i64, now: i64) -> PgResult<()> {
         .bind(seq)
         .execute(&mut **tx)
         .await?;
+    // One reference per segment: a version may use the same blob twice
+    // (repeated chunks, a source copied into several parts).
     sqlx::query(
-        "UPDATE blobs SET ref_count = ref_count - 1, updated_at = $1
+        "UPDATE blobs SET updated_at = $1, ref_count = ref_count
+             - (SELECT COUNT(*) FROM version_segments s
+                WHERE s.version_seq = $2 AND s.blob_id = blobs.id)
          WHERE id IN (SELECT blob_id FROM version_segments WHERE version_seq = $2)",
     )
     .bind(now)
@@ -495,8 +499,11 @@ async fn remove_version(tx: &mut PgTx, seq: i64, now: i64) -> PgResult<()> {
 
 /// Release all parts of an upload and forget it.
 async fn release_upload(tx: &mut PgTx, upload_id: &str, now: i64) -> PgResult<bool> {
+    // One reference per part: parts copied from the same source share a blob.
     sqlx::query(
-        "UPDATE blobs SET ref_count = ref_count - 1, updated_at = $1
+        "UPDATE blobs SET updated_at = $1, ref_count = ref_count
+             - (SELECT COUNT(*) FROM multipart_parts p
+                WHERE p.upload_id = $2 AND p.blob_id = blobs.id)
          WHERE id IN (SELECT blob_id FROM multipart_parts
                       WHERE upload_id = $2 AND blob_id IS NOT NULL)",
     )
@@ -2661,22 +2668,47 @@ impl MetadataStore for PgMetadataStore {
                 }
                 .into());
             }
-            if let Some(blob) = &part.blob {
-                let updated = sqlx::query(
-                    "UPDATE blobs SET state = 'active', ref_count = 1, updated_at = $1
-                     WHERE id = $2 AND state = 'pending'",
-                )
-                .bind(now)
-                .bind(blob.as_str())
-                .execute(&mut *tx)
-                .await?
-                .rows_affected();
-                if updated != 1 {
-                    return Err(
-                        StorageError::internal(format!("part blob {blob} is not pending")).into(),
-                    );
+            let blob = match &part.blob {
+                Some(SegmentSource::Pending(blob)) => {
+                    let updated = sqlx::query(
+                        "UPDATE blobs SET state = 'active', ref_count = 1, updated_at = $1
+                         WHERE id = $2 AND state = 'pending'",
+                    )
+                    .bind(now)
+                    .bind(blob.as_str())
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected();
+                    if updated != 1 {
+                        return Err(StorageError::internal(format!(
+                            "part blob {blob} is not pending"
+                        ))
+                        .into());
+                    }
+                    Some(blob)
                 }
-            }
+                Some(SegmentSource::Existing(blob)) => {
+                    // Shared with the copy source; GC never resurrects a
+                    // blob that is already being deleted.
+                    let updated = sqlx::query(
+                        "UPDATE blobs SET ref_count = ref_count + 1, updated_at = $1
+                         WHERE id = $2 AND state = 'active'",
+                    )
+                    .bind(now)
+                    .bind(blob.as_str())
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected();
+                    if updated != 1 {
+                        return Err(StorageError::BlobUnavailable {
+                            blob_id: blob.to_string(),
+                        }
+                        .into());
+                    }
+                    Some(blob)
+                }
+                None => None,
+            };
             // Release the blob of a previous upload of the same part number.
             sqlx::query(
                 "UPDATE blobs SET ref_count = ref_count - 1, updated_at = $1
@@ -2700,7 +2732,7 @@ impl MetadataStore for PgMetadataStore {
             )
             .bind(&part.upload_id)
             .bind(i64::from(part.part_number))
-            .bind(part.blob.as_ref().map(|b| b.as_str()))
+            .bind(blob.map(|b| b.as_str()))
             .bind(part.size as i64)
             .bind(&part.etag)
             .bind(&part.blake3)

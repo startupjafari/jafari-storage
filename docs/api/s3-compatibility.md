@@ -5,8 +5,10 @@ lists what is implemented, how it is verified, and what is missing.
 
 **Verified with:** AWS SDK for Rust (`aws-sdk-s3` 1.162, `tests/s3-compatibility`),
 the Ceph s3-tests suite (boto3), AWS CLI, rclone, the MinIO client and
-StudentHub's `minio` 8.0.7 (see [Test suites](#test-suites)). Addressing is **path-style only**
-(`http://host:9000/bucket/key`).
+StudentHub's `minio` 8.0.7 (see [Test suites](#test-suites)). Addressing is
+**path style** (`http://host:9000/bucket/key`) everywhere and, for the base
+domains in `server.virtual_host_domains`, **virtual-hosted style**
+(`http://bucket.s3.example.com:9000/key`).
 
 Legend: ✅ implemented and covered by automated tests · 🟡 implemented with
 documented limitations · ⛔ answers `501 NotImplemented` · — not applicable.
@@ -25,7 +27,7 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 | Signature Version 2 (header or presigned) | ⛔ | Rejected on purpose. boto3: set `Config(signature_version="s3v4")` for presigning |
 | SigV4a (ECDSA) | ⛔ | |
 | Anonymous access / public buckets | ✅ | Only where a bucket policy allows `Principal: "*"`; unsigned bodies must be plain or carry a literal SHA-256 (no aws-chunked) |
-| Virtual-hosted-style addressing | ⛔ | Planned after DNS/TLS setup (spec §11) |
+| Virtual-hosted-style addressing | ✅ | `bucket.<domain>` for each configured base domain (`server.virtual_host_domains`; any port, case-insensitive, longest domain wins); path style keeps working on every host and is the only style when none is configured. SigV4 headers, presigned URLs, POST policies and CORS work in both styles. A host label that is not a valid bucket name answers `InvalidBucketName`. Bucket hosts take precedence over the `/jtp/` routes, so such keys stay objects. Needs wildcard DNS (and a wildcard certificate for TLS) |
 
 ## Buckets
 
@@ -75,7 +77,7 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 |---|---|---|
 | CreateMultipartUpload | ✅ | Metadata, tags, checksum algorithm |
 | UploadPart | ✅ | Re-uploading a part number replaces it |
-| UploadPartCopy | ⛔ | |
+| UploadPartCopy | ✅ | `x-amz-copy-source` with `versionId`, `x-amz-copy-source-range: bytes=first-last` (other forms `InvalidArgument`, beyond the source `416 InvalidRange`), `x-amz-copy-source-if-*` (every failure is `412`), at most `storage.max_part_size` (5 GiB) per copy, `CopyPartResult` with part checksum when the upload declares an algorithm, `x-amz-copy-source-version-id`. Reading the source is authorized per key like CopyObject. A whole single-part source is shared (zero-copy, reference-counted); ranges and multipart sources are streamed into a new part blob. Part size rules apply at completion |
 | CompleteMultipartUpload | ✅ | Validates order, ETags, 5 MiB minimum; S3-style `md5-of-md5s-N` ETag; composite checksum computed, checked against `x-amz-checksum-*` (`BadDigest`) and returned; `If-Match` / `If-None-Match`; metadata-only (no data copy) |
 | AbortMultipartUpload | ✅ | |
 | ListParts | ✅ | Pagination |
@@ -104,8 +106,8 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 
 Decision order: a bucket-scoped key stays inside its scope; an explicit
 `Deny` refuses; an `Allow` or the key's role permits; anything else is
-refused. Multi-object delete and the source of CopyObject are decided per
-key. Policy management (`s3:GetBucketPolicy`, `s3:PutBucketPolicy`,
+refused. Multi-object delete and the source of CopyObject and
+UploadPartCopy are decided per key. Policy management (`s3:GetBucketPolicy`, `s3:PutBucketPolicy`,
 `s3:DeleteBucketPolicy`) follows the role only: owners can always repair a
 policy that denies them, and a policy cannot hand these actions to anyone.
 Policies are cached for at most 5 s; local changes apply immediately.
@@ -162,7 +164,7 @@ marker): **281 passed**, 190 failed, 414 deselected. CI fails if fewer than
 | 56 | ACLs (`Get/Put{Bucket,Object}Acl`, canned ACL headers) | ⛔ not planned; use bucket policies |
 | 38 | Object Lock, retention, legal hold | ⛔ planned |
 | 24 | Browser POST signed with SigV2 (`AWSAccessKeyId` + HMAC-SHA1) | rejected on purpose; SigV4 POST works |
-| 21 | UploadPartCopy, `partNumber` reads, GetObjectAttributes, bucket tagging, torrent | ⛔ planned |
+| 21 | UploadPartCopy, `partNumber` reads, GetObjectAttributes, bucket tagging, torrent | ⛔ planned (UploadPartCopy is implemented since; the counts are from the last suite run) |
 | 9 | Public access block, policy status | ⛔ |
 | 9 | Cross-account and tenant scenarios | standalone mode has one tenant, so the "alt" user owns everything too |
 | 8 | Policy conditions we do not evaluate (`s3:ExistingObjectTag`, `s3:x-amz-acl`, …), cross-bucket resources, IAM ARN principals | rejected with `MalformedPolicy` instead of being ignored |

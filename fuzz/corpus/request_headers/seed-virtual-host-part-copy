@@ -1,0 +1,6 @@
+PUT /dir/file.bin?partNumber=3&uploadId=abc
+host: Photos.s3.example.com:9000
+x-amz-copy-source: /src/big%20file?versionId=v1
+x-amz-copy-source-range: bytes=0-5242879
+x-amz-copy-source-if-match: "abc"
+x-amz-copy-source-if-unmodified-since: Wed, 21 Oct 2015 07:28:00 GMT

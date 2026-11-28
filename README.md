@@ -21,9 +21,10 @@ delivery, delta transfer), within the limits of the hardware it runs on
 
 ## What works today
 
-* **S3 API (path-style):** buckets, objects, ranges, conditional reads and
-  writes, metadata, tagging, copy, batch delete, ListObjects V1/V2, multipart
-  uploads, versioning with delete markers, presigned URLs.
+* **S3 API (path-style and virtual-hosted-style):** buckets, objects,
+  ranges, conditional reads and writes, metadata, tagging, copy, batch
+  delete, ListObjects V1/V2, multipart uploads (including UploadPartCopy),
+  versioning with delete markers, presigned URLs.
 * **Security:** AWS SigV4 (header, presigned, signed and unsigned
   `aws-chunked` streaming with trailers), verified as the payload streams.
   Secrets are sealed with AES-256-GCM. Roles and per-key bucket scopes are
@@ -114,7 +115,10 @@ s3 = boto3.client(
 ```
 
 AWS SDK for Rust / JavaScript: set the endpoint, the region and
-`forcePathStyle: true`.
+`forcePathStyle: true`. Virtual-hosted style (`bucket.s3.example.com`)
+works too once `server.virtual_host_domains = ["s3.example.com"]` is set
+and `*.s3.example.com` resolves to the node; then the SDK defaults (and
+boto3's `addressing_style: "virtual"`) need no path-style flag.
 
 Jafari extension: send `x-jafari-intent: social-feed` (or another intent name)
 on uploads. The intent's policy admits the write and schedules its media

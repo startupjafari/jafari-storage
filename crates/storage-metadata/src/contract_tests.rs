@@ -378,6 +378,7 @@ contract_tests!(
     copy_shares_blobs_and_gc_waits_for_last_reference,
     preconditions_are_atomic,
     multipart_completion_keeps_chosen_parts_only,
+    part_copies_share_blobs,
     bucket_delete_requires_empty_bucket,
     bucket_configs_are_upserted_and_removed_with_the_bucket,
     outbox_records_events_transactionally,
@@ -607,7 +608,7 @@ async fn multipart_completion_keeps_chosen_parts_only(backend: Backend) {
             .attach_part(AttachPart {
                 upload_id: "up1".into(),
                 part_number,
-                blob: Some(blob.clone()),
+                blob: Some(SegmentSource::Pending(blob.clone())),
                 size: 10,
                 etag: format!("e{part_number}"),
                 blake3: "00".into(),
@@ -623,7 +624,7 @@ async fn multipart_completion_keeps_chosen_parts_only(backend: Backend) {
         .attach_part(AttachPart {
             upload_id: "up1".into(),
             part_number: 2,
-            blob: Some(replacement.clone()),
+            blob: Some(SegmentSource::Pending(replacement.clone())),
             size: 10,
             etag: "e2b".into(),
             blake3: "00".into(),
@@ -651,6 +652,84 @@ async fn multipart_completion_keeps_chosen_parts_only(backend: Backend) {
         f.store.commit_version(commit).await,
         Err(storage_core::StorageError::NoSuchUpload { .. })
     ));
+}
+
+/// A zero-copy UploadPartCopy attaches the source's blob as a part: one
+/// more reference per part, released on abort, kept on completion, and
+/// refused once the blob is no longer active.
+async fn part_copies_share_blobs(backend: Backend) {
+    let f = fixture(&backend).await;
+    let (source, _) = f.put("source").await;
+    let upload = |id: &str| MultipartUpload {
+        upload_id: id.into(),
+        tenant_id: f.tenant.clone(),
+        bucket_id: f.bucket.id.clone(),
+        owner_id: f.bucket.owner_id.clone(),
+        key: "copy".into(),
+        attributes: ObjectAttributes::default(),
+        tags: vec![],
+        checksum_algorithm: None,
+        initiated: Utc::now(),
+    };
+    let part = |upload_id: &str, part_number: u32, blob: SegmentSource| AttachPart {
+        upload_id: upload_id.into(),
+        part_number,
+        blob: Some(blob),
+        size: 10,
+        etag: "e".into(),
+        blake3: "00".into(),
+        checksum: None,
+    };
+    let existing = || SegmentSource::Existing(source.clone());
+
+    // Aborted: every shared reference is returned.
+    f.store.insert_upload(&upload("up1")).await.unwrap();
+    f.store
+        .attach_part(part("up1", 1, existing()))
+        .await
+        .unwrap();
+    f.store
+        .attach_part(part("up1", 2, existing()))
+        .await
+        .unwrap();
+    assert_eq!(f.ref_count(&source).await, 3);
+    // Re-attaching the same blob under the same number changes nothing.
+    f.store
+        .attach_part(part("up1", 2, existing()))
+        .await
+        .unwrap();
+    assert_eq!(f.ref_count(&source).await, 3);
+    assert!(f.store.abort_upload("up1").await.unwrap());
+    assert_eq!(f.ref_count(&source).await, 1);
+
+    // Completed: the new version keeps one reference per segment, the
+    // parts' go.
+    f.store.insert_upload(&upload("up2")).await.unwrap();
+    f.store
+        .attach_part(part("up2", 1, existing()))
+        .await
+        .unwrap();
+    f.store
+        .attach_part(part("up2", 2, existing()))
+        .await
+        .unwrap();
+    let mut commit = f.commit("copy", vec![existing(), existing()]);
+    commit.completes_upload = Some("up2".into());
+    f.store.commit_version(commit).await.unwrap();
+    assert_eq!(f.ref_count(&source).await, 3);
+    f.delete("source", None).await;
+    assert_eq!(f.ref_count(&source).await, 2, "the copy keeps the blob");
+    f.delete("copy", None).await;
+    assert_eq!(f.ref_count(&source).await, 0);
+
+    // A blob that GC has claimed cannot be shared any more.
+    f.store.insert_upload(&upload("up3")).await.unwrap();
+    f.raw.set_blob_state(&source, "deleting").await;
+    assert!(matches!(
+        f.store.attach_part(part("up3", 1, existing())).await,
+        Err(storage_core::StorageError::BlobUnavailable { .. })
+    ));
+    assert!(f.store.list_parts("up3", 0, 10).await.unwrap().is_empty());
 }
 
 async fn bucket_delete_requires_empty_bucket(backend: Backend) {

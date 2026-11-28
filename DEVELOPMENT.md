@@ -142,7 +142,7 @@ feed untrusted bytes through the same parsers a request takes:
 | `sigv4_parse` | `Authorization` header and presigned query parsing, canonical request + verification |
 | `aws_chunked` | `aws-chunked` decoding (unsigned, signed, trailers) with arbitrary read splits |
 | `xml_bodies` | every XML request document, plus CORS/lifecycle conversion and validation |
-| `request_headers` | routing (`Target::parse`, `Operation::identify`), ranges, conditional and metadata headers |
+| `request_headers` | routing (`Target::from_request`: path and virtual-hosted style via `Host`, `Operation::identify`), ranges, copy-source ranges, conditional and metadata headers |
 | `bucket_policy` | bucket policy parsing and evaluation |
 | `post_policy` | browser POST policy decoding, conditions and signature fields |
 

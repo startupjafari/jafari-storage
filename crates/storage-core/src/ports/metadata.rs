@@ -156,7 +156,10 @@ pub struct VersionStart {
 pub struct AttachPart {
     pub upload_id: String,
     pub part_number: u32,
-    pub blob: Option<BlobId>,
+    /// The part's bytes: a freshly placed blob (UploadPart, or a ranged
+    /// UploadPartCopy) or an existing active blob shared with the copy
+    /// source (zero-copy UploadPartCopy). `None` for an empty part.
+    pub blob: Option<SegmentSource>,
     pub size: u64,
     pub etag: String,
     pub blake3: String,
@@ -680,8 +683,10 @@ pub trait MetadataStore:
     // ---- multipart --------------------------------------------------------
     async fn insert_upload(&self, upload: &MultipartUpload) -> Result<()>;
     async fn get_upload(&self, upload_id: &str) -> Result<Option<MultipartUpload>>;
-    /// Activate the part's blob and attach it, releasing any blob previously
-    /// attached under the same part number.
+    /// Activate (pending) or reference (existing, `ref_count + 1`) the
+    /// part's blob and attach it, releasing any blob previously attached
+    /// under the same part number. An existing blob that is no longer
+    /// active fails with `BlobUnavailable`.
     async fn attach_part(&self, part: AttachPart) -> Result<()>;
     async fn list_parts(
         &self,

@@ -269,13 +269,20 @@ fn parse_copy_source(raw: &str) -> Result<(String, String, Option<String>), S3Er
     Ok((bucket.to_owned(), key.to_owned(), version))
 }
 
-pub async fn copy_object(call: Call<'_>) -> Result<Response, S3Error> {
-    let headers = call.ctx.headers();
-    reject_unsupported_write_headers(headers)?;
-    let raw = header_str(headers, "x-amz-copy-source")
+/// The source of CopyObject / UploadPartCopy, after checking that the
+/// caller may read it (key scope, bucket policy, role) — writing the
+/// destination was authorized before the handler ran.
+pub(super) struct CopySource {
+    pub bucket: String,
+    pub key: String,
+    pub version_id: Option<String>,
+}
+
+pub(super) async fn authorized_copy_source(call: &Call<'_>) -> Result<CopySource, S3Error> {
+    let raw = header_str(call.ctx.headers(), "x-amz-copy-source")
         .ok_or_else(|| S3Error::invalid_argument("missing x-amz-copy-source"))?;
-    let (source_bucket, source_key, source_version) = parse_copy_source(raw)?;
-    let read_action = if source_version.is_some() {
+    let (bucket, key, version_id) = parse_copy_source(raw)?;
+    let read_action = if version_id.is_some() {
         S3Action::GetObjectVersion
     } else {
         S3Action::GetObject
@@ -284,10 +291,21 @@ pub async fn copy_object(call: Call<'_>) -> Result<Response, S3Error> {
         call.ctx,
         call.auth.principal.as_ref(),
         read_action,
-        Some(&source_bucket),
-        Some(&source_key),
+        Some(&bucket),
+        Some(&key),
     )
     .await?;
+    Ok(CopySource {
+        bucket,
+        key,
+        version_id,
+    })
+}
+
+pub async fn copy_object(call: Call<'_>) -> Result<Response, S3Error> {
+    let headers = call.ctx.headers();
+    reject_unsupported_write_headers(headers)?;
+    let source = authorized_copy_source(&call).await?;
 
     let metadata = match header_str(headers, "x-amz-metadata-directive") {
         None | Some("COPY") => MetadataDirective::Copy,
@@ -307,9 +325,9 @@ pub async fn copy_object(call: Call<'_>) -> Result<Response, S3Error> {
         .copy_object(
             call.rc,
             CopyObjectInput {
-                source_bucket,
-                source_key,
-                source_version_id: source_version,
+                source_bucket: source.bucket,
+                source_key: source.key,
+                source_version_id: source.version_id,
                 source_conditions: copy_source_conditions(headers),
                 bucket: call.ctx.target.bucket().to_owned(),
                 key: call.ctx.target.key().to_owned(),

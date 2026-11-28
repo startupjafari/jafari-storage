@@ -21,6 +21,12 @@ shutdown_grace_secs = 30
 # failed-authentication throttle). Never enable it without such a proxy:
 # clients could then choose their own address.
 trust_forwarded_for = false
+# Virtual-hosted-style S3 addressing: with "s3.example.com" listed,
+# http(s)://photos.s3.example.com/a.jpg is key "a.jpg" in bucket "photos"
+# (any port; the base domain itself stays path style). Needs a wildcard DNS
+# record (*.s3.example.com) and, for TLS, a wildcard certificate. Path style
+# (http(s)://host/bucket/key) always works. Empty: path style only.
+virtual_host_domains = []
 
 [server.tls]
 # Native TLS (rustls). HTTP/2 is negotiated through ALPN.

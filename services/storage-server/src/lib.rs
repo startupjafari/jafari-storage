@@ -113,6 +113,12 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
             max_clock_skew: chrono::Duration::seconds(config.security.max_clock_skew_secs),
             trust_forwarded_for: config.server.trust_forwarded_for,
             instant_render_ms: config.jobs.instant_timeout_ms,
+            virtual_host_domains: config
+                .server
+                .virtual_host_domains
+                .iter()
+                .filter_map(|d| storage_s3::normalize_virtual_host_domain(d))
+                .collect(),
             ..S3Config::default()
         },
     });

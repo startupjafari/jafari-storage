@@ -75,6 +75,11 @@ pub struct ServerConfig {
     pub trust_forwarded_for: bool,
     /// Native TLS for the data plane.
     pub tls: TlsConfig,
+    /// Base domains for virtual-hosted-style S3 requests: with
+    /// `["s3.example.com"]`, `photos.s3.example.com/a.jpg` is key `a.jpg` in
+    /// bucket `photos`. Path style keeps working on every host. Empty
+    /// (default): path style only.
+    pub virtual_host_domains: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -544,6 +549,7 @@ impl Default for Config {
                 header_read_timeout_secs: 30,
                 shutdown_grace_secs: 30,
                 trust_forwarded_for: false,
+                virtual_host_domains: Vec::new(),
                 tls: TlsConfig::default(),
             },
             admin: AdminConfig {
@@ -711,6 +717,14 @@ impl Config {
         if self.server.region.trim().is_empty() {
             bail!("server.region must not be empty");
         }
+        for domain in &self.server.virtual_host_domains {
+            if storage_s3::normalize_virtual_host_domain(domain).is_none() {
+                bail!(
+                    "server.virtual_host_domains: '{domain}' is not a domain name \
+                     (no scheme, port or wildcard, e.g. \"s3.example.com\")"
+                );
+            }
+        }
         if !matches!(self.storage.durability.as_str(), "strict" | "relaxed") {
             bail!("storage.durability must be 'strict' or 'relaxed'");
         }
@@ -873,5 +887,21 @@ mod tests {
         let mut config = Config::default();
         config.bootstrap.root_access_key = Some("ROOT".into());
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn virtual_host_domains_must_be_plain_domain_names() {
+        let mut config = Config::default();
+        config.server.virtual_host_domains = vec!["S3.Example.com.".into(), "localhost".into()];
+        config.validate().unwrap();
+        for bad in [
+            "*.example.com",
+            "s3.example.com:9000",
+            "https://s3.example.com",
+            "",
+        ] {
+            config.server.virtual_host_domains = vec![bad.into()];
+            assert!(config.validate().is_err(), "{bad}");
+        }
     }
 }

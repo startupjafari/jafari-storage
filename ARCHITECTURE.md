@@ -60,6 +60,29 @@ putting the trait in the adapter crate would create a dependency cycle.
 This is the ports-and-adapters pattern, and it also forbids cycles by
 construction. Crates are only created once they hold real code.
 
+### S3 request routing
+
+The data-plane router serves the JTP prefixes (`/jtp/…`, `/jafari/…`) and
+hands everything else to the S3 gateway, which addresses buckets in two
+styles:
+
+* **Path style** (`host/bucket/key`) on every host name — the default, and
+  the only style when `server.virtual_host_domains` is empty.
+* **Virtual-hosted style** (`bucket.<domain>/key`) when the host (the
+  `Host` header, or the HTTP/2 authority) is a subdomain of a configured
+  base domain. The host is compared case-insensitively, without port or
+  trailing dot; the longest matching domain wins; the base domain itself
+  stays path style. The label must be a valid bucket name
+  (`InvalidBucketName` otherwise — never a fallback to path style), and the
+  whole path is the key. Such requests reach S3 *before* the JTP routes, so
+  a key named `jtp/…` stays an object of that bucket.
+
+SigV4 needs nothing special for either style: the canonical request uses
+the path and the signed `host` header exactly as sent, so header
+signatures, presigned URLs and POST policies are bound to the style (and
+host) they were made for. CORS, bucket policies and audit records see the
+same bucket and key in both styles.
+
 ## 2. Durable write path
 
 A successful response means the object is durable according to the
@@ -233,7 +256,12 @@ tenants ─┬─ users ── access_keys (sealed secret, role, bucket scope)
 * **Objects reference blobs through ordered segments.** A simple PUT has one
   segment; a multipart object has one per part; an empty object has none.
   CompleteMultipartUpload is therefore metadata-only, and CopyObject is
-  zero-copy: it adds references instead of bytes.
+  zero-copy: it adds references instead of bytes. UploadPartCopy of a whole
+  single-blob object attaches the source blob as the part (`ref_count + 1`;
+  its ETag is already the content MD5); a range, a multipart source or a
+  checksum the source does not carry streams the source's plaintext through
+  the normal ingest pipeline into a new part blob (compressed and encrypted
+  like any upload, never buffered).
 * **Reference counting** (`ref_count`) is maintained inside the same
   transactions that add or remove references. Foreign keys from
   `version_segments` and `multipart_parts` to `blobs` are a second safety net:

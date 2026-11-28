@@ -118,6 +118,8 @@ clap = { version = "4.6", features = ["derive", "env"] }
 tempfile = "3.27"
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support", "async_tokio"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+# Custom DNS resolution for the AWS SDK in tests (virtual-hosted-style buckets).
+aws-smithy-runtime-api = { version = "1.22", features = ["client"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -11,13 +11,16 @@ use chrono::Utc;
 use md5::{Digest, Md5};
 
 use crate::errors::{Result, StorageError};
-use crate::object::{PayloadIntegrity, common_prefix, exposed_version, normalize_etag};
+use crate::object::{
+    ByteRange, ChecksumSpec, ExpectedChecksum, PayloadIntegrity, ReadConditions, common_prefix,
+    exposed_version, normalize_etag,
+};
 use crate::ports::{AttachPart, CommitVersion, SegmentSource, WritePrecondition};
 use crate::service::StorageCore;
 use crate::types::names::{validate_attributes, validate_object_key, validate_tags};
 use crate::types::{
     Bucket, ByteStream, ChecksumAlgorithm, MultipartPart, MultipartUpload, ObjectAttributes,
-    ObjectChecksum, RequestContext, Tag, ids,
+    ObjectChecksum, ObjectVersion, RequestContext, Tag, ids,
 };
 
 pub struct CreateUploadInput {
@@ -42,6 +45,35 @@ pub struct UploadPartInput {
 pub struct UploadPartOutput {
     pub etag: String,
     pub checksum: Option<ObjectChecksum>,
+}
+
+/// UploadPartCopy: a part whose bytes come from (a range of) an existing
+/// object version instead of the request body.
+#[derive(Debug, Clone)]
+pub struct UploadPartCopyInput {
+    pub bucket: String,
+    pub key: String,
+    pub upload_id: String,
+    pub part_number: u32,
+    pub source_bucket: String,
+    pub source_key: String,
+    pub source_version_id: Option<String>,
+    pub source_conditions: ReadConditions,
+    /// `x-amz-copy-source-range` (inclusive offsets); `None` copies the
+    /// whole source.
+    pub source_range: Option<ByteRange>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UploadPartCopyOutput {
+    pub etag: String,
+    pub last_modified: chrono::DateTime<Utc>,
+    pub size: u64,
+    pub checksum: Option<ObjectChecksum>,
+    /// The source version, when its bucket exposes version ids.
+    pub source_version_id: Option<String>,
+    /// The part references the source's blob instead of a new copy.
+    pub zero_copy: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -193,17 +225,22 @@ impl StorageCore {
         Ok((bucket, upload))
     }
 
-    pub async fn upload_part(
-        &self,
-        ctx: &RequestContext,
-        input: UploadPartInput,
-    ) -> Result<UploadPartOutput> {
-        if input.part_number == 0 || input.part_number > self.limits.max_parts {
+    fn check_part_number(&self, part_number: u32) -> Result<()> {
+        if part_number == 0 || part_number > self.limits.max_parts {
             return Err(StorageError::invalid_argument(format!(
                 "Part number must be an integer between 1 and {}, inclusive",
                 self.limits.max_parts
             )));
         }
+        Ok(())
+    }
+
+    pub async fn upload_part(
+        &self,
+        ctx: &RequestContext,
+        input: UploadPartInput,
+    ) -> Result<UploadPartOutput> {
+        self.check_part_number(input.part_number)?;
         let bucket = self.bucket_for(ctx, &input.bucket).await?;
         let upload = self
             .upload_for(ctx, &bucket, &input.key, &input.upload_id)
@@ -226,12 +263,23 @@ impl StorageCore {
                 },
             )
             .await?;
+        self.attach_ingested(input.upload_id, input.part_number, ingested)
+            .await
+    }
+
+    /// Attach a freshly ingested part, releasing its blob on failure.
+    async fn attach_ingested(
+        &self,
+        upload_id: String,
+        part_number: u32,
+        ingested: crate::service::Ingested,
+    ) -> Result<UploadPartOutput> {
         let etag = hex::encode(ingested.md5);
         let blob_id = ingested.blob.as_ref().map(|b| b.blob_id.clone());
         let attach = AttachPart {
-            upload_id: input.upload_id,
-            part_number: input.part_number,
-            blob: blob_id.clone(),
+            upload_id,
+            part_number,
+            blob: blob_id.clone().map(SegmentSource::Pending),
             size: ingested.size,
             etag: etag.clone(),
             blake3: ingested.blake3,
@@ -246,6 +294,115 @@ impl StorageCore {
         Ok(UploadPartOutput {
             etag,
             checksum: ingested.checksum,
+        })
+    }
+
+    /// UploadPartCopy. A copy of a whole single-blob object references the
+    /// source blob (zero-copy, like CopyObject); anything else — a range, a
+    /// multipart source, a checksum the source does not carry — streams the
+    /// source's plaintext through the ingest pipeline into a new part blob
+    /// (compressed and encrypted like any upload). Nothing is buffered.
+    pub async fn upload_part_copy(
+        &self,
+        ctx: &RequestContext,
+        input: UploadPartCopyInput,
+    ) -> Result<UploadPartCopyOutput> {
+        self.check_part_number(input.part_number)?;
+        let bucket = self.bucket_for(ctx, &input.bucket).await?;
+        let upload = self
+            .upload_for(ctx, &bucket, &input.key, &input.upload_id)
+            .await?;
+        let source_bucket = if input.source_bucket == input.bucket {
+            bucket.clone()
+        } else {
+            self.bucket_for(ctx, &input.source_bucket).await?
+        };
+        let source = self
+            .copy_source(
+                &source_bucket,
+                &input.source_key,
+                input.source_version_id.as_deref(),
+                &input.source_conditions,
+            )
+            .await?;
+        let range = match input.source_range {
+            None => None,
+            Some(range) if range.start <= range.end && range.end < source.size => Some(range),
+            Some(_) => {
+                return Err(StorageError::InvalidRange {
+                    object_size: source.size,
+                });
+            }
+        };
+        let length = range.map_or(source.size, |r| r.len());
+        if length > self.limits.max_part_size {
+            return Err(StorageError::InvalidRequest(format!(
+                "The specified copy source is larger than the maximum allowable size for a \
+                 copy source: {}",
+                self.limits.max_part_size
+            )));
+        }
+        self.precheck_quota(&bucket, Some(length), true).await?;
+        let source_version_id = exposed_version(
+            source_bucket.versioning.exposes_version_ids(),
+            source.version_id.clone(),
+        );
+
+        let whole = range.is_none_or(|r| r.start == 0 && r.end + 1 == source.size);
+        if whole && let Some(part) = shareable_part(&source, upload.checksum_algorithm) {
+            let size = part.size;
+            let etag = part.etag.clone();
+            let checksum = part.checksum.clone();
+            self.meta
+                .attach_part(AttachPart {
+                    upload_id: input.upload_id,
+                    part_number: input.part_number,
+                    ..part
+                })
+                .await?;
+            metrics::counter!("jafari_part_copy_zero_copy_total").increment(1);
+            return Ok(UploadPartCopyOutput {
+                etag,
+                last_modified: Utc::now(),
+                size,
+                checksum,
+                source_version_id,
+                zero_copy: true,
+            });
+        }
+
+        let body = self.open_version(&source, range)?;
+        let integrity = PayloadIntegrity {
+            checksum: upload.checksum_algorithm.map(|algorithm| ChecksumSpec {
+                algorithm,
+                expected: ExpectedChecksum::ComputeOnly,
+            }),
+            ..PayloadIntegrity::default()
+        };
+        let ingested = self
+            .ingest(
+                &ctx.tenant_id,
+                body,
+                Some(length),
+                self.limits.max_part_size,
+                &integrity,
+                crate::service::IngestHints {
+                    content_type: upload.attributes.content_type.as_deref(),
+                    dedup: false,
+                },
+            )
+            .await?;
+        let size = ingested.size;
+        let output = self
+            .attach_ingested(input.upload_id, input.part_number, ingested)
+            .await?;
+        Ok(UploadPartCopyOutput {
+            etag: output.etag,
+            last_modified: Utc::now(),
+            size,
+            checksum: output.checksum,
+            source_version_id,
+            zero_copy: false,
         })
     }
 
@@ -556,6 +713,46 @@ impl StorageCore {
         }
         Ok((bucket, page))
     }
+}
+
+/// The part a whole-object copy of `source` can attach without copying
+/// bytes: only a single-blob object whose ETag is the MD5 of its content
+/// (S3 part ETags are content MD5s) and that carries the upload's checksum
+/// as a full-object value. Upload id and part number are filled in by the
+/// caller.
+fn shareable_part(
+    source: &ObjectVersion,
+    algorithm: Option<ChecksumAlgorithm>,
+) -> Option<AttachPart> {
+    let [segment] = source.segments.as_slice() else {
+        return None;
+    };
+    let plain_md5 = source.etag.len() == 32 && source.etag.bytes().all(|b| b.is_ascii_hexdigit());
+    if source.parts_count.is_some()
+        || !plain_md5
+        || segment.size != source.size
+        || segment.health.is_damaged()
+    {
+        return None;
+    }
+    let checksum = match algorithm {
+        None => None,
+        Some(algorithm) => Some(
+            source
+                .checksum
+                .clone()
+                .filter(|c| c.algorithm == algorithm && !c.value.contains('-'))?,
+        ),
+    };
+    Some(AttachPart {
+        upload_id: String::new(),
+        part_number: 0,
+        blob: Some(SegmentSource::Existing(segment.blob_id.clone())),
+        size: source.size,
+        etag: source.etag.to_ascii_lowercase(),
+        blake3: segment.blake3.clone(),
+        checksum,
+    })
 }
 
 #[cfg(test)]
