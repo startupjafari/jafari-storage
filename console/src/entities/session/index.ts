@@ -6,3 +6,4 @@ export {
   useWhoami,
   type AdminPermission,
 } from './model/permissions'
+export { endSession } from './model/session'

@@ -1,35 +1,35 @@
-import { useEffect, useSyncExternalStore } from 'react'
+import { useSyncExternalStore, type ComponentType, type ReactElement } from 'react'
 import {
-  Link,
+  Navigate,
   Outlet,
   createRootRoute,
   createRoute,
   createRouter,
+  useRouterState,
   type RouterHistory,
 } from '@tanstack/react-router'
-import { useQueryClient } from '@tanstack/react-query'
-import { currentToken, subscribe } from 'shared/api/auth'
 import { Compass } from 'lucide-react'
-import { Shell } from 'widgets/app-shell/ui/app-shell'
-import { Page, PageHeader } from 'shared/ui/legacy/page-header'
-import { EmptyState } from 'shared/ui/legacy/empty-state'
-import { buttonVariants } from 'shared/ui/legacy/button'
-import { SignIn } from 'features/sign-in/ui/sign-in-page'
-import { useLoginRedirect } from 'features/sign-in/model/login-redirect'
+import { currentToken, subscribe } from 'shared/api/auth'
 import { useI18n } from 'shared/i18n'
-import { OverviewPage } from 'pages/overview/ui/overview-page'
-import { BucketsPage } from 'pages/buckets/ui/buckets-page'
-import { BucketPage } from 'pages/bucket/ui/bucket-page'
-import { AccessKeysPage } from 'pages/access-keys/ui/access-keys-page'
-import { IntentsPage } from 'pages/intents/ui/intents-page'
-import { AuditPage } from 'pages/audit/ui/audit-page'
-import { EncryptionPage } from 'pages/encryption/ui/encryption-page'
-import { ClusterPage } from 'pages/cluster/ui/cluster-page'
-import { BackendsPage } from 'pages/backends/ui/backends-page'
-import { MigrationsPage } from 'pages/migrations/ui/migrations-page'
-import { SearchPage } from 'pages/search/ui/search-page'
-import { CachePage } from 'pages/cache/ui/cache-page'
-import { RolesPage } from 'pages/roles/ui/roles-page'
+import { ErrorScreen, Forbidden, StatusScreen } from 'shared/ui'
+import { hasPermission, useWhoami, type AdminPermission } from 'entities/session'
+import { SignIn, useLoginRedirect } from 'features/sign-in'
+import { AppShell } from 'widgets/app-shell'
+import { AccountPage } from 'pages/account'
+import { OverviewPage } from 'pages/overview'
+import { BucketsPage } from 'pages/buckets'
+import { BucketPage } from 'pages/bucket'
+import { AccessKeysPage } from 'pages/access-keys'
+import { IntentsPage } from 'pages/intents'
+import { AuditPage } from 'pages/audit'
+import { EncryptionPage } from 'pages/encryption'
+import { ClusterPage } from 'pages/cluster'
+import { BackendsPage } from 'pages/backends'
+import { MigrationsPage } from 'pages/migrations'
+import { SearchPage } from 'pages/search'
+import { CachePage } from 'pages/cache'
+import { RolesPage } from 'pages/roles'
+import { UsersPage } from 'pages/users'
 
 function useToken(): string | null {
   return useSyncExternalStore(subscribe, currentToken, currentToken)
@@ -37,51 +37,66 @@ function useToken(): string | null {
 
 function Root() {
   const token = useToken()
-  const queryClient = useQueryClient()
   const login = useLoginRedirect()
-  useEffect(() => {
-    // Nothing cached under one token may be shown after signing out.
-    if (!token) queryClient.clear()
-  }, [token, queryClient])
   if (!token) return <SignIn login={login} />
   return (
-    <Shell>
+    <AppShell>
       <Outlet />
-    </Shell>
+    </AppShell>
   )
 }
 
+/** 404 inside the shell (StudentHub's not-found: the code, the address and the way back). */
 function NotFound() {
   const { t } = useI18n()
+  const pathname = useRouterState({ select: (s) => s.location.pathname })
   return (
-    <Page>
-      <PageHeader title={t('notFound.title')} subtitle={t('notFound.subtitle')} />
-      <EmptyState
-        icon={<Compass aria-hidden />}
-        title={t('notFound.emptyTitle')}
-        description={t('notFound.emptyDescription')}
-        action={
-          <Link to="/" className={buttonVariants({ variant: 'outline', size: 'md' })}>
-            {t('notFound.back')}
-          </Link>
-        }
-      />
-    </Page>
+    <StatusScreen
+      code="404"
+      icon={Compass}
+      title={t('ui.notFound')}
+      description={t('ui.notFoundDesc')}
+      detail={{ label: t('ui.notFoundPath'), value: pathname }}
+      showHome
+      showBack
+    />
   )
 }
 
-const rootRoute = createRootRoute({ component: Root, notFoundComponent: NotFound })
+/**
+ * A screen that needs a permission. Without it the screen is not opened: a 403 screen says
+ * so, instead of a page of failing requests. While `whoami` is on its way the screen
+ * renders — its own requests are checked by the server anyway.
+ */
+function guarded(Page: ComponentType, permission: AdminPermission): () => ReactElement {
+  function Guarded() {
+    const me = useWhoami()
+    if (me.data && !hasPermission(me.data.permissions, permission)) return <Forbidden />
+    return <Page />
+  }
+  Guarded.displayName = `Guarded(${Page.displayName ?? Page.name})`
+  return Guarded
+}
 
-const overviewRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: '/',
-  component: OverviewPage,
+/**
+ * The start page. An identity that may not read the node (a console user without roles yet)
+ * has nothing to see on the overview: it lands on its account instead.
+ */
+function Home() {
+  const me = useWhoami()
+  if (me.data && !hasPermission(me.data.permissions, 'admin:Read')) {
+    return <Navigate to="/account" replace />
+  }
+  return <OverviewPage />
+}
+
+const rootRoute = createRootRoute({
+  component: Root,
+  notFoundComponent: NotFound,
+  errorComponent: ({ error, reset }) => <ErrorScreen error={error as Error} reset={reset} />,
 })
-const bucketsRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: '/buckets',
-  component: BucketsPage,
-})
+
+const read = 'admin:Read' as const
 
 export interface BucketSearch {
   prefix?: string
@@ -95,64 +110,82 @@ export const bucketRoute = createRoute({
     prefix: typeof search.prefix === 'string' && search.prefix ? search.prefix : undefined,
     key: typeof search.key === 'string' && search.key ? search.key : undefined,
   }),
-  component: BucketPage,
+  component: guarded(BucketPage, read),
 })
 
+const homeRoute = createRoute({ getParentRoute: () => rootRoute, path: '/', component: Home })
+const accountRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/account',
+  component: AccountPage,
+})
+const bucketsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/buckets',
+  component: guarded(BucketsPage, read),
+})
+const usersRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/users',
+  component: guarded(UsersPage, read),
+})
 const accessKeysRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/access-keys',
-  component: AccessKeysPage,
+  component: guarded(AccessKeysPage, read),
 })
 const rolesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/roles',
-  component: RolesPage,
+  component: guarded(RolesPage, read),
 })
 const intentsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/intents',
-  component: IntentsPage,
+  component: guarded(IntentsPage, read),
 })
 const auditRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/audit',
-  component: AuditPage,
+  component: guarded(AuditPage, 'admin:ReadAudit'),
 })
 const encryptionRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/encryption',
-  component: EncryptionPage,
+  component: guarded(EncryptionPage, read),
 })
 const clusterRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/cluster',
-  component: ClusterPage,
+  component: guarded(ClusterPage, read),
 })
 const backendsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/backends',
-  component: BackendsPage,
+  component: guarded(BackendsPage, read),
 })
 const migrationsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/migrations',
-  component: MigrationsPage,
+  component: guarded(MigrationsPage, read),
 })
 const searchRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/search',
-  component: SearchPage,
+  component: guarded(SearchPage, read),
 })
 const cacheRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/cache',
-  component: CachePage,
+  component: guarded(CachePage, read),
 })
 
 const routeTree = rootRoute.addChildren([
-  overviewRoute,
+  homeRoute,
+  accountRoute,
   bucketsRoute,
   bucketRoute,
+  usersRoute,
   accessKeysRoute,
   rolesRoute,
   intentsRoute,
@@ -173,7 +206,6 @@ export function createAppRouter(history?: RouterHistory) {
     basepath: BASEPATH,
     history,
     defaultPreload: false,
-    scrollRestoration: true,
   })
 }
 

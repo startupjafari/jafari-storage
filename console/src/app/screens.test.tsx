@@ -74,7 +74,9 @@ describe('sign in', () => {
     const input = await screen.findByLabelText('Admin token')
     await user.type(input, 'wrong')
     await user.click(screen.getByRole('button', { name: 'Sign in' }))
+    // A rejected token is the field's error, in its label row.
     expect(await screen.findByRole('alert')).toHaveTextContent('not accepted')
+    expect(input).toHaveAttribute('aria-invalid', 'true')
     expect(window.sessionStorage.getItem('jafari.admin.token')).toBeNull()
 
     await user.clear(input)
@@ -97,7 +99,7 @@ describe('sign in', () => {
     })
     renderAt('/access-keys')
     expect(await screen.findByLabelText('Admin token')).toBeInTheDocument()
-    expect(screen.getByRole('alert')).toHaveTextContent('session ended')
+    expect(await screen.findByText(/session ended/)).toBeInTheDocument()
     expect(window.sessionStorage.getItem('jafari.admin.token')).toBeNull()
   })
 })
@@ -112,6 +114,7 @@ describe('overview', () => {
       'GET /admin/v1/integrity': INTEGRITY,
       'GET /admin/v1/cache': notImplemented(),
       'GET /admin/v1/cluster': notImplemented(),
+      'GET /admin/v1/auth/whoami': ADMIN_WHOAMI,
     })
     renderAt('/')
     expect(await screen.findByText('kz-ala-1')).toBeInTheDocument()
@@ -122,7 +125,9 @@ describe('overview', () => {
       await screen.findByText('Smart Cache is not configured on this node.'),
     ).toBeInTheDocument()
     expect(await screen.findByText('Cluster is not configured on this node.')).toBeInTheDocument()
-    await user().click(screen.getByRole('button', { name: 'Sign out' }))
+    const u = user()
+    await u.click(await screen.findByRole('button', { name: 'Account menu: Admin token' }))
+    await u.click(await screen.findByRole('menuitem', { name: 'Sign out' }))
     expect(await screen.findByLabelText('Admin token')).toBeInTheDocument()
     expect(window.sessionStorage.getItem('jafari.admin.token')).toBeNull()
   })
@@ -130,6 +135,17 @@ describe('overview', () => {
 
 function user() {
   return userEvent.setup()
+}
+
+// Who is signed in: the admin token, allowed everything (screens hide what it may not do).
+const ADMIN_WHOAMI = {
+  kind: 'admin-token',
+  id: null,
+  name: null,
+  groups: [],
+  roles: [],
+  permissions: ['*'],
+  expiresAt: null,
 }
 
 describe('cluster', () => {
@@ -172,13 +188,15 @@ describe('cluster', () => {
       },
       'POST /admin/v1/cluster/nodes/n2/state': (c) =>
         json({ id: 'n2', state: JSON.parse(c.body ?? '{}').state }),
+      'GET /admin/v1/auth/whoami': ADMIN_WHOAMI,
     })
     const u = user()
     renderAt('/cluster')
-    const table = await screen.findByRole('region', { name: 'Nodes (2)' })
+    const table = await screen.findByRole('table', { name: 'Nodes (2)' })
     const row = within(table).getByText('n2').closest('tr') as HTMLElement
     expect(within(row).getByText('down')).toBeInTheDocument()
-    await u.click(within(row).getByRole('button', { name: 'Drain' }))
+    await u.click(await within(row).findByRole('button', { name: 'Actions for node n2' }))
+    await u.click(await screen.findByRole('menuitem', { name: 'Drain' }))
     const dialog = await screen.findByRole('alertdialog', { name: 'Drain node n2?' })
     await u.click(within(dialog).getByRole('button', { name: 'Drain' }))
     await waitFor(() =>
@@ -197,6 +215,15 @@ describe('access keys', () => {
     let created = false
     const { calls } = mockApi({
       'GET /admin/v1/info': INFO,
+      'GET /admin/v1/auth/whoami': {
+        kind: 'admin-token',
+        id: null,
+        name: null,
+        groups: [],
+        roles: [],
+        permissions: ['*'],
+        expiresAt: null,
+      },
       'GET /admin/v1/buckets': {
         buckets: [
           {
@@ -300,16 +327,20 @@ describe('backends', () => {
         'BackendInUse',
         'the backend still holds copies or has an unfinished migration; recall the data first',
       ),
+      'GET /admin/v1/auth/whoami': ADMIN_WHOAMI,
     })
     const u = user()
     renderAt('/backends')
     expect(await screen.findByText('r2-eu')).toBeInTheDocument()
     expect(await screen.findByText(/Placement is not configured on this node/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Add backend' })).toBeDisabled()
-    await u.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(await screen.findByRole('button', { name: 'Add backend' })).toBeDisabled()
+    await u.click(screen.getByRole('button', { name: 'Actions for r2-eu' }))
+    await u.click(await screen.findByRole('menuitem', { name: 'Delete' }))
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete backend r2-eu?' })
     await u.click(within(dialog).getByRole('button', { name: 'Delete backend' }))
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('still holds copies')
+    // A server refusal is a toast: the translated lead, the server's reason as its detail.
+    expect(await screen.findByText('Could not delete r2-eu')).toBeInTheDocument()
+    expect(screen.getByText(/still holds copies/)).toBeInTheDocument()
   })
 })
 
@@ -378,6 +409,15 @@ describe('form controls', () => {
     setToken('t')
     const { calls } = mockApi({
       'GET /admin/v1/info': INFO,
+      'GET /admin/v1/auth/whoami': {
+        kind: 'admin-token',
+        id: null,
+        name: null,
+        groups: [],
+        roles: [],
+        permissions: ['*'],
+        expiresAt: null,
+      },
       'GET /admin/v1/access-keys': {
         accessKeys: [
           {
@@ -409,6 +449,7 @@ describe('form controls', () => {
       'GET /admin/v1/info': INFO,
       'GET /admin/v1/cluster': CLUSTER,
       'GET /admin/v1/backends': { backends: [] },
+      'GET /admin/v1/auth/whoami': ADMIN_WHOAMI,
     })
     const u = user()
     renderAt('/backends')
@@ -443,6 +484,7 @@ describe('form controls', () => {
       'GET /admin/v1/migrations': { migrations: [] },
       'GET /admin/v1/backends': { backends: [] },
       'GET /admin/v1/buckets': { buckets: [] },
+      'GET /admin/v1/auth/whoami': ADMIN_WHOAMI,
     })
     const u = user()
     renderAt('/migrations')

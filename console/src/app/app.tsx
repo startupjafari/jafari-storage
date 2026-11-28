@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider, type RouterHistory } from '@tanstack/react-router'
 import { ApiError } from 'shared/api/client'
+import { currentToken, subscribe } from 'shared/api/auth'
 import { ConfirmProvider, OverflowHint, Toaster, TooltipProvider } from 'shared/ui'
 // For its side effect: remembers what was pressed, so windows grow out of that element
 // (shared/lib/modal-origin.ts). Must be listening before the first click.
@@ -34,7 +35,15 @@ export function App({
   queryClient?: QueryClient
   history?: RouterHistory
 }) {
-  const [client] = useState(() => queryClient ?? createQueryClient())
+  const [client] = useState(() => {
+    const c = queryClient ?? createQueryClient()
+    // Nothing cached under one identity may be shown to the next: the cache goes the moment
+    // the token does — synchronously, before the sign-in screen starts its own queries.
+    subscribe(() => {
+      if (!currentToken()) c.clear()
+    })
+    return c
+  })
   const [router] = useState(() => createAppRouter(history))
   return (
     <QueryClientProvider client={client}>

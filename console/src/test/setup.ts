@@ -2,6 +2,7 @@ import '@testing-library/jest-dom/vitest'
 import { afterEach } from 'vitest'
 import { cleanup, configure } from '@testing-library/react'
 import { setLocale } from 'shared/i18n'
+import { signOut } from 'shared/api/auth'
 
 // Radix dialogs and toasts render a little later than plain markup; give
 // findBy* queries room on a busy machine.
@@ -46,6 +47,8 @@ if (!('ResizeObserver' in window)) {
 
 afterEach(() => {
   cleanup()
+  // The token also lives in memory (when sessionStorage is blocked): forget it between tests.
+  signOut('manual')
   window.sessionStorage.clear()
   window.localStorage.clear()
   setLocale('en', false)

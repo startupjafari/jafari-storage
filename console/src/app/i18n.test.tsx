@@ -6,7 +6,7 @@ import { QueryClient } from '@tanstack/react-query'
 import { App } from './app'
 import { setToken } from 'shared/api/auth'
 import { setLocale } from 'shared/i18n'
-import { INFO, apiError, mockApi, notImplemented } from '../test/mockApi'
+import { ADMIN_TOKEN_WHOAMI, INFO, apiError, mockApi, notImplemented } from '../test/mockApi'
 
 function renderAt(path: string) {
   const queryClient = new QueryClient({
@@ -17,6 +17,17 @@ function renderAt(path: string) {
 }
 
 const now = new Date(Date.now() - 5 * 60 * 1000).toISOString()
+
+const ACCOUNT_TOKEN = {
+  kind: 'admin-token',
+  username: null,
+  displayName: null,
+  createdAt: null,
+  lastLoginAt: null,
+  passwordChangedAt: null,
+  canChangePassword: false,
+  canEditProfile: false,
+}
 
 const BUCKETS = {
   'GET /admin/v1/info': INFO,
@@ -80,13 +91,16 @@ const normalize = (text: string | null | undefined) => (text ?? '').replace(/[ 
 describe('language switch', () => {
   it('switches the console to Russian and Kazakh, remembers it and sets <html lang>', async () => {
     setToken('t')
-    mockApi({ 'GET /admin/v1/info': INFO, 'GET /admin/v1/cache': notImplemented() })
+    mockApi({
+      'GET /admin/v1/info': INFO,
+      'GET /admin/v1/cache': notImplemented(),
+      'GET /admin/v1/auth/whoami': ADMIN_TOKEN_WHOAMI,
+      'GET /admin/v1/account': ACCOUNT_TOKEN,
+    })
     const user = userEvent.setup()
-    renderAt('/cache')
-    expect(
-      await screen.findByRole('heading', { name: 'Smart Cache', level: 1 }),
-    ).toBeInTheDocument()
-    const language = screen.getByRole('combobox', { name: 'Language' })
+    renderAt('/account')
+    await user.click(await screen.findByRole('button', { name: 'Preferences' }))
+    const language = await screen.findByRole('combobox', { name: 'Language' })
     expect(language).toHaveTextContent('English')
     const choose = async (label: string, name: string) => {
       await user.click(screen.getByRole('combobox', { name: label }))
@@ -97,19 +111,43 @@ describe('language switch', () => {
     expect(document.documentElement.lang).toBe('ru')
     expect(document.title).toBe('Консоль Jafari Storage')
     expect(window.localStorage.getItem('jafari.console.locale')).toBe('ru')
-    expect(screen.getByRole('link', { name: 'Бакеты' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Выйти' })).toBeInTheDocument()
-    expect(screen.getByText('Функция «Smart Cache» не настроена на этом узле.')).toBeInTheDocument()
+    const sidebar = screen.getByRole('navigation', { name: 'Основная навигация' })
+    expect(within(sidebar).getByRole('link', { name: 'Бакеты' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Меню аккаунта: Токен администратора' }),
+    ).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'Тема' })).toBeInTheDocument()
 
     await choose('Язык', 'Қазақша')
     expect(document.documentElement.lang).toBe('kk')
     expect(document.title).toBe('Jafari Storage консолі')
     expect(window.localStorage.getItem('jafari.console.locale')).toBe('kk')
-    expect(screen.getByRole('link', { name: 'Бакеттер' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Шығу' })).toBeInTheDocument()
+    expect(within(sidebar).getByRole('link', { name: 'Бакеттер' })).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'Тіл' })).toHaveTextContent('Қазақша')
     expect(screen.getByRole('combobox', { name: 'Тіл' })).toHaveAttribute('lang', 'kk')
+  })
+
+  it('switches the language from the account menu', async () => {
+    setToken('t')
+    mockApi({
+      'GET /admin/v1/info': INFO,
+      'GET /admin/v1/cache': notImplemented(),
+      'GET /admin/v1/auth/whoami': ADMIN_TOKEN_WHOAMI,
+    })
+    const user = userEvent.setup()
+    renderAt('/cache')
+    await user.click(await screen.findByRole('button', { name: 'Account menu: Admin token' }))
+    // The language list is a submenu: it opens to the side of its row (keyboard: → and ↓).
+    const row = await screen.findByRole('menuitem', { name: /Language/ })
+    row.focus()
+    await user.keyboard('{ArrowRight}')
+    const kazakh = await screen.findByRole('menuitemradio', { name: 'Қазақша' })
+    kazakh.focus()
+    await user.keyboard('{Enter}')
+    expect(document.documentElement.lang).toBe('kk')
+    expect(
+      await screen.findByRole('heading', { name: 'Smart Cache', level: 1 }),
+    ).toBeInTheDocument()
   })
 
   it('is on the sign-in page too', async () => {
@@ -122,7 +160,7 @@ describe('language switch', () => {
     const input = screen.getByLabelText('Токен администратора')
     await user.type(input, 'wrong')
     await user.click(screen.getByRole('button', { name: 'Войти' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Этот токен не принят.')
+    expect(await screen.findByText('Этот токен не принят.')).toBeInTheDocument()
     expect(window.localStorage.getItem('jafari.console.locale')).toBe('ru')
   })
 })
@@ -134,8 +172,7 @@ describe('screens in Russian and Kazakh', () => {
     mockApi(BUCKETS)
     renderAt('/buckets')
     expect(await screen.findByRole('heading', { name: 'Бакеты', level: 1 })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Все бакеты' })).toBeInTheDocument()
-    const table = await screen.findByRole('region', { name: 'Бакеты' })
+    const table = await screen.findByRole('table', { name: 'Все бакеты' })
     for (const header of [
       'Имя',
       'Тенант',
@@ -156,7 +193,7 @@ describe('screens in Russian and Kazakh', () => {
       ),
     ).toBeInTheDocument()
     expect(within(table).getAllByText('5 минут назад').length).toBeGreaterThan(0)
-    expect(screen.getByRole('button', { name: 'Задать квоту' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Тенанты' })).toBeInTheDocument()
   })
 
   it('renders the buckets page in Kazakh', async () => {
@@ -165,7 +202,7 @@ describe('screens in Russian and Kazakh', () => {
     mockApi(BUCKETS)
     renderAt('/buckets')
     expect(await screen.findByRole('heading', { name: 'Бакеттер', level: 1 })).toBeInTheDocument()
-    const table = await screen.findByRole('region', { name: 'Бакеттер' })
+    const table = await screen.findByRole('table', { name: 'Барлық бакеттер' })
     expect(within(table).getByRole('columnheader', { name: 'Атауы' })).toBeInTheDocument()
     expect(within(table).getByText('өшірулі')).toBeInTheDocument()
     expect(
@@ -188,7 +225,7 @@ describe('screens in Russian and Kazakh', () => {
     expect(alert).toHaveTextContent('Не удалось загрузить данные')
     expect(alert).toHaveTextContent('metadata store is locked')
     expect(alert).toHaveTextContent('InternalError')
-    expect(within(alert).getByRole('button', { name: 'Повторить' })).toBeInTheDocument()
+    expect(within(alert).getByRole('button', { name: 'Попробовать снова' })).toBeInTheDocument()
   })
 
   it('translates "the server could not be reached", which the console detects itself', async () => {
