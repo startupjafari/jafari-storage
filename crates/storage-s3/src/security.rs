@@ -80,7 +80,10 @@ pub fn check_blocked(state: &S3State, ip: Option<IpAddr>) -> Result<(), S3Error>
 /// Codes that mean "these credentials are wrong" — what credential guessing
 /// produces, as opposed to a valid caller lacking permission.
 fn is_credential_failure(code: &str) -> bool {
-    matches!(code, "InvalidAccessKeyId" | "SignatureDoesNotMatch")
+    matches!(
+        code,
+        "InvalidAccessKeyId" | "SignatureDoesNotMatch" | "InvalidToken"
+    )
 }
 
 /// Audit and throttle a rejected request.
@@ -96,6 +99,8 @@ pub fn note_rejection(
         | "SignatureDoesNotMatch"
         | "AuthorizationHeaderMalformed"
         | "RequestTimeTooSkewed"
+        | "InvalidToken"
+        | "ExpiredToken"
         | "InvalidPolicyDocument" => AuditOutcome::Failure,
         "AccessDenied" => AuditOutcome::Denied,
         _ => return,

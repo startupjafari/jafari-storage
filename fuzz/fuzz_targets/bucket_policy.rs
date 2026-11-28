@@ -18,9 +18,19 @@ fuzz_target!(|data: &[u8]| {
         S3Action::PutObject,
         S3Action::ListBucket,
     ] {
-        for key in [None, Some("AKIAFUZZ")] {
+        for (key, role_arn, session_arn) in [
+            (None, None, None),
+            (Some("AKIAFUZZ"), None, None),
+            (
+                Some("JTFUZZ"),
+                Some("arn:jafari:iam::ten_default:role/ci"),
+                Some("arn:jafari:sts::ten_default:assumed-role/ci/run"),
+            ),
+        ] {
             let _ = policy.evaluate(&RequestFacts {
                 access_key_id: key,
+                role_arn,
+                session_arn,
                 action,
                 resource: &resource,
                 source_ip: Some("10.1.2.3".parse().unwrap()),

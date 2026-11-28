@@ -274,6 +274,9 @@ pub async fn post_object(ctx: Ctx<'_>, body: Body) -> Result<Response, S3Error> 
         .filter(|c| c.status == KeyStatus::Active)
         .ok_or(AuthError::InvalidAccessKeyId)?;
     let now = Utc::now();
+    // Temporary credentials carry their session token as a form field
+    // (which the policy must cover, like every field).
+    credentials.check_session(form.get("x-amz-security-token"), now)?;
     sigv4::verify_post_signature(
         &signed,
         policy_b64,

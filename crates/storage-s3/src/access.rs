@@ -179,8 +179,11 @@ pub async fn authorize(
                     || (ctx.state.config.trust_forwarded_for
                         && header_str(headers, "x-forwarded-proto")
                             .is_some_and(|p| p.eq_ignore_ascii_case("https")));
+                let session = principal.and_then(|p| p.session.as_deref());
                 policy.evaluate(&RequestFacts {
                     access_key_id: principal.map(|p| p.access_key_id.as_str()),
+                    role_arn: session.map(|s| s.role_arn.as_str()),
+                    session_arn: session.map(|s| s.arn.as_str()),
                     action,
                     resource: &resource,
                     source_ip: ctx.client_ip,
