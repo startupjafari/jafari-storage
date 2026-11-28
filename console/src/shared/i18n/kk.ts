@@ -356,7 +356,6 @@ export const kk: Messages = {
 
   account: {
     title: 'Аккаунт',
-    subtitle: 'Осы түйінде кім екеніңіз, не істей алатыныңыз және қалай кіретініңіз',
     sections: 'Аккаунт баптаулары',
     navProfile: 'Профиль',
     navSecurity: 'Қауіпсіздік',

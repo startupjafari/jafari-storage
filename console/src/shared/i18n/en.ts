@@ -332,7 +332,6 @@ export const en = {
 
   account: {
     title: 'Account',
-    subtitle: 'Who you are on this node, what you can do and how you sign in',
     sections: 'Account settings',
     navProfile: 'Profile',
     navSecurity: 'Security',

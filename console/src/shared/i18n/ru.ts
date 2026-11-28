@@ -449,7 +449,6 @@ export const ru: Messages = {
 
   account: {
     title: 'Аккаунт',
-    subtitle: 'Кто вы на этом узле, что вам доступно и как вы входите',
     sections: 'Настройки аккаунта',
     navProfile: 'Профиль',
     navSecurity: 'Безопасность',
