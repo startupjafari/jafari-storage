@@ -155,6 +155,68 @@ SKIP_BUILD=1 IMAGE=jafari-storage:dev KEEP=1 scripts/kind-smoke.sh  # reuse an i
 
 The `Kind` workflow runs it on demand (`workflow_dispatch`).
 
+## Local demo stand
+
+Two scripts bring up a stand where every console screen has data to look
+at and every feature can be tried by hand. Everything listens on
+127.0.0.1 with fixed, public development credentials; data, logs and pids
+live in `.dev-stand/` (git-ignored).
+
+```bash
+scripts/dev-stand.sh start     # build (SKIP_BUILD=1 to skip), start, wait for /health/ready
+scripts/dev-seed.sh            # seed through S3, JTP and the admin API (safe to re-run)
+scripts/dev-stand.sh status    # URLs, pids and every credential
+scripts/dev-stand.sh stop      # or: restart, reset (stop and delete .dev-stand/), logs [node]
+```
+
+| What | Where | Notes |
+|---|---|---|
+| primary | S3/JTP `:9000`, console `http://127.0.0.1:9001/console/` | encryption (local KEKs), `GLACIER` and `DEEP_ARCHIVE` on the archive node, `DEEP_ARCHIVE` restore-required, SSO and STS, short maintenance intervals |
+| archive | S3 `:9300`, console `:9301` | second node, registered by the seed as Portable Objects backend `archive` (jurisdiction `eu-archive`) |
+| OIDC mock | `http://127.0.0.1:8090/jafari` | `ghcr.io/navikt/mock-oauth2-server` in Docker; `DEV_STAND_OIDC=0` skips it |
+
+Console sign-in: `admin` / `jafari-admin-2026` or the admin token
+`dev-admin-token-change-me`; the seed adds `operator`, `auditor`, `viewer`,
+`maria` (custom role `media-editor`), `backup-bot` and a disabled
+`contractor`, all with password `jafari-demo-2026`. "Mock SSO (dev)" accepts
+any username; the login form's claims field picks the groups, e.g.
+`{"groups":["jafari-auditors"]}` (without claims: `jafari-admins` → admin).
+
+The seed creates seven buckets (versioning on/suspended/off, CORS, bucket
+policies with Allow and Deny, lifecycle rules with expirations and
+transitions, quotas, a residency rule), about 300 objects (documents in
+English and Russian for search, invoices with tags and metadata, images and a
+video with intents, versions and a delete marker, a 64 MiB multipart object,
+UploadPartCopy, `STANDARD_IA`, `GLACIER` and `DEEP_ARCHIVE` objects with one
+restore), access keys of every role (one scoped, one disabled), roles and
+bindings, intent policy versions, object relations, delta and resumable
+uploads, a KEK rotation, a copy migration to the archive node, lifecycle,
+reindex, reconciliation and scrub runs, cache traffic, denied requests and an
+STS session. Its summary (and `.dev-stand/seed-credentials.txt`) lists the
+generated keys. One-off steps are recorded in `.dev-stand/seed-state/`;
+`scripts/dev-seed.sh --force` repeats them.
+
+STS with a token from the mock (client credentials carry `aud` `jafari-sts`
+and group `jafari-ci`, which may assume `read-only` and `media-editor`):
+
+```bash
+TOKEN=$(curl -s http://127.0.0.1:8090/jafari/token -d grant_type=client_credentials \
+  -d client_id=ci -d client_secret=ci | jq -r .access_token)
+curl "http://127.0.0.1:9000/?Action=AssumeRoleWithWebIdentity&Version=2011-06-15&RoleArn=media-editor&RoleSessionName=me&WebIdentityToken=$TOKEN"
+```
+
+`scripts/dev-stand.sh cluster-start` adds a three-node cluster on PostgreSQL
+(container `jafari-pg`, database `jafari_devstand`): zones a/b/c, replicas
+2, write quorum 2, `STANDARD_IA` as `ec:2+1`; S3 on 9400/9410/9420, consoles
+on 9401/9411/9421 (port 9400 is also the SDK end-to-end server's; run one at
+a time). `cluster-stop` stops it. `scripts/dev-stand.sh config <node>` prints
+a node's effective configuration and `scripts/dev-stand.sh cli <node> <command>`
+runs a CLI command with its settings (e.g. `cli primary verify`).
+
+To keep the stand's data in another checkout (e.g. when the scripts run from
+a worktree), set `JAFARI_STAND_ROOT=<checkout>`: `.dev-stand/`,
+`console/dist` and `target/` are then taken from there.
+
 ## Where things live
 
 | Change | Crate |

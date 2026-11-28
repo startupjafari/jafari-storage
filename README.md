@@ -93,6 +93,12 @@ cargo build --release -p storage-server
 Data plane: `http://127.0.0.1:9000` (S3 and JTP). Control plane:
 `http://127.0.0.1:9001` (`/health/ready`, `/metrics`, `/admin/v1/*`).
 
+To try every feature with data already in place, start the local demo stand
+instead: `scripts/dev-stand.sh start && scripts/dev-seed.sh` (a primary
+node, an archive node as tiering backend, SSO and STS through a mock OIDC
+provider, and a few hundred seeded objects; see
+[DEVELOPMENT.md](DEVELOPMENT.md#local-demo-stand)).
+
 ### Use it from S3 clients
 
 AWS CLI:
