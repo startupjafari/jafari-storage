@@ -46,4 +46,5 @@ sdks/e2e-server.sh stop
 | `manifest` | media manifest (renditions, placeholders, status) |
 | `deliveryUrl` | presigned adaptive-delivery URL (width, DPR, formats, variant, versionId) for `<img src>` |
 | `prefetchBudget` | bytes per minute and concurrency the node welcomes now |
-| `search` | full-text, semantic or hybrid search over the buckets the caller may list |
+| `search` / `searchPage` / `searchAll` | full-text (`text`, alias `keyword`), semantic or hybrid search over the buckets the caller may list; `searchPage` returns the `next` cursor (pass it as `after`), `searchAll` follows it (up to 200 results) |
+| `objectHealth` | health passport of an object: status (`healthy`, `unverified`, `degraded`, `damaged`), last verification, checksum verdict, copies by kind, zone and jurisdiction |
