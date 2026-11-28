@@ -7,7 +7,15 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-publish = false
+# The workspace never publishes; this crate is released to crates.io by the
+# sdk-rust-v* tag (see sdks/README.md).
+publish = true
+readme = "README.md"
+homepage = "https://github.com/startupjafari/jafari-storage/tree/main/sdks/rust"
+documentation = "https://docs.rs/jafari-sdk"
+keywords = ["storage", "s3", "delta-transfer", "cdc", "jafari"]
+categories = ["api-bindings", "network-programming", "filesystem"]
+include = ["src/**/*.rs", "README.md", "LICENSE", "NOTICE"]
 
 [dependencies]
 aws-credential-types = "1.3"

@@ -140,16 +140,37 @@ export class JafariClient {
     return this.call('GET', '/jtp/v1/prefetch');
   }
 
-  /** Full-text, semantic or hybrid search over the buckets the caller may list. */
-  async search(q, { bucket, prefix, mode, type, limit } = {}) {
+  /** Full-text, semantic or hybrid search over the buckets the caller may list: one page of results. */
+  async search(q, options = {}) {
+    return (await this.searchPage(q, options)).results;
+  }
+
+  /** One page of a search; pass `next` back as `after` for the following page (`null` on the last). */
+  searchPage(q, { bucket, prefix, mode, type, intent, limit, after } = {}) {
     const query = [['q', q]];
     if (bucket) query.push(['bucket', bucket]);
     if (prefix) query.push(['prefix', prefix]);
     if (mode) query.push(['mode', mode]);
     if (type) query.push(['type', type]);
+    if (intent) query.push(['intent', intent]);
     if (limit) query.push(['limit', String(limit)]);
-    const out = await this.call('GET', '/jtp/v1/search', { query });
-    return out.results;
+    if (after) query.push(['after', after]);
+    return this.call('GET', '/jtp/v1/search', { query });
+  }
+
+  /** Every result of a search, page by page (at most the server's `maxResults`). */
+  async *searchAll(q, options = {}) {
+    let after = options.after;
+    do {
+      const page = await this.searchPage(q, { ...options, after });
+      yield* page.results;
+      after = page.next;
+    } while (after);
+  }
+
+  /** The health passport of an object: status, verification, copies (JTP-SPEC §13). */
+  objectHealth(bucket, key, versionId) {
+    return this.call('GET', JafariClient.objectPath('health', bucket, key), { query: versionId ? [['versionId', versionId]] : [] });
   }
 
   // ---- delta transfer ---------------------------------------------------

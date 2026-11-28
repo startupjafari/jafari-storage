@@ -4,7 +4,7 @@ import json
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import blake3
@@ -131,22 +131,49 @@ class Client:
     def prefetch_budget(self) -> Dict[str, Any]:
         return self.call("GET", "/jtp/v1/prefetch")
 
-    def search(
+    def search(self, q: str, **options) -> List[Dict[str, Any]]:
+        """Full-text, semantic or hybrid search over the buckets the caller
+        may list: the results of one page (options as for `search_page`)."""
+        return self.search_page(q, **options)["results"]
+
+    def search_page(
         self,
         q: str,
         bucket: Optional[str] = None,
         prefix: Optional[str] = None,
         mode: Optional[str] = None,
         content_type: Optional[str] = None,
+        intent: Optional[str] = None,
         limit: Optional[int] = None,
-    ) -> List[Dict[str, Any]]:
-        """Full-text, semantic or hybrid search over the buckets the caller may list."""
+        after: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """One page of a search: ``{"query", "mode", "results", "next"}``.
+
+        ``mode`` is ``text`` (alias ``keyword``), ``semantic`` or ``hybrid``;
+        pass ``next`` back as ``after`` for the following page (``None`` on
+        the last one).
+        """
         query = [("q", q)]
         for name, value in (("bucket", bucket), ("prefix", prefix), ("mode", mode),
-                            ("type", content_type), ("limit", limit)):
+                            ("type", content_type), ("intent", intent), ("limit", limit),
+                            ("after", after)):
             if value:
                 query.append((name, str(value)))
-        return self.call("GET", "/jtp/v1/search", query=query)["results"]
+        return self.call("GET", "/jtp/v1/search", query=query)
+
+    def search_all(self, q: str, **options) -> Iterator[Dict[str, Any]]:
+        """Every result of a search, page by page (up to the server's ``maxResults``)."""
+        while True:
+            page = self.search_page(q, **options)
+            yield from page["results"]
+            if not page.get("next"):
+                return
+            options["after"] = page["next"]
+
+    def object_health(self, bucket: str, key: str, version_id: Optional[str] = None) -> Dict[str, Any]:
+        """The health passport of an object: status, verification, copies (JTP-SPEC §13)."""
+        query = [("versionId", version_id)] if version_id else []
+        return self.call("GET", self.object_path("health", bucket, key), query=query)
 
     # ---- delta transfer ---------------------------------------------------
     def upload_delta(self, bucket: str, key: str, data: bytes, **options) -> Dict[str, Any]:

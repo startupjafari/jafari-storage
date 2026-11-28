@@ -1,8 +1,17 @@
 {
   "name": "@jafari/storage",
   "version": "0.1.0",
-  "description": "Jafari Storage SDK for JavaScript: JTP delta transfer, resumable uploads, media manifests, adaptive delivery, prefetch scheduling",
+  "description": "Jafari Storage SDK for JavaScript: JTP delta transfer, resumable uploads, media manifests, adaptive delivery, prefetch scheduling, search and health passports",
   "license": "Apache-2.0",
+  "author": "Mehman Jafari",
+  "homepage": "https://github.com/startupjafari/jafari-storage/tree/main/sdks/js#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/startupjafari/jafari-storage.git",
+    "directory": "sdks/js"
+  },
+  "bugs": { "url": "https://github.com/startupjafari/jafari-storage/issues" },
+  "keywords": ["jafari", "storage", "s3", "object-storage", "delta-transfer", "resumable-upload", "cdc", "sigv4"],
   "type": "module",
   "main": "./src/index.js",
   "types": "./index.d.ts",
@@ -10,10 +19,16 @@
     ".": {
       "types": "./index.d.ts",
       "default": "./src/index.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
-  "files": ["src", "index.d.ts", "README.md"],
+  "files": ["src", "index.d.ts", "README.md", "LICENSE", "NOTICE"],
+  "sideEffects": false,
   "engines": { "node": ">=18" },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "scripts": {
     "test": "node --test test/*.test.js"
   },

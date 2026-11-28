@@ -194,6 +194,42 @@ pub struct ShardCandidate {
     pub shard: u16,
 }
 
+/// Integrity facts of one object version's segments, aggregated in the
+/// store so that a health passport costs a constant number of queries
+/// however many segments the version has.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VersionHealthFacts {
+    /// Distinct blobs the version's segments use.
+    pub blobs: u64,
+    /// Blobs the scrubber has not re-read since they were written.
+    pub never_verified: u64,
+    /// Oldest scrubber verification among the blobs that have one.
+    pub oldest_verified: Option<DateTime<Utc>>,
+    /// Fewest `ok` copies any of the blobs has (0 when no copy is recorded).
+    pub min_ok_copies: u64,
+    /// Most copies (in any state) any of the blobs has.
+    pub max_copies: u64,
+    /// Where the copies live, by location (bounded; ordered by location).
+    pub locations: Vec<LocationHealth>,
+}
+
+/// The copies of one version's blobs at one location.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocationHealth {
+    pub location: Location,
+    /// Blobs of the version with a copy here.
+    pub blobs: u64,
+    /// Of those, copies marked damaged.
+    pub damaged: u64,
+    /// Copies here never verified in place.
+    pub never_verified: u64,
+    /// Oldest in-place verification among the copies that have one.
+    pub oldest_verified: Option<DateTime<Utc>>,
+}
+
+/// Locations reported per version health query.
+pub const MAX_HEALTH_LOCATIONS: u32 = 64;
+
 /// Copies per location (for dashboards and draining).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -421,6 +457,9 @@ pub trait PlacementStore: Send + Sync + 'static {
         limit: u32,
     ) -> Result<Vec<LocatedBlob>>;
     async fn location_usage(&self) -> Result<Vec<LocationUsage>>;
+    /// Integrity facts of a version's segments: blob verification and the
+    /// copies at each location (at most [`MAX_HEALTH_LOCATIONS`]).
+    async fn version_health(&self, version_seq: i64) -> Result<VersionHealthFacts>;
     /// Buckets whose versions, parts or renditions reference the blob.
     async fn blob_buckets(&self, blob_id: &BlobId) -> Result<Vec<BucketId>>;
 

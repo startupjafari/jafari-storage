@@ -386,6 +386,7 @@ contract_tests!(
     audit_log_records_aggregates_filters_and_prunes,
     delete_preconditions_are_atomic,
     health_passports_drive_the_scrub_order,
+    version_health_aggregates_segments_and_copies,
     journal_inserts_are_group_committed_and_isolated,
     usage_counters_never_drift,
     reconciliation_fixes_counts_and_merges_duplicates,
@@ -1482,6 +1483,88 @@ async fn health_passports_drive_the_scrub_order(backend: Backend) {
             is_latest: true,
         }]
     );
+}
+
+async fn version_health_aggregates_segments_and_copies(backend: Backend) {
+    use storage_core::ports::{Location, LocationState};
+
+    let f = fixture(&backend).await;
+    let a = f.pending_blob().await;
+    let b = f.pending_blob().await;
+    f.store
+        .commit_version(f.commit(
+            "multi",
+            vec![
+                SegmentSource::Pending(a.clone()),
+                SegmentSource::Pending(b.clone()),
+            ],
+        ))
+        .await
+        .unwrap();
+    let seq = f
+        .store
+        .get_version(&f.bucket.id, "multi", None)
+        .await
+        .unwrap()
+        .unwrap()
+        .seq;
+
+    // No copy recorded yet (a standalone node before adoption).
+    let facts = f.store.version_health(seq).await.unwrap();
+    assert_eq!((facts.blobs, facts.never_verified), (2, 0));
+    assert!(facts.oldest_verified.is_some(), "verified on write");
+    assert_eq!((facts.min_ok_copies, facts.max_copies), (0, 0));
+    assert!(facts.locations.is_empty());
+
+    let n1 = Location::Node("n1".into());
+    let n2 = Location::Node("n2".into());
+    let archive = Location::Backend("bk1".into());
+    for (blob, location, state) in [
+        (&a, &n1, LocationState::Ok),
+        (&b, &n1, LocationState::Ok),
+        (&a, &n2, LocationState::Damaged),
+        (&a, &archive, LocationState::Ok),
+    ] {
+        f.store.put_location(blob, location, state).await.unwrap();
+    }
+    let long_ago = Utc::now() - Duration::days(30);
+    f.store
+        .set_blob_health(&b, BlobHealthState::Healthy, long_ago)
+        .await
+        .unwrap();
+    f.store
+        .mark_location_verified(&b, &n1, LocationState::Ok, long_ago)
+        .await
+        .unwrap();
+
+    let facts = f.store.version_health(seq).await.unwrap();
+    assert_eq!(facts.blobs, 2);
+    assert_eq!(
+        facts.oldest_verified.map(|t| t.timestamp()),
+        Some(long_ago.timestamp())
+    );
+    // `a`: two good copies (n1, archive) and a damaged one; `b`: one.
+    assert_eq!((facts.min_ok_copies, facts.max_copies), (1, 3));
+    let at = |l: &Location| {
+        facts
+            .locations
+            .iter()
+            .find(|h| &h.location == l)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(facts.locations.len(), 3);
+    assert_eq!((at(&n1).blobs, at(&n1).damaged), (2, 0));
+    assert_eq!(
+        at(&n1).oldest_verified.map(|t| t.timestamp()),
+        Some(long_ago.timestamp())
+    );
+    assert_eq!((at(&n2).blobs, at(&n2).damaged), (1, 1));
+    assert_eq!((at(&archive).blobs, at(&archive).damaged), (1, 0));
+
+    // An unknown version has no facts.
+    let none = f.store.version_health(i64::MAX).await.unwrap();
+    assert_eq!(none, storage_core::ports::VersionHealthFacts::default());
 }
 
 async fn journal_inserts_are_group_committed_and_isolated(backend: Backend) {

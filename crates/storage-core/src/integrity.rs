@@ -18,11 +18,15 @@
 //! Damaged blobs are never streamed or copied (see `open_version`), and each
 //! newly damaged blob is reported once in the audit log with the objects it
 //! affects.
+//!
+//! Clients see the result per object as a [`HealthPassport`] (JTP
+//! `/health/{bucket}/{key}`): verdicts, last verification and where the
+//! copies live, described by kind, zone and jurisdiction only.
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -31,8 +35,8 @@ use crate::StorageCore;
 use crate::audit::{Actor, AuditEvent, AuditLog, actions};
 use crate::errors::Result;
 use crate::governor::{Priority, TransferGovernor};
-use crate::ports::BlobHealth;
-use crate::types::{BlobHealthState, BlobRecord, BlobReference};
+use crate::ports::{BlobHealth, Location, VersionHealthFacts};
+use crate::types::{BlobHealthState, BlobRecord, BlobReference, ObjectVersion, Segment};
 
 const BATCH: u32 = 100;
 /// References listed per damaged blob in reports and audit entries.
@@ -336,6 +340,220 @@ impl StorageCore {
     }
 }
 
+// ---- object health passports ------------------------------------------------
+
+/// Overall verdict of an object's health passport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PassportStatus {
+    /// Every segment verified (on write or by the scrubber); no damaged copy.
+    Healthy,
+    /// Readable, but some segment predates health tracking and has not
+    /// been verified end to end yet.
+    Unverified,
+    /// Readable, but a copy failed verification; self-healing replaces it.
+    Degraded,
+    /// Some segment failed verification or is missing: the object is not
+    /// served until it is repaired.
+    Damaged,
+}
+
+/// Segments of a version by health (identical segments count once).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SegmentCounts {
+    pub total: u64,
+    pub healthy: u64,
+    pub unverified: u64,
+    pub corrupted: u64,
+    pub missing: u64,
+}
+
+/// Content checksum verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChecksumHealth {
+    /// Digest every segment is verified against.
+    pub algorithm: &'static str,
+    /// `ok`, `unverified`, `mismatch` (bytes differ from the digest) or
+    /// `missing` (bytes gone).
+    pub status: &'static str,
+}
+
+/// Copies of the object's segments at one location, without revealing the
+/// location itself (no node ids, URLs, backend endpoints or paths).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlacementHealth {
+    /// `node` (a storage node of this cluster) or `backend` (an external
+    /// object store).
+    pub kind: &'static str,
+    /// Failure domain of a node.
+    pub zone: Option<String>,
+    /// Residency label of where the copy is stored.
+    pub jurisdiction: Option<String>,
+    /// Distinct segments with a copy here.
+    pub segments: u64,
+    /// Of those, copies that failed verification.
+    pub damaged: u64,
+    /// Oldest in-place verification; `None` while some copy here was never
+    /// verified in place.
+    pub last_verified: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopiesHealth {
+    /// Fewest good copies any segment has.
+    pub minimum: u64,
+    /// Most copies any segment has.
+    pub maximum: u64,
+    /// Copies that failed verification.
+    pub damaged: u64,
+    pub placements: Vec<PlacementHealth>,
+}
+
+/// The health passport of one object version (§21): integrity verdicts of
+/// its segments and where their copies live.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthPassport {
+    pub status: PassportStatus,
+    /// The object can be read in full.
+    pub readable: bool,
+    /// Some bytes failed verification and were moved to quarantine.
+    pub quarantined: bool,
+    /// Oldest end-to-end verification of any segment (on write or by the
+    /// scrubber); `None` while some segment was never verified, or when
+    /// the object has no bytes.
+    pub last_verified: Option<DateTime<Utc>>,
+    pub checksum: ChecksumHealth,
+    pub segments: SegmentCounts,
+    pub copies: CopiesHealth,
+}
+
+/// What a location is, as far as a client may know.
+#[derive(Debug, Clone, Default)]
+pub struct LocationLabels {
+    /// Node id → (zone, jurisdiction).
+    pub nodes: std::collections::HashMap<String, (String, String)>,
+    /// Backend id → jurisdiction.
+    pub backends: std::collections::HashMap<String, String>,
+}
+
+impl HealthPassport {
+    /// Combine the segment verdicts of a version with the store's facts.
+    pub fn build(
+        segments: &[Segment],
+        facts: &VersionHealthFacts,
+        labels: &LocationLabels,
+    ) -> Self {
+        let mut seen = HashSet::new();
+        let mut counts = SegmentCounts::default();
+        for segment in segments {
+            if !seen.insert(&segment.blob_id) {
+                continue;
+            }
+            counts.total += 1;
+            match segment.health {
+                BlobHealthState::Healthy => counts.healthy += 1,
+                BlobHealthState::Unverified => counts.unverified += 1,
+                BlobHealthState::Corrupted => counts.corrupted += 1,
+                BlobHealthState::Missing => counts.missing += 1,
+            }
+        }
+        let placements: Vec<PlacementHealth> = facts
+            .locations
+            .iter()
+            .map(|l| {
+                let (kind, zone, jurisdiction) = match &l.location {
+                    Location::Node(id) => {
+                        let labels = labels.nodes.get(id);
+                        (
+                            "node",
+                            labels.map(|(z, _)| z.clone()),
+                            labels.map(|(_, j)| j.clone()),
+                        )
+                    }
+                    Location::Backend(id) => ("backend", None, labels.backends.get(id).cloned()),
+                };
+                PlacementHealth {
+                    kind,
+                    zone: zone.filter(|z| !z.is_empty()),
+                    jurisdiction: jurisdiction.filter(|j| !j.is_empty()),
+                    segments: l.blobs,
+                    damaged: l.damaged,
+                    last_verified: if l.never_verified > 0 {
+                        None
+                    } else {
+                        l.oldest_verified
+                    },
+                }
+            })
+            .collect();
+        let damaged_copies: u64 = placements.iter().map(|p| p.damaged).sum();
+        let damaged = counts.corrupted + counts.missing > 0;
+        let status = if damaged {
+            PassportStatus::Damaged
+        } else if damaged_copies > 0 {
+            PassportStatus::Degraded
+        } else if counts.unverified > 0 {
+            PassportStatus::Unverified
+        } else {
+            PassportStatus::Healthy
+        };
+        let checksum = if counts.corrupted > 0 {
+            "mismatch"
+        } else if counts.missing > 0 {
+            "missing"
+        } else if counts.unverified > 0 {
+            "unverified"
+        } else {
+            "ok"
+        };
+        Self {
+            status,
+            readable: !damaged,
+            quarantined: counts.corrupted > 0,
+            last_verified: if counts.total == 0 || facts.never_verified > 0 {
+                None
+            } else {
+                facts.oldest_verified
+            },
+            checksum: ChecksumHealth {
+                algorithm: "blake3",
+                status: checksum,
+            },
+            segments: counts,
+            copies: CopiesHealth {
+                minimum: facts.min_ok_copies,
+                maximum: facts.max_copies,
+                damaged: damaged_copies,
+                placements,
+            },
+        }
+    }
+}
+
+impl StorageCore {
+    /// The health passport of a version the caller may read.
+    pub async fn health_passport(&self, version: &ObjectVersion) -> Result<HealthPassport> {
+        let facts = self.meta.version_health(version.seq).await?;
+        let mut labels = LocationLabels::default();
+        if facts.locations.iter().any(|l| l.location.is_node()) {
+            for node in self.meta.list_nodes().await? {
+                labels.nodes.insert(node.id, (node.zone, node.jurisdiction));
+            }
+        }
+        if facts.locations.iter().any(|l| !l.location.is_node()) {
+            for backend in self.meta.list_backends().await? {
+                labels.backends.insert(backend.id, backend.jurisdiction);
+            }
+        }
+        Ok(HealthPassport::build(&version.segments, &facts, &labels))
+    }
+}
+
 fn finding(verdict: &BlobHealth) -> String {
     match verdict {
         BlobHealth::Healthy => "healthy".into(),
@@ -406,5 +624,137 @@ mod tests {
             bytes_per_sec: 0,
         };
         assert_eq!(unlimited.delay_after(u64::MAX), None);
+    }
+
+    fn segment(id: &crate::types::BlobId, health: BlobHealthState) -> Segment {
+        Segment {
+            blob_id: id.clone(),
+            size: 10,
+            blake3: "00".into(),
+            health,
+            format: Default::default(),
+            key: None,
+        }
+    }
+
+    fn location(raw: &str, blobs: u64, damaged: u64) -> crate::ports::LocationHealth {
+        crate::ports::LocationHealth {
+            location: Location::parse(raw).unwrap(),
+            blobs,
+            damaged,
+            never_verified: 0,
+            oldest_verified: Some(Utc::now()),
+        }
+    }
+
+    #[test]
+    fn passport_verdicts() {
+        use crate::types::BlobId;
+        let (a, b) = (BlobId::generate(), BlobId::generate());
+        let verified = Utc::now() - chrono::Duration::days(3);
+        let facts = VersionHealthFacts {
+            blobs: 2,
+            never_verified: 0,
+            oldest_verified: Some(verified),
+            min_ok_copies: 2,
+            max_copies: 2,
+            locations: vec![
+                location("node:internal-node", 2, 0),
+                location("backend:internal-backend", 2, 0),
+            ],
+        };
+        let mut labels = LocationLabels::default();
+        labels
+            .nodes
+            .insert("internal-node".into(), ("zone-a".into(), "eu".into()));
+        labels
+            .backends
+            .insert("internal-backend".into(), "kz".into());
+
+        // Identical segments count once.
+        let healthy = HealthPassport::build(
+            &[
+                segment(&a, BlobHealthState::Healthy),
+                segment(&b, BlobHealthState::Healthy),
+                segment(&a, BlobHealthState::Healthy),
+            ],
+            &facts,
+            &labels,
+        );
+        assert_eq!(healthy.status, PassportStatus::Healthy);
+        assert!(healthy.readable && !healthy.quarantined);
+        assert_eq!(healthy.segments.total, 2);
+        assert_eq!(healthy.checksum.status, "ok");
+        assert_eq!(healthy.last_verified, Some(verified));
+        assert_eq!(healthy.copies.placements[0].kind, "node");
+        assert_eq!(healthy.copies.placements[0].zone.as_deref(), Some("zone-a"));
+        assert_eq!(healthy.copies.placements[1].kind, "backend");
+        assert_eq!(
+            healthy.copies.placements[1].jurisdiction.as_deref(),
+            Some("kz")
+        );
+        // Nothing internal leaks into the client-facing document.
+        let json = serde_json::to_string(&healthy).unwrap();
+        assert!(!json.contains("internal") && !json.contains(a.as_str()));
+
+        let legacy = HealthPassport::build(
+            &[
+                segment(&a, BlobHealthState::Unverified),
+                segment(&b, BlobHealthState::Healthy),
+            ],
+            &VersionHealthFacts {
+                never_verified: 1,
+                ..facts.clone()
+            },
+            &labels,
+        );
+        assert_eq!(legacy.status, PassportStatus::Unverified);
+        assert_eq!(legacy.checksum.status, "unverified");
+        assert_eq!(legacy.last_verified, None);
+
+        let degraded = HealthPassport::build(
+            &[
+                segment(&a, BlobHealthState::Healthy),
+                segment(&b, BlobHealthState::Healthy),
+            ],
+            &VersionHealthFacts {
+                min_ok_copies: 1,
+                locations: vec![
+                    location("node:internal-node", 2, 1),
+                    location("node:other", 2, 0),
+                ],
+                ..facts.clone()
+            },
+            &labels,
+        );
+        assert_eq!(degraded.status, PassportStatus::Degraded);
+        assert!(degraded.readable);
+        assert_eq!(degraded.copies.damaged, 1);
+        assert_eq!(degraded.copies.placements[1].zone, None, "unknown node");
+
+        let corrupted = HealthPassport::build(
+            &[
+                segment(&a, BlobHealthState::Corrupted),
+                segment(&b, BlobHealthState::Missing),
+            ],
+            &facts,
+            &labels,
+        );
+        assert_eq!(corrupted.status, PassportStatus::Damaged);
+        assert!(!corrupted.readable && corrupted.quarantined);
+        assert_eq!(corrupted.checksum.status, "mismatch");
+        assert_eq!(
+            (corrupted.segments.corrupted, corrupted.segments.missing),
+            (1, 1)
+        );
+
+        let missing =
+            HealthPassport::build(&[segment(&a, BlobHealthState::Missing)], &facts, &labels);
+        assert_eq!(missing.checksum.status, "missing");
+        assert!(!missing.quarantined);
+
+        let empty = HealthPassport::build(&[], &VersionHealthFacts::default(), &labels);
+        assert_eq!(empty.status, PassportStatus::Healthy);
+        assert_eq!(empty.last_verified, None);
     }
 }

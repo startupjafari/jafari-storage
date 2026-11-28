@@ -150,7 +150,8 @@ pub enum SearchMode {
 impl SearchMode {
     pub fn parse(raw: &str) -> Option<Self> {
         Some(match raw {
-            "text" => Self::Text,
+            // `keyword` is accepted as another name for full-text search.
+            "text" | "keyword" => Self::Text,
             "semantic" => Self::Semantic,
             "hybrid" => Self::Hybrid,
             _ => return None,
@@ -233,6 +234,25 @@ pub fn key_words(key: &str) -> String {
     terms(key, 256).join(" ")
 }
 
+/// Deepest result a query can page to; refine the query to see further.
+/// Hybrid queries also fuse lists of this depth, so every page of one
+/// query ranks the same candidates.
+pub const SEARCH_MAX_RESULTS: u32 = 200;
+/// Largest page.
+pub const SEARCH_MAX_LIMIT: u32 = 100;
+
+/// One page of ranked results.
+#[derive(Debug, Clone, Default)]
+pub struct SearchPage {
+    pub hits: Vec<SearchHit>,
+    /// More results follow (within [`SEARCH_MAX_RESULTS`]).
+    pub more: bool,
+}
+
+fn identity(a: &SearchHit, b: &SearchHit) -> std::cmp::Ordering {
+    (a.bucket_id.as_str(), a.key.as_str()).cmp(&(b.bucket_id.as_str(), b.key.as_str()))
+}
+
 /// Reciprocal rank fusion of ranked lists (k = 60).
 pub fn fuse(lists: Vec<Vec<SearchHit>>, limit: usize) -> Vec<SearchHit> {
     let mut scores: HashMap<(String, String), (f64, SearchHit)> = HashMap::new();
@@ -252,7 +272,9 @@ pub fn fuse(lists: Vec<Vec<SearchHit>>, limit: usize) -> Vec<SearchHit> {
         }
     }
     let mut out: Vec<(f64, SearchHit)> = scores.into_values().collect();
-    out.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // Ties are common in rank fusion: break them by identity so that the
+    // order (and so every page of it) is the same on every request.
+    out.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| identity(&a.1, &b.1)));
     out.into_iter()
         .take(limit)
         .map(|(s, mut h)| {
@@ -423,8 +445,8 @@ impl StorageCore {
         Ok(report)
     }
 
-    /// Run a query. The filter already limits the buckets to those the
-    /// caller may read.
+    /// Run a query: the first `limit` results. The filter already limits
+    /// the buckets to those the caller may read.
     pub async fn search(
         &self,
         filter: &SearchFilter,
@@ -432,18 +454,41 @@ impl StorageCore {
         mode: SearchMode,
         limit: u32,
     ) -> Result<Vec<SearchHit>> {
+        Ok(self.search_page(filter, query, mode, 0, limit).await?.hits)
+    }
+
+    /// One page of a query: results `offset .. offset + limit` of the
+    /// ranking (`limit` 1–[`SEARCH_MAX_LIMIT`], never past
+    /// [`SEARCH_MAX_RESULTS`]). The ranking is deterministic, so pages of
+    /// one query join up while the index is unchanged.
+    pub async fn search_page(
+        &self,
+        filter: &SearchFilter,
+        query: &str,
+        mode: SearchMode,
+        offset: u32,
+        limit: u32,
+    ) -> Result<SearchPage> {
         let settings = self
             .search
             .get()
             .ok_or(StorageError::NotImplemented("search is disabled"))?;
-        let limit = limit.clamp(1, 100);
+        let limit = limit.clamp(1, SEARCH_MAX_LIMIT);
         let words = terms(query, 16);
-        if words.is_empty() {
-            return Ok(Vec::new());
+        if words.is_empty() || offset >= SEARCH_MAX_RESULTS {
+            return Ok(SearchPage::default());
         }
+        let end = (offset + limit).min(SEARCH_MAX_RESULTS);
+        // One more than the page tells whether more follow. Fused lists
+        // always have the full depth, so every page fuses the same lists.
+        let depth = if mode == SearchMode::Hybrid {
+            SEARCH_MAX_RESULTS
+        } else {
+            (end + 1).min(SEARCH_MAX_RESULTS)
+        };
         let mut lists = Vec::new();
         if mode != SearchMode::Semantic {
-            lists.push(self.meta.search_text(filter, &words, limit * 2).await?);
+            lists.push(self.meta.search_text(filter, &words, depth).await?);
         }
         if mode != SearchMode::Text {
             let embedder = settings.embedder.as_ref().ok_or_else(|| {
@@ -457,7 +502,7 @@ impl StorageCore {
                 .pop()
                 .unwrap_or_default();
             let model = embedder.model();
-            let want = (limit * 2) as usize;
+            let want = depth as usize;
             let approximate = match &settings.ann {
                 Some(ann) => ann.search(filter, &model, &q, want).await?,
                 None => None,
@@ -491,17 +536,30 @@ impl StorageCore {
                 }
             };
             scored.retain(|h| h.score > 0.05);
-            scored.sort_by(|a, b| b.score.total_cmp(&a.score));
+            scored.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| identity(a, b)));
             scored.truncate(want);
             lists.push(scored);
         }
-        Ok(if lists.len() == 1 {
-            let mut only = lists.pop().unwrap_or_default();
-            only.truncate(limit as usize);
-            only
+        let ranked = if lists.len() == 1 {
+            lists.pop().unwrap_or_default()
         } else {
-            fuse(lists, limit as usize)
-        })
+            fuse(lists, depth as usize)
+        };
+        Ok(paginate(ranked, offset, end))
+    }
+}
+
+/// Results `offset..end` of a ranking, and whether any follow (`end` is
+/// already capped at [`SEARCH_MAX_RESULTS`]).
+fn paginate(ranked: Vec<SearchHit>, offset: u32, end: u32) -> SearchPage {
+    let more = end < SEARCH_MAX_RESULTS && ranked.len() > end as usize;
+    SearchPage {
+        hits: ranked
+            .into_iter()
+            .skip(offset as usize)
+            .take((end - offset) as usize)
+            .collect(),
+        more,
     }
 }
 
@@ -595,5 +653,59 @@ mod tests {
         let fused = fuse(vec![vec![hit("a"), hit("b")], vec![hit("b"), hit("c")]], 10);
         assert_eq!(fused[0].key, "b");
         assert_eq!(fused.len(), 3);
+        // `a` and `c` tie: identity decides, the same way every time.
+        for _ in 0..20 {
+            let again = fuse(vec![vec![hit("c"), hit("b")], vec![hit("a"), hit("b")]], 10);
+            assert_eq!(
+                again.iter().map(|h| h.key.as_str()).collect::<Vec<_>>(),
+                vec!["b", "a", "c"]
+            );
+        }
+    }
+
+    #[test]
+    fn pages_cover_the_ranking_once() {
+        let ranked = |n: usize| {
+            (0..n)
+                .map(|i| SearchHit {
+                    bucket_id: crate::types::BucketId::from_raw("b"),
+                    key: format!("k{i:03}"),
+                    version_id: "v".into(),
+                    content_type: None,
+                    intent: None,
+                    size: 0,
+                    last_modified: chrono::Utc::now(),
+                    score: 0.0,
+                    snippet: None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let first = paginate(ranked(11), 0, 5);
+        assert_eq!((first.hits.len(), first.more), (5, true));
+        assert_eq!(first.hits[0].key, "k000");
+        let last = paginate(ranked(11), 10, 15);
+        assert_eq!((last.hits.len(), last.more), (1, false));
+        assert_eq!(last.hits[0].key, "k010");
+        let exact = paginate(ranked(10), 5, 10);
+        assert_eq!(
+            (exact.hits.len(), exact.more),
+            (5, false),
+            "depth is end + 1"
+        );
+        let past = paginate(ranked(3), 5, 10);
+        assert!(past.hits.is_empty() && !past.more);
+        // The deepest page never promises more.
+        let deepest = paginate(
+            ranked(SEARCH_MAX_RESULTS as usize + 1),
+            SEARCH_MAX_RESULTS - 10,
+            SEARCH_MAX_RESULTS,
+        );
+        assert_eq!((deepest.hits.len(), deepest.more), (10, false));
+    }
+
+    #[test]
+    fn keyword_is_text() {
+        assert_eq!(SearchMode::parse("keyword"), Some(SearchMode::Text));
+        assert_eq!(SearchMode::parse("vector"), None);
     }
 }

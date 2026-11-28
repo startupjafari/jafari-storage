@@ -1,5 +1,8 @@
 # Jafari Storage SDK for Go
 
+Install: `go get github.com/startupjafari/jafari-storage/sdks/go@latest`
+(versions are the repository tags `sdks/go/vX.Y.Z`).
+
 Standard library HTTP; dependency `lukechampine.com/blake3`.
 
 ```go
@@ -16,7 +19,10 @@ up, err := c.Resumable(ctx, "media", "clip.mov", jafari.WriteOptions{ContentType
 _, err = up.Upload(ctx, video) // later: c.Resume(id, partSize).Upload(ctx, video)
 
 hits, err := c.Search(ctx, "quarterly budget", jafari.SearchOptions{Mode: "hybrid", Bucket: "docs"})
+page, err := c.SearchPage(ctx, "budget", jafari.SearchOptions{Limit: 50}) // page.Next -> After
+all, err := c.SearchAll(ctx, "budget", jafari.SearchOptions{Mode: "keyword"})
+passport, err := c.ObjectHealth(ctx, "docs", "report.pdf", "") // status, lastVerified, copies
 ```
 
 Tests: `go test ./...` (end-to-end with `JAFARI_ENDPOINT`, see
-[../README.md](../README.md)).
+[sdks/README.md](https://github.com/startupjafari/jafari-storage/blob/main/sdks/README.md)).
