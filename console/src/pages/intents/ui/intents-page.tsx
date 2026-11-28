@@ -115,7 +115,16 @@ export function IntentsPage() {
     )
 
   return (
-    <div className="flex min-h-0 w-full flex-1 flex-col gap-4">
+    // `min-h-0` holds the height chain for the panels that scroll inside: the jobs table
+    // everywhere, the intents panels from `lg`. On a phone the intents run down the page, and
+    // a root held to the screen let them overflow it past `main`'s bottom padding (under the
+    // bottom navigation).
+    <div
+      className={cn(
+        'flex w-full flex-1 flex-col gap-4',
+        section === 'jobs' ? 'min-h-0' : 'lg:min-h-0',
+      )}
+    >
       <PageHeader
         title={t('intents.title')}
         subtitle={t('intents.subtitle')}
