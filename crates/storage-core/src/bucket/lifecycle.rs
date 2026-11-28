@@ -14,6 +14,18 @@
 //!   permanently `NoncurrentDays` later, except for the newest
 //!   `NewerNoncurrentVersions` noncurrent versions.
 //! * `AbortIncompleteMultipartUpload { DaysAfterInitiation }`.
+//! * `Transition { Days | Date, StorageClass }` — the current version moves
+//!   to a colder storage class (see [`crate::storage_class`]); when several
+//!   transitions are due, straight to the coldest. Objects never move to a
+//!   warmer class.
+//! * `NoncurrentVersionTransition { NoncurrentDays, NewerNoncurrentVersions,
+//!   StorageClass }` — the same for noncurrent versions, keeping the newest
+//!   `NewerNoncurrentVersions` noncurrent versions where they are.
+//!
+//! A transition changes the version's storage class in metadata; when the
+//! class keeps its data on an external backend, the same transaction queues
+//! a *tier move* that the tiering worker (`storage-cluster`) carries out.
+//! Expiration wins over transition for the same version in one pass.
 //!
 //! A pass first *plans* (pure, see [`plan_key`]) and then executes each action
 //! with an atomic precondition, so an object overwritten or a version
@@ -24,8 +36,11 @@ use chrono::{DateTime, Duration, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::errors::{Result, StorageError};
-use crate::ports::{BucketConfigKind, DeleteObjectRequest, DeletePrecondition, VersionStart};
+use crate::ports::{
+    BucketConfigKind, DeleteObjectRequest, DeletePrecondition, TransitionVersion, VersionStart,
+};
 use crate::service::StorageCore;
+use crate::storage_class::{self, StorageClasses};
 use crate::types::{Bucket, RequestContext, Tag, UserId, VersionSummary};
 
 pub const MAX_LIFECYCLE_RULES: usize = 1000;
@@ -80,10 +95,82 @@ pub struct LifecycleRule {
     pub noncurrent_expiration: Option<NoncurrentExpiration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub abort_incomplete_multipart_days: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transitions: Vec<Transition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub noncurrent_transitions: Vec<NoncurrentTransition>,
 }
+
+/// When a current version transitions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionTime {
+    /// `Days` after the version was written (rounded up to midnight UTC).
+    Days(u32),
+    /// From this midnight UTC on.
+    Date(DateTime<Utc>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Transition {
+    pub when: TransitionTime,
+    pub storage_class: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoncurrentTransition {
+    pub days: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newer_noncurrent_versions: Option<u32>,
+    pub storage_class: String,
+}
+
+/// AWS's bound on `NewerNoncurrentVersions`.
+const MAX_NEWER_NONCURRENT: u32 = 100;
 
 fn invalid(message: impl Into<String>) -> StorageError {
     StorageError::InvalidArgument(message.into())
+}
+
+/// A transition target: a known class that lifecycle may move objects to.
+fn target_class(name: &str) -> Result<&'static storage_class::ClassInfo> {
+    let info = storage_class::info(name)
+        .ok_or_else(|| StorageError::MalformedXml(format!("unknown storage class {name:?}")))?;
+    if !info.transition_target {
+        return Err(invalid(format!(
+            "'StorageClass' {name} is not a valid lifecycle transition target"
+        )));
+    }
+    Ok(info)
+}
+
+/// Transitions of one rule in waterfall order: each colder class must come
+/// later, and an infrequent-access class keeps objects at least 30 days
+/// before the next one (S3's minimum storage duration there).
+fn check_waterfall<T: Copy + PartialOrd>(
+    mut steps: Vec<(&'static storage_class::ClassInfo, T)>,
+    what: &str,
+    later_by_30: impl Fn(T, T) -> bool,
+) -> Result<()> {
+    steps.sort_by_key(|(info, _)| info.rank);
+    for pair in steps.windows(2) {
+        let ((warm, a), (cold, b)) = (pair[0], pair[1]);
+        if b <= a {
+            return Err(invalid(format!(
+                "'{what}' in the transition to StorageClass '{}' must be later than in the \
+                 transition to StorageClass '{}'",
+                cold.name, warm.name
+            )));
+        }
+        if warm.min_transition_days >= 30 && !later_by_30(a, b) {
+            return Err(invalid(format!(
+                "'{what}' in the transition to StorageClass '{}' must be at least 30 days more \
+                 than in the transition to StorageClass '{}'",
+                cold.name, warm.name
+            )));
+        }
+    }
+    Ok(())
 }
 
 impl LifecycleConfiguration {
@@ -109,13 +196,153 @@ impl LifecycleConfiguration {
         }
         Ok(())
     }
+
+    /// Every transition targets a class this node accepts
+    /// (`InvalidStorageClass` otherwise).
+    pub fn check_storage_classes(&self, classes: &StorageClasses) -> Result<()> {
+        for rule in &self.rules {
+            let targets = rule
+                .transitions
+                .iter()
+                .map(|t| &t.storage_class)
+                .chain(rule.noncurrent_transitions.iter().map(|t| &t.storage_class));
+            for class in targets {
+                classes.check(class)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl LifecycleRule {
+    fn validate_transitions(&self) -> Result<()> {
+        let mut current: Vec<(&storage_class::ClassInfo, TransitionTime)> =
+            Vec::with_capacity(self.transitions.len());
+        for t in &self.transitions {
+            let info = target_class(&t.storage_class)?;
+            if current.iter().any(|(seen, _)| seen.name == info.name) {
+                return Err(invalid(
+                    "'StorageClass' must be different for 'Transition' actions in same 'Rule'",
+                ));
+            }
+            match t.when {
+                TransitionTime::Days(days) if days < info.min_transition_days => {
+                    return Err(invalid(format!(
+                        "'Days' in Transition action must be greater than or equal to {} for \
+                         storageClass '{}'",
+                        info.min_transition_days, info.name
+                    )));
+                }
+                TransitionTime::Date(date) if date.time() != NaiveTime::MIN => {
+                    return Err(invalid("'Date' must be at midnight GMT"));
+                }
+                _ => {}
+            }
+            current.push((info, t.when));
+        }
+        let by_days = current
+            .iter()
+            .any(|(_, w)| matches!(w, TransitionTime::Days(_)));
+        let by_date = current
+            .iter()
+            .any(|(_, w)| matches!(w, TransitionTime::Date(_)));
+        let mixed = (by_days && by_date)
+            || (by_days && matches!(self.expiration, Some(Expiration::Date(_))))
+            || (by_date && matches!(self.expiration, Some(Expiration::Days(_))));
+        if mixed {
+            return Err(invalid(
+                "Found mixed 'Date' and 'Days' based Expiration and Transition actions in \
+                 lifecycle rule",
+            ));
+        }
+        if by_days {
+            let steps = current
+                .iter()
+                .map(|(info, w)| match w {
+                    TransitionTime::Days(d) => (*info, *d),
+                    TransitionTime::Date(_) => unreachable!("not mixed"),
+                })
+                .collect::<Vec<_>>();
+            check_waterfall(steps.clone(), "Days", |a: u32, b: u32| {
+                b >= a.saturating_add(30)
+            })?;
+            if let Some(Expiration::Days(expire)) = self.expiration
+                && steps.iter().any(|(_, d)| expire <= *d)
+            {
+                return Err(invalid(
+                    "'Days' in the Expiration action must be greater than 'Days' in the \
+                     Transition action",
+                ));
+            }
+        } else if by_date {
+            let steps = current
+                .iter()
+                .map(|(info, w)| match w {
+                    TransitionTime::Date(d) => (*info, *d),
+                    TransitionTime::Days(_) => unreachable!("not mixed"),
+                })
+                .collect::<Vec<_>>();
+            check_waterfall(
+                steps.clone(),
+                "Date",
+                |a: DateTime<Utc>, b: DateTime<Utc>| b >= a + Duration::days(30),
+            )?;
+            if let Some(Expiration::Date(expire)) = self.expiration
+                && steps.iter().any(|(_, d)| expire <= *d)
+            {
+                return Err(invalid(
+                    "'Date' in the Expiration action must be later than 'Date' in the \
+                     Transition action",
+                ));
+            }
+        }
+
+        let mut noncurrent: Vec<(&storage_class::ClassInfo, u32)> =
+            Vec::with_capacity(self.noncurrent_transitions.len());
+        for t in &self.noncurrent_transitions {
+            let info = target_class(&t.storage_class)?;
+            if noncurrent.iter().any(|(seen, _)| seen.name == info.name) {
+                return Err(invalid(
+                    "'StorageClass' must be different for 'NoncurrentVersionTransition' actions \
+                     in same 'Rule'",
+                ));
+            }
+            if t.days < info.min_transition_days {
+                return Err(invalid(format!(
+                    "'NoncurrentDays' in NoncurrentVersionTransition action must be greater than \
+                     or equal to {} for storageClass '{}'",
+                    info.min_transition_days, info.name
+                )));
+            }
+            if t.newer_noncurrent_versions
+                .is_some_and(|n| n == 0 || n > MAX_NEWER_NONCURRENT)
+            {
+                return Err(invalid(format!(
+                    "'NewerNoncurrentVersions' must be between 1 and {MAX_NEWER_NONCURRENT}"
+                )));
+            }
+            noncurrent.push((info, t.days));
+        }
+        check_waterfall(noncurrent.clone(), "NoncurrentDays", |a: u32, b: u32| {
+            b >= a.saturating_add(30)
+        })?;
+        if let Some(n) = &self.noncurrent_expiration
+            && noncurrent.iter().any(|(_, d)| n.days <= *d)
+        {
+            return Err(invalid(
+                "'NoncurrentDays' in the NoncurrentVersionExpiration action must be greater than \
+                 'NoncurrentDays' in the NoncurrentVersionTransition action",
+            ));
+        }
+        Ok(())
+    }
+
     fn validate(&self) -> Result<()> {
         if self.expiration.is_none()
             && self.noncurrent_expiration.is_none()
             && self.abort_incomplete_multipart_days.is_none()
+            && self.transitions.is_empty()
+            && self.noncurrent_transitions.is_empty()
         {
             return Err(invalid(
                 "At least one action needs to be specified in a rule",
@@ -174,7 +401,7 @@ impl LifecycleRule {
                 ));
             }
         }
-        Ok(())
+        self.validate_transitions()
     }
 
     /// Key and size filters (tags are checked separately: they need the
@@ -236,6 +463,22 @@ pub enum LifecycleAction {
     AbortUpload {
         key: String,
         upload_id: String,
+        rule: Option<String>,
+    },
+    /// Move the current version to a colder storage class.
+    TransitionCurrent {
+        key: String,
+        version_id: String,
+        from_storage_class: String,
+        storage_class: String,
+        rule: Option<String>,
+    },
+    /// Move a noncurrent version to a colder storage class.
+    TransitionNoncurrent {
+        key: String,
+        version_id: String,
+        from_storage_class: String,
+        storage_class: String,
         rule: Option<String>,
     },
 }
@@ -310,6 +553,35 @@ fn plan_key(
             },
             precondition: DeletePrecondition::LatestSeq(latest.seq),
         });
+    } else {
+        // The coldest due transition that is colder than where it is now.
+        let mut best: Option<(&LifecycleRule, &str)> = None;
+        for rule in rules.iter().copied() {
+            for t in &rule.transitions {
+                let due = match t.when {
+                    TransitionTime::Days(days) => due_after(latest.last_modified, days) <= now,
+                    TransitionTime::Date(date) => date <= now,
+                };
+                if due
+                    && colder(&t.storage_class, &latest.storage_class, best)
+                    && applies(rule, latest, &mut tags)
+                {
+                    best = Some((rule, &t.storage_class));
+                }
+            }
+        }
+        if let Some((rule, class)) = best {
+            out.push(Planned {
+                action: LifecycleAction::TransitionCurrent {
+                    key: key.clone(),
+                    version_id: latest.version_id.clone(),
+                    from_storage_class: latest.storage_class.clone(),
+                    storage_class: class.to_owned(),
+                    rule: rule_id(rule),
+                },
+                precondition: DeletePrecondition::None,
+            });
+        }
     }
 
     // Noncurrent versions: each became noncurrent when its successor (the
@@ -334,9 +606,46 @@ fn plan_key(
                 },
                 precondition: DeletePrecondition::NotLatest,
             });
+            continue;
+        }
+        if version.is_delete_marker {
+            continue;
+        }
+        let mut best: Option<(&LifecycleRule, &str)> = None;
+        for rule in rules.iter().copied() {
+            for t in &rule.noncurrent_transitions {
+                let due = due_after(noncurrent_since, t.days) <= now
+                    && t.newer_noncurrent_versions
+                        .is_none_or(|keep| newer_noncurrent >= keep);
+                if due
+                    && colder(&t.storage_class, &version.storage_class, best)
+                    && applies(rule, version, &mut tags)
+                {
+                    best = Some((rule, &t.storage_class));
+                }
+            }
+        }
+        if let Some((rule, class)) = best {
+            out.push(Planned {
+                action: LifecycleAction::TransitionNoncurrent {
+                    key: key.clone(),
+                    version_id: version.version_id.clone(),
+                    from_storage_class: version.storage_class.clone(),
+                    storage_class: class.to_owned(),
+                    rule: rule_id(rule),
+                },
+                precondition: DeletePrecondition::None,
+            });
         }
     }
     out
+}
+
+/// `target` is colder than the version's `current` class and than the best
+/// candidate found so far.
+fn colder(target: &str, current: &str, best: Option<(&LifecycleRule, &str)>) -> bool {
+    let rank = storage_class::rank(target);
+    rank > storage_class::rank(current) && best.is_none_or(|(_, b)| rank > storage_class::rank(b))
 }
 
 /// What a lifecycle pass did (or, for a dry run, would do).
@@ -349,13 +658,30 @@ pub struct LifecycleReport {
     pub noncurrent_deleted: u64,
     pub delete_markers_removed: u64,
     pub uploads_aborted: u64,
-    /// Actions skipped because the object changed since planning.
+    /// Current versions moved to a colder storage class.
+    pub transitioned: u64,
+    /// Noncurrent versions moved to a colder storage class.
+    pub noncurrent_transitioned: u64,
+    /// Actions skipped because the object changed since planning (or the
+    /// target storage class is no longer configured).
     pub skipped: u64,
     /// The pass stopped at `max_actions`; the next pass continues.
     pub truncated: bool,
     /// The planned actions (dry runs only).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<LifecycleAction>,
+}
+
+impl LifecycleReport {
+    /// Objects, versions and uploads changed (or, for a dry run, to change).
+    pub fn changes(&self) -> u64 {
+        self.expired
+            + self.noncurrent_deleted
+            + self.delete_markers_removed
+            + self.uploads_aborted
+            + self.transitioned
+            + self.noncurrent_transitioned
+    }
 }
 
 /// Lifecycle runs as the bucket owner's tenant, under a fixed system user.
@@ -378,6 +704,7 @@ impl StorageCore {
         config: &LifecycleConfiguration,
     ) -> Result<()> {
         config.validate()?;
+        config.check_storage_classes(&self.limits.storage_classes)?;
         let bucket = self.bucket_for(ctx, name).await?;
         let document = serde_json::to_string(config)
             .map_err(|e| StorageError::internal(format!("cannot encode lifecycle: {e}")))?;
@@ -449,7 +776,12 @@ impl StorageCore {
         let versions_rules: Vec<&LifecycleRule> = rules
             .iter()
             .copied()
-            .filter(|r| r.expiration.is_some() || r.noncurrent_expiration.is_some())
+            .filter(|r| {
+                r.expiration.is_some()
+                    || r.noncurrent_expiration.is_some()
+                    || !r.transitions.is_empty()
+                    || !r.noncurrent_transitions.is_empty()
+            })
             .collect();
         if !versions_rules.is_empty() {
             let mut start = VersionStart {
@@ -567,13 +899,7 @@ impl StorageCore {
             }
         }
 
-        if !dry_run
-            && report.expired
-                + report.noncurrent_deleted
-                + report.delete_markers_removed
-                + report.uploads_aborted
-                > 0
-        {
+        if !dry_run && report.changes() > 0 {
             tracing::info!(?report, "lifecycle pass");
         }
         Ok(report)
@@ -619,6 +945,57 @@ impl StorageCore {
                 return Ok(false);
             }
             *budget -= 1;
+            if let LifecycleAction::TransitionCurrent {
+                key,
+                version_id,
+                from_storage_class,
+                storage_class,
+                ..
+            }
+            | LifecycleAction::TransitionNoncurrent {
+                key,
+                version_id,
+                from_storage_class,
+                storage_class,
+                ..
+            } = &planned.action
+            {
+                let current = matches!(planned.action, LifecycleAction::TransitionCurrent { .. });
+                let counter = if current {
+                    &mut report.transitioned
+                } else {
+                    &mut report.noncurrent_transitioned
+                };
+                if dry_run {
+                    *counter += 1;
+                    report.actions.push(planned.action.clone());
+                    continue;
+                }
+                let classes = &self.limits.storage_classes;
+                if !classes.accepts(storage_class) {
+                    tracing::warn!(bucket = %bucket.name, storage_class,
+                        "lifecycle transition skipped: the storage class is not configured");
+                    report.skipped += 1;
+                    continue;
+                }
+                let applied = self
+                    .meta
+                    .transition_version(&TransitionVersion {
+                        bucket_id: bucket.id.clone(),
+                        key: key.clone(),
+                        version_id: version_id.clone(),
+                        from_class: from_storage_class.clone(),
+                        to_class: storage_class.clone(),
+                        tier_move: classes.backend(storage_class).is_some(),
+                    })
+                    .await?;
+                if applied {
+                    *counter += 1;
+                } else {
+                    report.skipped += 1;
+                }
+                continue;
+            }
             let (key, version_id, counter) = match &planned.action {
                 LifecycleAction::ExpireCurrent { key, .. } => (key, None, &mut report.expired),
                 LifecycleAction::DeleteNoncurrent {
@@ -627,8 +1004,10 @@ impl StorageCore {
                 LifecycleAction::RemoveDeleteMarker {
                     key, version_id, ..
                 } => (key, Some(version_id), &mut report.delete_markers_removed),
-                LifecycleAction::AbortUpload { .. } => {
-                    unreachable!("uploads are planned separately")
+                LifecycleAction::AbortUpload { .. }
+                | LifecycleAction::TransitionCurrent { .. }
+                | LifecycleAction::TransitionNoncurrent { .. } => {
+                    unreachable!("uploads are planned separately, transitions handled above")
                 }
             };
             if dry_run {
@@ -888,5 +1267,271 @@ mod tests {
             .is_err(),
             "duplicate ids"
         );
+    }
+
+    fn classed(mut v: VersionSummary, class: &str) -> VersionSummary {
+        v.storage_class = class.into();
+        v
+    }
+
+    fn days(days: u32, class: &str) -> Transition {
+        Transition {
+            when: TransitionTime::Days(days),
+            storage_class: class.into(),
+        }
+    }
+
+    fn targets(planned: &[LifecycleAction]) -> Vec<(String, String)> {
+        planned
+            .iter()
+            .map(|a| match a {
+                LifecycleAction::TransitionCurrent {
+                    version_id,
+                    storage_class,
+                    ..
+                }
+                | LifecycleAction::TransitionNoncurrent {
+                    version_id,
+                    storage_class,
+                    ..
+                } => (version_id.clone(), storage_class.clone()),
+                other => (format!("{other:?}"), String::new()),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn transitions_move_down_the_waterfall_only() {
+        let mut tiers = rule("logs/");
+        tiers.transitions = vec![days(30, "STANDARD_IA"), days(90, "GLACIER")];
+        let v = |class: &str| {
+            [classed(
+                version("logs/a", 3, true, false, 10, "2026-01-01T10:00:00Z"),
+                class,
+            )]
+        };
+        let fresh = v("STANDARD");
+        assert!(actions(&[&tiers], &fresh, "2026-01-31T23:59:59Z").is_empty());
+        assert_eq!(
+            actions(&[&tiers], &fresh, "2026-02-01T00:00:00Z"),
+            [LifecycleAction::TransitionCurrent {
+                key: "logs/a".into(),
+                version_id: "v3".into(),
+                from_storage_class: "STANDARD".into(),
+                storage_class: "STANDARD_IA".into(),
+                rule: Some("r-logs/".into()),
+            }]
+        );
+        // Missed passes go straight to the coldest due class.
+        assert_eq!(
+            targets(&actions(&[&tiers], &fresh, "2026-06-01T00:00:00Z")),
+            [("v3".into(), "GLACIER".into())]
+        );
+        assert_eq!(
+            targets(&actions(
+                &[&tiers],
+                &v("STANDARD_IA"),
+                "2026-06-01T00:00:00Z"
+            )),
+            [("v3".into(), "GLACIER".into())]
+        );
+        // Never back up the waterfall, nor sideways.
+        assert!(actions(&[&tiers], &v("GLACIER"), "2026-06-01T00:00:00Z").is_empty());
+        assert!(actions(&[&tiers], &v("DEEP_ARCHIVE"), "2026-06-01T00:00:00Z").is_empty());
+        // Delete markers and other prefixes are left alone.
+        let marker = [version("logs/a", 4, true, true, 0, "2026-01-01T00:00:00Z")];
+        assert!(actions(&[&tiers], &marker, "2026-06-01T00:00:00Z").is_empty());
+        let other = [version("img/a", 1, true, false, 10, "2026-01-01T00:00:00Z")];
+        assert!(actions(&[&tiers], &other, "2026-06-01T00:00:00Z").is_empty());
+        // Expiration wins over a transition due at the same time.
+        let mut expiring = tiers.clone();
+        expiring.expiration = Some(Expiration::Days(120));
+        assert!(matches!(
+            actions(&[&expiring], &fresh, "2026-06-01T00:00:00Z")[..],
+            [LifecycleAction::ExpireCurrent { .. }]
+        ));
+        // Dates, and the coldest class across rules.
+        let mut dated = rule("");
+        dated.id = Some("dated".into());
+        dated.transitions = vec![Transition {
+            when: TransitionTime::Date(at("2026-03-01T00:00:00Z")),
+            storage_class: "DEEP_ARCHIVE".into(),
+        }];
+        assert_eq!(
+            targets(&actions(&[&tiers, &dated], &fresh, "2026-02-15T00:00:00Z")),
+            [("v3".into(), "STANDARD_IA".into())]
+        );
+        assert_eq!(
+            targets(&actions(&[&tiers, &dated], &fresh, "2026-03-01T00:00:00Z")),
+            [("v3".into(), "DEEP_ARCHIVE".into())]
+        );
+        // Size filters apply.
+        let mut big = tiers.clone();
+        big.filter.size_greater_than = Some(100);
+        assert!(actions(&[&big], &fresh, "2026-06-01T00:00:00Z").is_empty());
+    }
+
+    #[test]
+    fn noncurrent_transitions_keep_the_newest() {
+        let mut history = rule("");
+        history.noncurrent_transitions = vec![NoncurrentTransition {
+            days: 30,
+            newer_noncurrent_versions: Some(1),
+            storage_class: "GLACIER".into(),
+        }];
+        history.noncurrent_expiration = Some(NoncurrentExpiration {
+            days: 300,
+            newer_noncurrent_versions: None,
+        });
+        // v4 current; v3 noncurrent since 2026-03-01, v2 since 02-01, v1 since 01-15.
+        let v = [
+            version("k", 4, true, false, 1, "2026-03-01T00:00:00Z"),
+            version("k", 3, false, false, 1, "2026-02-01T00:00:00Z"),
+            classed(
+                version("k", 2, false, false, 1, "2026-01-15T00:00:00Z"),
+                "STANDARD",
+            ),
+            classed(
+                version("k", 1, false, false, 1, "2026-01-10T00:00:00Z"),
+                "GLACIER",
+            ),
+            version("k", 0, false, true, 0, "2024-01-01T00:00:00Z"),
+        ];
+        // At 2026-04-15: v3 is the kept newest noncurrent, v2 is due (30
+        // days after 02-01), v1 is already GLACIER, the marker never moves.
+        assert_eq!(
+            targets(&actions(&[&history], &v, "2026-04-15T00:00:00Z")),
+            [("v2".into(), "GLACIER".into())]
+        );
+        // Much later, expiration wins.
+        let late = actions(&[&history], &v, "2027-06-01T00:00:00Z");
+        assert!(
+            late.iter()
+                .all(|a| matches!(a, LifecycleAction::DeleteNoncurrent { .. })),
+            "{late:?}"
+        );
+    }
+
+    #[test]
+    fn transition_validation_follows_s3() {
+        let config = |rule: LifecycleRule| LifecycleConfiguration { rules: vec![rule] };
+        let with = |transitions: Vec<Transition>, expiration: Option<Expiration>| {
+            let mut r = rule("x/");
+            r.transitions = transitions;
+            r.expiration = expiration;
+            config(r)
+        };
+        for good in [
+            with(vec![days(0, "GLACIER")], None),
+            with(vec![days(30, "STANDARD_IA"), days(60, "GLACIER")], None),
+            with(
+                vec![days(90, "DEEP_ARCHIVE"), days(1, "INTELLIGENT_TIERING")],
+                Some(Expiration::Days(365)),
+            ),
+            with(
+                vec![Transition {
+                    when: TransitionTime::Date(at("2027-01-01T00:00:00Z")),
+                    storage_class: "GLACIER_IR".into(),
+                }],
+                Some(Expiration::Date(at("2028-01-01T00:00:00Z"))),
+            ),
+        ] {
+            good.validate().unwrap();
+        }
+        let invalid_argument = |c: LifecycleConfiguration| {
+            assert!(
+                matches!(c.validate(), Err(StorageError::InvalidArgument(_))),
+                "{c:?}"
+            );
+        };
+        // Minimum days for infrequent access.
+        invalid_argument(with(vec![days(29, "STANDARD_IA")], None));
+        invalid_argument(with(vec![days(10, "ONEZONE_IA")], None));
+        // Not a transition target.
+        invalid_argument(with(vec![days(10, "STANDARD")], None));
+        invalid_argument(with(vec![days(10, "REDUCED_REDUNDANCY")], None));
+        // One transition per class.
+        invalid_argument(with(vec![days(1, "GLACIER"), days(5, "GLACIER")], None));
+        // Colder classes come later; infrequent access lasts 30 days.
+        invalid_argument(with(
+            vec![days(60, "STANDARD_IA"), days(30, "GLACIER")],
+            None,
+        ));
+        invalid_argument(with(
+            vec![days(30, "STANDARD_IA"), days(45, "GLACIER")],
+            None,
+        ));
+        invalid_argument(with(vec![days(5, "GLACIER_IR"), days(5, "GLACIER")], None));
+        // Expiration after every transition, and no mixing Days and Date.
+        invalid_argument(with(vec![days(30, "GLACIER")], Some(Expiration::Days(30))));
+        invalid_argument(with(
+            vec![days(30, "GLACIER")],
+            Some(Expiration::Date(at("2027-01-01T00:00:00Z"))),
+        ));
+        invalid_argument(with(
+            vec![
+                days(30, "GLACIER"),
+                Transition {
+                    when: TransitionTime::Date(at("2027-01-01T00:00:00Z")),
+                    storage_class: "DEEP_ARCHIVE".into(),
+                },
+            ],
+            None,
+        ));
+        invalid_argument(with(
+            vec![Transition {
+                when: TransitionTime::Date(at("2027-01-01T12:00:00Z")),
+                storage_class: "GLACIER".into(),
+            }],
+            None,
+        ));
+        // Unknown classes are malformed documents.
+        assert!(matches!(
+            with(vec![days(1, "COLD")], None).validate(),
+            Err(StorageError::MalformedXml(_))
+        ));
+
+        let noncurrent = |t: Vec<NoncurrentTransition>, expire: Option<u32>| {
+            let mut r = rule("x/");
+            r.noncurrent_transitions = t;
+            r.noncurrent_expiration = expire.map(|days| NoncurrentExpiration {
+                days,
+                newer_noncurrent_versions: None,
+            });
+            config(r)
+        };
+        let nt = |days: u32, keep: Option<u32>, class: &str| NoncurrentTransition {
+            days,
+            newer_noncurrent_versions: keep,
+            storage_class: class.into(),
+        };
+        noncurrent(
+            vec![nt(30, Some(3), "STANDARD_IA"), nt(60, None, "GLACIER")],
+            Some(90),
+        )
+        .validate()
+        .unwrap();
+        invalid_argument(noncurrent(vec![nt(10, None, "STANDARD_IA")], None));
+        invalid_argument(noncurrent(vec![nt(10, Some(0), "GLACIER")], None));
+        invalid_argument(noncurrent(vec![nt(10, Some(101), "GLACIER")], None));
+        invalid_argument(noncurrent(vec![nt(10, None, "GLACIER")], Some(10)));
+        invalid_argument(noncurrent(
+            vec![nt(10, None, "DEEP_ARCHIVE"), nt(20, None, "GLACIER")],
+            None,
+        ));
+
+        // A valid document still needs every class configured.
+        let tiered = with(vec![days(30, "GLACIER")], None);
+        tiered
+            .check_storage_classes(&StorageClasses::default())
+            .unwrap();
+        assert!(matches!(
+            tiered.check_storage_classes(&StorageClasses::standard_only()),
+            Err(StorageError::InvalidStorageClass(_))
+        ));
+        // Stored documents without transitions still read.
+        let stored: LifecycleRule =
+            serde_json::from_str(r#"{"enabled":true,"expiration":{"days":3}}"#).unwrap();
+        assert!(stored.transitions.is_empty() && stored.noncurrent_transitions.is_empty());
     }
 }

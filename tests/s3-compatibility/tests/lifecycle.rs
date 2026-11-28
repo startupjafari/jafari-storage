@@ -146,7 +146,7 @@ async fn lifecycle_configuration_roundtrip() {
         Some(7)
     );
 
-    // Storage-class transitions are refused rather than ignored.
+    // Transitions follow S3's rules (30 days minimum for STANDARD_IA).
     let err = node
         .client
         .put_bucket_lifecycle_configuration()
@@ -157,8 +157,8 @@ async fn lifecycle_configuration_roundtrip() {
                     rule("cold", "")
                         .transitions(
                             Transition::builder()
-                                .days(30)
-                                .storage_class(TransitionStorageClass::Glacier)
+                                .days(10)
+                                .storage_class(TransitionStorageClass::StandardIa)
                                 .build(),
                         )
                         .build()
@@ -170,7 +170,7 @@ async fn lifecycle_configuration_roundtrip() {
         .send()
         .await
         .unwrap_err();
-    assert_eq!(code_of(&err), "NotImplemented");
+    assert_eq!(code_of(&err), "InvalidArgument");
     let err = node
         .client
         .put_bucket_lifecycle_configuration()
