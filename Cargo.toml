@@ -110,6 +110,8 @@ zeroize = "1.8"
 # SigV4 for AWS KMS (the signer the S3 backend client uses).
 aws-sigv4 = "1.6"
 aws-credential-types = "1.3"
+# OpenID Connect ID tokens and JWKS (RustCrypto backend, no C toolchain).
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 zstd = { version = "0.13", default-features = false }
 percent-encoding = "2.3"
 

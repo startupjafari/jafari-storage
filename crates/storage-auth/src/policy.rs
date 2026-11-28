@@ -3,12 +3,16 @@
 //! Evaluation order (deny wins):
 //! 1. the key must be active,
 //! 2. a bucket-scoped key may only touch its buckets,
-//! 3. the role must grant the action.
+//! 3. the role, or a role bound to the key (RBAC), must grant the action.
 //!
-//! Bucket policies and explicit-deny statements plug in here in later
-//! releases; tenant isolation is additionally enforced by the core.
+//! Bucket policies and their explicit-deny statements are combined with this
+//! in `storage-s3`; tenant isolation is additionally enforced by the core.
+
+use std::sync::Arc;
 
 use storage_core::types::{Role, TenantId, UserId};
+
+use crate::rbac::{Grants, S3Target};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum S3Action {
@@ -41,6 +45,36 @@ pub enum S3Action {
 }
 
 impl S3Action {
+    /// Every action, in vocabulary order.
+    pub const ALL: [S3Action; 26] = [
+        Self::ListAllMyBuckets,
+        Self::CreateBucket,
+        Self::DeleteBucket,
+        Self::ListBucket,
+        Self::ListBucketVersions,
+        Self::ListBucketMultipartUploads,
+        Self::GetBucketLocation,
+        Self::GetBucketVersioning,
+        Self::PutBucketVersioning,
+        Self::GetBucketCors,
+        Self::PutBucketCors,
+        Self::GetBucketPolicy,
+        Self::PutBucketPolicy,
+        Self::DeleteBucketPolicy,
+        Self::GetLifecycleConfiguration,
+        Self::PutLifecycleConfiguration,
+        Self::GetObject,
+        Self::GetObjectVersion,
+        Self::PutObject,
+        Self::DeleteObject,
+        Self::DeleteObjectVersion,
+        Self::GetObjectTagging,
+        Self::PutObjectTagging,
+        Self::DeleteObjectTagging,
+        Self::AbortMultipartUpload,
+        Self::ListMultipartUploadParts,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::ListAllMyBuckets => "s3:ListAllMyBuckets",
@@ -140,8 +174,19 @@ pub struct Principal {
     pub access_key_id: String,
     pub tenant_id: TenantId,
     pub user_id: UserId,
+    /// The key's own role (`access_keys.role`), always granted.
     pub role: Role,
     pub bucket_scope: Option<Vec<String>>,
+    /// Further permissions from role bindings of the key (RBAC).
+    pub grants: Arc<Grants>,
+}
+
+impl Principal {
+    /// Whether the key's role or one of its bound roles grants `action` on
+    /// `target` (bucket scope and bucket policies are checked separately).
+    pub fn allows(&self, action: S3Action, target: S3Target<'_>) -> bool {
+        role_allows(self.role, action) || self.grants.allows_s3(action, target)
+    }
 }
 
 pub fn role_allows(role: Role, action: S3Action) -> bool {
@@ -152,11 +197,12 @@ pub fn role_allows(role: Role, action: S3Action) -> bool {
     }
 }
 
-/// Decide whether `principal` may perform `action` on `bucket`.
+/// Decide whether `principal` may perform `action` on `bucket` (and `key`).
 pub fn authorize(
     principal: &Principal,
     action: S3Action,
     bucket: Option<&str>,
+    key: Option<&str>,
 ) -> Result<(), String> {
     if let (Some(scope), Some(bucket)) = (&principal.bucket_scope, bucket)
         && !scope.iter().any(|b| b == bucket)
@@ -165,7 +211,14 @@ pub fn authorize(
             "access key is not permitted to access bucket '{bucket}'"
         ));
     }
-    if !role_allows(principal.role, action) {
+    if !principal.allows(
+        action,
+        S3Target {
+            bucket,
+            key,
+            list_prefix: None,
+        },
+    ) {
         return Err(format!(
             "role '{}' does not grant {}",
             principal.role.as_str(),
@@ -186,26 +239,45 @@ mod tests {
             user_id: UserId::from_raw("usr"),
             role,
             bucket_scope: scope.map(|s| s.into_iter().map(String::from).collect()),
+            grants: Arc::default(),
         }
     }
 
     #[test]
     fn roles() {
         let ro = principal(Role::ReadOnly, None);
-        assert!(authorize(&ro, S3Action::GetObject, Some("b")).is_ok());
-        assert!(authorize(&ro, S3Action::PutObject, Some("b")).is_err());
+        assert!(authorize(&ro, S3Action::GetObject, Some("b"), None).is_ok());
+        assert!(authorize(&ro, S3Action::PutObject, Some("b"), None).is_err());
         let rw = principal(Role::ReadWrite, None);
-        assert!(authorize(&rw, S3Action::PutObject, Some("b")).is_ok());
-        assert!(authorize(&rw, S3Action::DeleteBucket, Some("b")).is_err());
+        assert!(authorize(&rw, S3Action::PutObject, Some("b"), None).is_ok());
+        assert!(authorize(&rw, S3Action::DeleteBucket, Some("b"), None).is_err());
         let owner = principal(Role::Owner, None);
-        assert!(authorize(&owner, S3Action::DeleteBucket, Some("b")).is_ok());
+        assert!(authorize(&owner, S3Action::DeleteBucket, Some("b"), None).is_ok());
     }
 
     #[test]
     fn bucket_scope() {
         let scoped = principal(Role::Owner, Some(vec!["media"]));
-        assert!(authorize(&scoped, S3Action::PutObject, Some("media")).is_ok());
-        assert!(authorize(&scoped, S3Action::PutObject, Some("other")).is_err());
-        assert!(authorize(&scoped, S3Action::ListAllMyBuckets, None).is_ok());
+        assert!(authorize(&scoped, S3Action::PutObject, Some("media"), None).is_ok());
+        assert!(authorize(&scoped, S3Action::PutObject, Some("other"), None).is_err());
+        assert!(authorize(&scoped, S3Action::ListAllMyBuckets, None, None).is_ok());
+    }
+
+    #[test]
+    fn bound_roles_add_permissions() {
+        use storage_core::rbac::Permission;
+        let mut reader = principal(Role::ReadOnly, None);
+        assert!(authorize(&reader, S3Action::PutObject, Some("media"), Some("up/a")).is_err());
+        reader.grants = Arc::new(Grants::from_rows(vec![(
+            "uploader".into(),
+            Permission {
+                action: "s3:PutObject".into(),
+                bucket: Some("media".into()),
+                prefix: Some("up/".into()),
+            },
+        )]));
+        assert!(authorize(&reader, S3Action::PutObject, Some("media"), Some("up/a")).is_ok());
+        assert!(authorize(&reader, S3Action::PutObject, Some("media"), Some("other")).is_err());
+        assert!(authorize(&reader, S3Action::DeleteObject, Some("media"), Some("up/a")).is_err());
     }
 }

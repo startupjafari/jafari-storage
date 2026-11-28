@@ -99,6 +99,7 @@ SDK's tests.
 | Metadata table or query | both `storage-metadata/migrations/{sqlite,postgres}/NNNN_*.sql` and both implementations, tested on both |
 | Placement, cluster, backends | `storage-cluster` (+ `storage-backends`, `storage-cache`) |
 | Admin endpoint used by the console | `storage-api/src/admin*.rs` + `console/src` |
+| Permission of a new admin route or S3 action (RBAC) | `required()` in `storage-api/src/admin_auth.rs`, the vocabulary in `storage-auth/src/rbac.rs` (and the built-in roles in a new migration if they should grant it) |
 
 Migrations are append-only: never edit a migration that has been released.
 

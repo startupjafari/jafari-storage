@@ -134,12 +134,173 @@ pub struct AdminConfig {
     pub enabled: bool,
     /// Control-plane listener. Keep it on loopback or a private network.
     pub listen: String,
-    /// Bearer token for `/admin/v1`. Unset disables the admin API.
+    /// Static bearer token for `/admin/v1` with every permission
+    /// (break-glass). Unset it to allow OpenID Connect sign-in only; with
+    /// neither, the admin API is disabled.
     pub token: Option<Secret>,
     /// Native TLS for the control plane (when it is not on loopback).
     pub tls: TlsConfig,
     /// Built web console (`console/dist`) served under `/console/`.
     pub console_dir: Option<PathBuf>,
+    /// Sign-in to the admin plane and console through OpenID Connect.
+    pub oidc: OidcConfig,
+}
+
+/// OpenID Connect sign-in for the admin plane (authorization code + PKCE;
+/// the admin listener is the client).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OidcConfig {
+    pub enabled: bool,
+    /// Shown on the console's sign-in button.
+    pub display_name: String,
+    /// Issuer URL exactly as in the tokens' `iss` (HTTPS; HTTP on loopback only).
+    pub issuer: String,
+    pub client_id: String,
+    /// Confidential clients only (JAFARI_ADMIN__OIDC__CLIENT_SECRET).
+    pub client_secret: Option<Secret>,
+    /// Accepted `aud` values; empty = the client id.
+    pub audiences: Vec<String>,
+    /// The callback registered at the provider:
+    /// `https://<admin address>/admin/v1/auth/oidc/callback`.
+    pub redirect_url: String,
+    pub scopes: Vec<String>,
+    /// Claim naming the user in `oidc-user` bindings.
+    pub user_claim: String,
+    /// Claim shown as the user's name.
+    pub name_claim: String,
+    /// Claim (dotted path) holding the groups; empty = no groups.
+    pub groups_claim: String,
+    /// Group → roles granted to its members (in addition to bindings).
+    pub group_roles: std::collections::BTreeMap<String, Vec<String>>,
+    /// Accepted JWS algorithms; empty = every asymmetric one.
+    pub algorithms: Vec<String>,
+    pub clock_skew_secs: u64,
+    /// Lifetime of an admin session.
+    pub session_ttl_secs: u64,
+    pub jwks_ttl_secs: u64,
+    /// Unknown key ids refetch the JWKS at most this often.
+    pub jwks_min_refresh_secs: u64,
+    pub timeout_secs: u64,
+    /// Extra CA certificates (PEM) for the provider.
+    pub ca_file: Option<PathBuf>,
+}
+
+impl Default for OidcConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            display_name: "Single sign-on".into(),
+            issuer: String::new(),
+            client_id: String::new(),
+            client_secret: None,
+            audiences: Vec::new(),
+            redirect_url: String::new(),
+            scopes: vec!["openid".into(), "profile".into(), "email".into()],
+            user_claim: "sub".into(),
+            name_claim: "preferred_username".into(),
+            groups_claim: "groups".into(),
+            group_roles: Default::default(),
+            algorithms: Vec::new(),
+            clock_skew_secs: 60,
+            session_ttl_secs: 3600,
+            jwks_ttl_secs: 3600,
+            jwks_min_refresh_secs: 30,
+            timeout_secs: 10,
+            ca_file: None,
+        }
+    }
+}
+
+impl OidcConfig {
+    /// The admin listener's OIDC client, or `None` when disabled.
+    pub fn login(&self) -> anyhow::Result<Option<std::sync::Arc<storage_api::OidcLogin>>> {
+        use std::time::Duration;
+        if !self.enabled {
+            return Ok(None);
+        }
+        let algorithms = if self.algorithms.is_empty() {
+            storage_auth::oidc::DEFAULT_ALGORITHMS.to_vec()
+        } else {
+            self.algorithms
+                .iter()
+                .map(|name| {
+                    storage_auth::oidc::parse_algorithm(name).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "admin.oidc.algorithms: '{name}' is not an asymmetric JWS algorithm"
+                        )
+                    })
+                })
+                .collect::<anyhow::Result<_>>()?
+        };
+        let provider = storage_auth::oidc::OidcProvider::new(storage_auth::oidc::OidcSettings {
+            issuer: self.issuer.clone(),
+            client_id: self.client_id.clone(),
+            client_secret: self.client_secret.as_ref().map(|s| s.expose().to_owned()),
+            audiences: self.audiences.clone(),
+            redirect_url: self.redirect_url.clone(),
+            scopes: self.scopes.clone(),
+            user_claim: self.user_claim.clone(),
+            name_claim: self.name_claim.clone(),
+            groups_claim: Some(self.groups_claim.clone()).filter(|c| !c.is_empty()),
+            clock_skew: Duration::from_secs(self.clock_skew_secs),
+            algorithms,
+            jwks_ttl: Duration::from_secs(self.jwks_ttl_secs),
+            jwks_min_refresh: Duration::from_secs(self.jwks_min_refresh_secs),
+            timeout: Duration::from_secs(self.timeout_secs),
+            ca_file: self.ca_file.clone(),
+        })
+        .context("admin.oidc")?;
+        Ok(Some(std::sync::Arc::new(storage_api::OidcLogin {
+            provider,
+            display_name: self.display_name.clone(),
+            group_roles: self
+                .group_roles
+                .iter()
+                .map(|(group, roles)| (group.clone(), roles.clone()))
+                .collect(),
+            session_ttl: Duration::from_secs(self.session_ttl_secs),
+        })))
+    }
+
+    fn validate(&self) -> anyhow::Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        for (key, value) in [
+            ("issuer", &self.issuer),
+            ("client_id", &self.client_id),
+            ("redirect_url", &self.redirect_url),
+        ] {
+            if value.is_empty() {
+                bail!("admin.oidc.{key} is required when admin.oidc.enabled = true");
+            }
+        }
+        if !self.scopes.iter().any(|s| s == "openid") {
+            bail!("admin.oidc.scopes must include 'openid'");
+        }
+        if self.user_claim.is_empty() {
+            bail!("admin.oidc.user_claim must not be empty");
+        }
+        if !(60..=43_200).contains(&self.session_ttl_secs) {
+            bail!("admin.oidc.session_ttl_secs must be 60-43200");
+        }
+        if self.clock_skew_secs > 600 {
+            bail!("admin.oidc.clock_skew_secs must be at most 600");
+        }
+        if self.jwks_ttl_secs == 0 || self.timeout_secs == 0 {
+            bail!("admin.oidc.jwks_ttl_secs and timeout_secs must be > 0");
+        }
+        for (group, roles) in &self.group_roles {
+            for role in roles {
+                storage_core::rbac::validate_role_name(role)
+                    .map_err(|e| anyhow::anyhow!("admin.oidc.group_roles.{group}: {e}"))?;
+            }
+        }
+        // Builds the client (URL checks, algorithms) without contacting it.
+        self.login()?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -561,6 +722,7 @@ impl Default for Config {
                 token: None,
                 tls: TlsConfig::default(),
                 console_dir: None,
+                oidc: OidcConfig::default(),
             },
             storage: StorageConfig {
                 data_dir: PathBuf::from("./data"),
@@ -775,6 +937,7 @@ impl Config {
         {
             bail!("admin.token must be at least 16 characters");
         }
+        self.admin.oidc.validate()?;
         self.server.tls.settings().context("server.tls")?;
         self.admin.tls.settings().context("admin.tls")?;
         let encryption = &self.encryption;

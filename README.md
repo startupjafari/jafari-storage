@@ -177,7 +177,8 @@ and key. Every key is documented in [config/default.toml](config/default.toml).
 
 ```bash
 JAFARI_SERVER__LISTEN=0.0.0.0:9000
-JAFARI_ADMIN__TOKEN=…                      # enables /admin/v1
+JAFARI_ADMIN__TOKEN=…                      # enables /admin/v1 (break-glass once OIDC is set up)
+JAFARI_ADMIN__OIDC__ENABLED=true           # sign-in through OpenID Connect, roles from bindings ([admin.oidc])
 JAFARI_BOOTSTRAP__ROOT_ACCESS_KEY=…        # optional bootstrap owner key
 JAFARI_BOOTSTRAP__ROOT_SECRET_KEY=…
 JAFARI_SECURITY__MASTER_KEY=…              # base64, 32 bytes (else a key file is generated)

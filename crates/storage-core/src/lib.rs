@@ -27,6 +27,7 @@ pub mod intent;
 pub mod multipart;
 pub mod object;
 pub mod ports;
+pub mod rbac;
 pub mod reconcile;
 pub mod search;
 pub mod storage_class;

@@ -7,9 +7,11 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use storage_core::errors::Result;
 use storage_core::ports::MetadataStore;
+use storage_core::rbac::{PrincipalKind, PrincipalRef};
 use storage_core::types::{AccessKey, KeyStatus, Role, TenantId, UserId};
 
 use crate::policy::Principal;
+use crate::rbac::Grants;
 use crate::secrets::{self, SecretSealer};
 
 /// Resolved credentials: everything needed to verify a signature and
@@ -35,7 +37,8 @@ const CACHE_CAPACITY: usize = 10_000;
 /// Looks up access keys, unseals secrets and caches the result briefly.
 ///
 /// Only *positive* lookups are cached (so random key ids cannot grow the
-/// cache), and changes made through this type invalidate the entry at once.
+/// cache), and changes made through this type invalidate the entry at once
+/// (role and binding changes call [`invalidate_all`](Self::invalidate_all)).
 /// Changes made by another process become visible after `ttl`.
 pub struct CredentialStore {
     meta: Arc<dyn MetadataStore>,
@@ -85,6 +88,15 @@ impl CredentialStore {
             return Ok(None);
         };
         let secret = self.sealer.open(&key.access_key_id, &key.sealed_secret)?;
+        // Roles bound to the key add to its own role.
+        let grants = Grants::from_rows(
+            self.meta
+                .permissions_for(&[PrincipalRef::new(
+                    PrincipalKind::AccessKey,
+                    &key.access_key_id,
+                )])
+                .await?,
+        );
         let creds = Arc::new(Credentials {
             principal: Principal {
                 access_key_id: key.access_key_id.clone(),
@@ -92,6 +104,7 @@ impl CredentialStore {
                 user_id: key.user_id,
                 role: key.role,
                 bucket_scope: key.bucket_scope,
+                grants: Arc::new(grants),
             },
             secret,
             status: key.status,
@@ -109,6 +122,14 @@ impl CredentialStore {
             .write()
             .expect("credential cache poisoned")
             .remove(access_key_id);
+    }
+
+    /// Forget every cached key (role or binding changes).
+    pub fn invalidate_all(&self) {
+        self.cache
+            .write()
+            .expect("credential cache poisoned")
+            .clear();
     }
 
     pub async fn issue(&self, request: NewKeyRequest) -> Result<IssuedKey> {

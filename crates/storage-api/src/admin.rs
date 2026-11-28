@@ -1,16 +1,17 @@
 //! Control-plane router: health, metrics and the admin API.
 //!
 //! `/health/*` and `/metrics` are unauthenticated (the listener is meant to be
-//! loopback- or cluster-internal); `/admin/v1/*` requires a bearer token.
+//! loopback- or cluster-internal); `/admin/v1/*` requires a bearer token: the
+//! static admin token or an OpenID Connect session, whose roles must grant
+//! the route's permission (see `admin_auth.rs`).
 
 use std::sync::Arc;
 
 use axum::Json;
 use axum::Router;
-use axum::extract::{FromRequestParts, Path, Query, Request, State};
-use axum::http::request::Parts;
-use axum::http::{HeaderMap, StatusCode};
-use axum::middleware::{self, Next};
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get};
 use serde::Deserialize;
@@ -19,21 +20,23 @@ use sha2::{Digest, Sha256};
 use storage_auth::CredentialStore;
 use storage_auth::credentials::NewKeyRequest;
 use storage_core::StorageCore;
-use storage_core::audit::{
-    Actor, ActorKind, AuditEvent, AuditLog, AuditOutcome, AuditQuery, AuditRecord, FailureKey,
-    actions,
-};
+use storage_core::audit::{AuditEvent, AuditLog, AuditOutcome, AuditQuery, AuditRecord, actions};
 use storage_core::governor::{TransferClass, TransferGovernor};
 use storage_core::integrity::reference_json;
 use storage_core::ports::{Quota, QuotaScope, ScopeUsage};
 use storage_core::types::{BlobId, KeyStatus, Role, TenantId, UserId};
-use storage_s3::{ClientAddr, RequestLimits};
-use subtle::ConstantTimeEq;
+use storage_s3::RequestLimits;
 
 use crate::data::NodeInfo;
 
+#[path = "admin_auth.rs"]
+pub mod auth;
+#[path = "admin_rbac.rs"]
+mod rbac;
 #[path = "admin_scale.rs"]
 mod scale;
+
+use auth::Caller;
 
 pub struct AdminState {
     pub core: Arc<StorageCore>,
@@ -44,8 +47,13 @@ pub struct AdminState {
     /// same per-address block.
     pub limits: Arc<RequestLimits>,
     pub node: Arc<NodeInfo>,
-    /// SHA-256 of the admin token; `None` disables `/admin/v1`.
+    /// SHA-256 of the admin token (break-glass); `None` disables it.
+    /// Without a token and without OIDC, `/admin/v1` is disabled.
     pub token_hash: Option<[u8; 32]>,
+    /// OpenID Connect sign-in, when configured.
+    pub oidc: Option<Arc<auth::OidcLogin>>,
+    /// Pending OIDC logins and open admin sessions (in memory).
+    pub sessions: auth::Sessions,
     /// Tenant and user that admin-issued keys belong to (standalone mode).
     pub default_tenant: TenantId,
     pub default_user: UserId,
@@ -107,8 +115,23 @@ pub fn admin_router(state: Shared) -> Router {
             "/admin/v1/access-keys/{id}",
             delete(delete_key).patch(update_key),
         )
+        .route("/admin/v1/auth/whoami", get(auth::whoami))
+        .route("/admin/v1/auth/logout", axum::routing::post(auth::logout))
+        .merge(rbac::routes())
         .merge(scale::routes())
-        .route_layer(middleware::from_fn_with_state(state.clone(), require_token));
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::require_auth,
+        ));
+    // Sign-in endpoints: no token yet.
+    let sign_in = Router::new()
+        .route("/admin/v1/auth/config", get(auth::auth_config))
+        .route("/admin/v1/auth/oidc/login", get(auth::oidc_login))
+        .route("/admin/v1/auth/oidc/callback", get(auth::oidc_callback))
+        .route(
+            "/admin/v1/auth/session",
+            axum::routing::post(auth::create_session),
+        );
     Router::new()
         .route(
             "/console",
@@ -119,6 +142,7 @@ pub fn admin_router(state: Shared) -> Router {
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
         .route("/metrics", get(metrics))
+        .merge(sign_in)
         .merge(api)
         .with_state(state)
 }
@@ -144,88 +168,6 @@ fn error(status: StatusCode, code: &str, message: impl Into<String>) -> Response
         Json(json!({ "error": { "code": code, "message": message.into() } })),
     )
         .into_response()
-}
-
-/// The admin caller's address (the admin listener is private, so the TCP
-/// peer is used as is). Never fails.
-struct Caller(Option<std::net::IpAddr>);
-
-impl<S: Send + Sync> FromRequestParts<S> for Caller {
-    type Rejection = std::convert::Infallible;
-
-    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
-        Ok(Self(parts.extensions.get::<ClientAddr>().map(|a| a.0.ip())))
-    }
-}
-
-impl Caller {
-    fn actor(&self) -> Actor {
-        Actor::admin_token(self.0.map(|ip| ip.to_string()))
-    }
-}
-
-async fn require_token(State(state): State<Shared>, request: Request, next: Next) -> Response {
-    let ip = request.extensions().get::<ClientAddr>().map(|a| a.0.ip());
-    if let Some(wait) = ip.and_then(|ip| state.limits.auth_failures.blocked(ip)) {
-        let mut response = error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "TooManyFailedAttempts",
-            "too many failed authentication attempts from your address; try again later",
-        );
-        if let Ok(value) = wait.as_secs().max(1).to_string().parse() {
-            response
-                .headers_mut()
-                .insert(axum::http::header::RETRY_AFTER, value);
-        }
-        return response;
-    }
-    let Some(expected) = state.token_hash else {
-        return error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "AdminApiDisabled",
-            "the admin API is disabled; set JAFARI_ADMIN__TOKEN to enable it",
-        );
-    };
-    let provided = bearer(request.headers()).map(AdminState::hash_token);
-    let authorized = provided.is_some_and(|hash| bool::from(hash.ct_eq(&expected)));
-    if !authorized {
-        tracing::warn!(path = %request.uri().path(), "admin API authentication failed");
-        if let Some(ip) = ip {
-            state.limits.auth_failures.record_failure(ip);
-        }
-        state.audit.record_failure(
-            FailureKey {
-                action: actions::ADMIN_AUTH,
-                outcome: AuditOutcome::Failure,
-                actor: Actor {
-                    kind: ActorKind::Anonymous,
-                    id: None,
-                    source_ip: ip.map(|ip| ip.to_string()),
-                },
-                reason: if bearer(request.headers()).is_some() {
-                    "InvalidToken".into()
-                } else {
-                    "MissingToken".into()
-                },
-            },
-            None,
-            Some(request.uri().path().to_owned()),
-        );
-        return error(
-            StatusCode::UNAUTHORIZED,
-            "Unauthorized",
-            "invalid or missing bearer token",
-        );
-    }
-    next.run(request).await
-}
-
-fn bearer(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get(axum::http::header::AUTHORIZATION)?
-        .to_str()
-        .ok()?
-        .strip_prefix("Bearer ")
 }
 
 async fn live() -> Json<serde_json::Value> {
@@ -1010,7 +952,7 @@ async fn put_intent(
     let tenant = params.tenant(&state);
     match state
         .core
-        .put_intent_policy(&tenant, &name, &body, Some("admin-token"))
+        .put_intent_policy(&tenant, &name, &body, Some(caller.name().as_str()))
         .await
     {
         Ok(resolved) => {

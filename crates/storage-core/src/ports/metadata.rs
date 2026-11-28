@@ -417,7 +417,12 @@ pub struct BlobHealthSummary {
 
 #[async_trait]
 pub trait MetadataStore:
-    crate::ports::PlacementStore + crate::ports::SearchStore + Send + Sync + 'static
+    crate::ports::PlacementStore
+    + crate::ports::SearchStore
+    + crate::ports::RbacStore
+    + Send
+    + Sync
+    + 'static
 {
     fn backend_name(&self) -> &'static str;
 

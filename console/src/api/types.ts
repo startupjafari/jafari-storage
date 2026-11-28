@@ -228,6 +228,87 @@ export interface CreatedKey {
   note: string;
 }
 
+// ---- sign-in and identity ---------------------------------------------------------
+
+/** How this node lets people sign in (unauthenticated). */
+export interface AuthConfig {
+  tokenLogin: boolean;
+  oidc: { displayName: string; loginUrl: string } | null;
+}
+
+/** The signed-in identity: the admin token, or a person signed in through OIDC. */
+export interface WhoAmI {
+  kind: 'admin-token' | 'oidc';
+  id: string | null;
+  name: string | null;
+  groups: string[];
+  roles: string[];
+  permissions: string[];
+  expiresAt: string | null;
+}
+
+export interface Session {
+  token: string;
+  expiresAt: string;
+  identity: WhoAmI;
+}
+
+// ---- roles and bindings (RBAC) ------------------------------------------------------
+
+export interface RbacAction {
+  name: string;
+  plane: 'admin' | 'data';
+  /** Bucket and prefix may be set (data-plane actions). */
+  scopable: boolean;
+}
+
+export type PrincipalKind = 'access-key' | 'oidc-user' | 'oidc-group';
+
+export interface RbacVocabulary {
+  actions: RbacAction[];
+  principalKinds: PrincipalKind[];
+}
+
+export interface Permission {
+  action: string;
+  bucket: string | null;
+  prefix: string | null;
+}
+
+export interface RbacRole {
+  name: string;
+  description: string | null;
+  builtin: boolean;
+  permissions: Permission[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RolesPage {
+  roles: RbacRole[];
+  next: string | null;
+}
+
+export interface PermissionInput {
+  action: string;
+  bucket?: string;
+  prefix?: string;
+}
+
+export interface RoleBinding {
+  id: number;
+  role: string;
+  principalKind: PrincipalKind;
+  principalId: string;
+  createdAt: string;
+  createdBy: string | null;
+}
+
+export interface BindingsPage {
+  bindings: RoleBinding[];
+  next: number | null;
+}
+
 // ---- audit --------------------------------------------------------------------
 
 export type AuditOutcome = 'success' | 'failure' | 'denied';
