@@ -55,10 +55,14 @@ pub enum AdminAction {
     RunMaintenance,
     /// Revoke temporary credentials (STS sessions).
     ManageStsSessions,
+    /// Create, change, disable and delete admin accounts and set their
+    /// passwords. Roles are still granted through bindings
+    /// (`ManageRoles`).
+    ManageUsers,
 }
 
 impl AdminAction {
-    pub const ALL: [AdminAction; 10] = [
+    pub const ALL: [AdminAction; 11] = [
         Self::Read,
         Self::ReadAudit,
         Self::ManageAccessKeys,
@@ -69,6 +73,7 @@ impl AdminAction {
         Self::ManageCluster,
         Self::RunMaintenance,
         Self::ManageStsSessions,
+        Self::ManageUsers,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -83,6 +88,7 @@ impl AdminAction {
             Self::ManageCluster => "admin:ManageCluster",
             Self::RunMaintenance => "admin:RunMaintenance",
             Self::ManageStsSessions => "admin:ManageStsSessions",
+            Self::ManageUsers => "admin:ManageUsers",
         }
     }
 }
