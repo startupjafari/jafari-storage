@@ -18,6 +18,9 @@ let upload = try await client.resumable("media", "clip.mov", options: WriteOptio
 _ = try await upload.upload(video)   // later: client.resume(upload.id, partSize: upload.partSize)
 
 let hits = try await client.search("quarterly budget", bucket: "docs", mode: "hybrid")
+let page = try await client.searchPage("budget", limit: 50)        // page.next -> after:
+let all = try await client.searchAll("budget", mode: "keyword")
+let passport = try await client.objectHealth("docs", "report.pdf") // status, lastVerified, copies
 ```
 
 Tests: `swift test` (end-to-end with `JAFARI_ENDPOINT`, see
