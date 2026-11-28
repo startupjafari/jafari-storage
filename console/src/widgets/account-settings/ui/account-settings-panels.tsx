@@ -31,6 +31,7 @@ import {
   endSession,
   hasPermission,
   identityName,
+  initialsOf,
   KIND_LABEL,
   useWhoami,
   type AdminPermission,
@@ -45,8 +46,11 @@ import { useErrorToast, useScrollRow } from 'shared/lib'
 import { useTheme, type ThemeChoice } from 'shared/lib/theme'
 import { cn } from 'shared/lib/utils'
 import {
+  Avatar,
+  AvatarFallback,
   Badge,
   Button,
+  Card,
   EmptyState,
   ErrorState,
   FieldError,
@@ -109,6 +113,7 @@ export function AccountSettingsPanels() {
 
   return (
     <div className="flex w-full flex-col gap-4">
+      {me.data && <AccountSummary who={me.data} account={account.data} />}
       <div className="grid w-full items-start gap-4 lg:grid-cols-[230px_minmax(0,1fr)]">
         <nav
           ref={row.ref}
@@ -170,6 +175,52 @@ export function AccountSettingsPanels() {
         </div>
       </div>
     </div>
+  )
+}
+
+// ── Summary ─────────────────────────────────────────────────────────────────────
+
+/**
+ * Who is signed in, at a glance: the avatar, the name, how they signed in, their roles
+ * on this node and until when the session lasts.
+ */
+function AccountSummary({ who, account }: { who: WhoAmI; account: Account | undefined }) {
+  const { t, locale } = useI18n()
+  const name = identityName(who, t('shell.adminToken'))
+  const full = hasPermission(who.permissions, 'admin:ManageRoles') && who.permissions.includes('*')
+  return (
+    <Card className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center">
+      <Avatar className="size-14 text-lg">
+        <AvatarFallback>{initialsOf(name)}</AvatarFallback>
+      </Avatar>
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <p className="truncate text-lg font-semibold">{name}</p>
+          {account?.username && account.username !== name && (
+            <span className="font-mono text-sm text-muted-foreground">@{account.username}</span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Badge variant="secondary">{t(KIND_LABEL[who.kind])}</Badge>
+          {who.roles.map((r) => (
+            <Badge key={r} variant="outline">
+              {r}
+            </Badge>
+          ))}
+          {!who.roles.length && (
+            <Badge variant={full ? 'default' : 'warning'}>
+              {full ? t('account.fullAccess') : t('account.noRolesShort')}
+            </Badge>
+          )}
+        </div>
+      </div>
+      <div className="flex shrink-0 flex-col gap-0.5 text-sm sm:items-end">
+        <span className="text-muted-foreground">{t('account.expires')}</span>
+        <span className="font-medium">
+          {who.expiresAt ? formatDateTime(who.expiresAt, locale) : t('account.noExpiry')}
+        </span>
+      </div>
+    </Card>
   )
 }
 
