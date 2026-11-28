@@ -904,6 +904,12 @@ async fn search_status(State(state): State<Shared>) -> Response {
             "enabled": settings.is_some(),
             "embedder": settings.and_then(|s| s.embedder.as_ref().map(|e| e.model())),
             "index": stats,
+            "ann": settings.and_then(|s| s.ann.as_ref()).map(|a| json!({
+                "threshold": a.config().threshold,
+                "maxBytes": a.config().max_bytes,
+                "usedBytes": a.used_bytes(),
+                "indexes": a.stats(),
+            })),
         }))
         .into_response(),
         Err(e) => internal(e),

@@ -385,6 +385,12 @@ impl Runtime {
                     ..SearchConfig::default()
                 },
                 embedder: embedder(&config)?,
+                ann: config.search.ann.enabled.then(|| {
+                    storage_core::ann::VectorIndexes::new(
+                        config.search.ann.to_core(),
+                        metadata.clone(),
+                    )
+                }),
             });
         }
         let audit = Arc::new(AuditLog::new(metadata.clone()));

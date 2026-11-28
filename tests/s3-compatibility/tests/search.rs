@@ -290,3 +290,156 @@ async fn search_follows_writes_and_respects_access() {
     .await;
     assert_eq!(caps["features"]["semanticSearch"], true);
 }
+
+/// Above `search.ann.threshold` vectors, semantic queries are answered from
+/// the HNSW graph: same results, filters and access rules, deletions never
+/// returned.
+#[tokio::test]
+async fn semantic_search_uses_the_vector_index_above_the_threshold() {
+    let node = TestNode::start_with(tempfile::tempdir().unwrap(), |c| {
+        c.maintenance.outbox_poll_interval_ms = 20;
+        c.search.ann.threshold = 20;
+    })
+    .await;
+    node.bucket("library").await;
+    node.bucket("vault").await;
+    let topics = [
+        "astronomy telescope galaxy orbit",
+        "cooking recipe garlic oven",
+        "football match goal stadium",
+        "gardening tomato soil compost",
+        "chemistry molecule reaction acid",
+    ];
+    for i in 0..40 {
+        let text = format!("{} notes part {i}", topics[i % topics.len()]);
+        put(
+            &node,
+            "library",
+            &format!("notes/{i:02}.txt"),
+            text.as_bytes(),
+            "text/plain",
+        )
+        .await;
+    }
+    put(
+        &node,
+        "library",
+        "finance/quarterly-budget.txt",
+        b"Marketing budget for the third quarter, approved by finance.",
+        "text/plain",
+    )
+    .await;
+    put(
+        &node,
+        "vault",
+        "finance/salaries.txt",
+        b"Marketing budget salaries for the third quarter.",
+        "text/plain",
+    )
+    .await;
+    indexed(&node, 42).await;
+
+    let sdk = Client::new(Config::new(&node.endpoint, ACCESS_KEY, SECRET_KEY)).unwrap();
+    let semantic = |q: &'static str, bucket: Option<&'static str>| {
+        let sdk = &sdk;
+        async move {
+            sdk.search(
+                q,
+                &SearchOptions {
+                    mode: Some("semantic".into()),
+                    bucket: bucket.map(Into::into),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+        }
+    };
+    // The first query is exact and starts building the graph.
+    let exact = semantic("markting budgte quartr", Some("library")).await;
+    assert_eq!(exact[0].key, "finance/quarterly-budget.txt", "{exact:?}");
+    let mut ready = false;
+    for _ in 0..200 {
+        let status = admin_get(&node, "/admin/v1/search").await;
+        if status["ann"]["indexes"].as_array().is_some_and(|a| {
+            a.iter()
+                .any(|i| i["state"] == "ready" && i["vectors"] == 42)
+        }) {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(ready, "{}", admin_get(&node, "/admin/v1/search").await);
+    let approximate = semantic("markting budgte quartr", Some("library")).await;
+    // Same ranking as exact search (documents with equal scores may come in
+    // another order).
+    assert_eq!(approximate[0].key, "finance/quarterly-budget.txt");
+    assert_eq!(approximate.len(), exact.len());
+    for (a, e) in approximate.iter().zip(&exact) {
+        assert!(
+            (a.score - e.score).abs() < 1e-9,
+            "{approximate:?} vs {exact:?}"
+        );
+    }
+    let all = semantic("markting budgte quartr", None).await;
+    assert!(keys(&all).contains(&"vault/finance/salaries.txt".to_owned()));
+    let metrics = reqwest::get(format!("{}/metrics", node.admin))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        metrics.contains("jafari_search_vector_queries_total{path=\"ann\"}"),
+        "the graph answered"
+    );
+
+    // A key scoped to `library` never sees `vault` through the graph either.
+    let created = json_of(
+        with_json(
+            reqwest::Client::new()
+                .post(format!("{}/admin/v1/access-keys", node.admin))
+                .bearer_auth(ADMIN_TOKEN),
+            json!({ "role": "read-only", "bucketScope": ["library"] }),
+        )
+        .send()
+        .await
+        .unwrap(),
+    )
+    .await;
+    let limited = Client::new(Config::new(
+        &node.endpoint,
+        created["accessKeyId"].as_str().unwrap(),
+        created["secretAccessKey"].as_str().unwrap(),
+    ))
+    .unwrap();
+    let seen = limited
+        .search(
+            "markting budgte quartr",
+            &SearchOptions {
+                mode: Some("semantic".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!seen.is_empty() && seen.iter().all(|h| h.bucket == "library"));
+
+    // Deleted documents are never returned.
+    node.client
+        .delete_object()
+        .bucket("library")
+        .key("finance/quarterly-budget.txt")
+        .send()
+        .await
+        .unwrap();
+    indexed(&node, 41).await;
+    let after = semantic("markting budgte quartr", Some("library")).await;
+    assert!(
+        after
+            .iter()
+            .all(|h| h.key != "finance/quarterly-budget.txt"),
+        "{after:?}"
+    );
+}

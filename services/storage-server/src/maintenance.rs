@@ -625,6 +625,25 @@ fn spawn_placement(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cance
         },
     ));
 
+    // Vector graphs are not persisted: build them from the stored vectors
+    // (queries use exact search until a tenant's graph is ready).
+    if let Some(settings) = runtime.core.search_settings()
+        && let (Some(ann), Some(embedder)) = (settings.ann.clone(), settings.embedder.clone())
+    {
+        let shutdown = shutdown.clone();
+        tracker.spawn(async move {
+            let model = embedder.model();
+            tokio::select! {
+                result = ann.warm(&model) => match result {
+                    Ok(built) if built > 0 => tracing::info!(built, "vector indexes ready"),
+                    Ok(_) => {}
+                    Err(err) => tracing::warn!(error = %err, "cannot build vector indexes"),
+                },
+                () = shutdown.cancelled() => {}
+            }
+        });
+    }
+
     if runtime.config.search.enabled && runtime.config.search.reindex_on_start {
         let rt = runtime;
         tracker.spawn(async move {
