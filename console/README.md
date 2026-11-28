@@ -31,6 +31,12 @@ screen. What that means here:
   field's error in its label row (`FieldError`) after the first attempt to submit, and
   show server errors as toasts (`useErrorToast`) — never as banners in the flow; every
   async area has its skeleton, error ("Try again") and empty state (with a next step).
+  Console additions: filters that would wrap the header onto a second row (role
+  bindings, audit) are a toolbar row on top of their table card, which stays when they
+  leave nothing to show; from `lg` the last row of panels takes the free height of the
+  page (search results, intents and policy, encryption, cluster, cache: the flex chain
+  of `main`, as for full-height tables), while forms and settings stay as tall as their
+  content.
 - **Shell** — StudentHub's AppShell: the sidebar from `lg` (sections with headings, a
   section with pages that folds, the active row `bg-primary/10 text-primary`) with the
   signed-in account at the bottom (avatar with initials; its menu holds the account
