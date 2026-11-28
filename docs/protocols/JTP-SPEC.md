@@ -2,9 +2,9 @@
 
 **Status:** draft, protocol version `1.0`. Implemented: capabilities,
 health, intents, media manifests, adaptive delivery, the object graph,
-delta transfer, resumable uploads, prefetch budgets and search (§3–§12).
-The resources in §13 are normative intent for upcoming releases and may
-change before this document is marked *stable*.
+delta transfer, resumable uploads, prefetch budgets, search and object
+health passports (§3–§13). The resources in §14 are normative intent for
+upcoming releases and may change before this document is marked *stable*.
 
 ## 1. Purpose and scope
 
@@ -68,12 +68,12 @@ are added together with the first mutating JTP resource.
     "objectGraph": true,
     "mediaManifest": true,
     "semanticSearch": true,
-    "objectHealth": false,
+    "objectHealth": true,
     "http3": false
   },
   "chunking": { "algorithm": "jtp-fastcdc-v1", "hash": "blake3", "minSize": 262144, "avgSize": 1048576, "maxSize": 4194304 },
   "prefetch": true,
-  "search": { "modes": ["text", "semantic", "hybrid"], "embedder": "hashing-384" },
+  "search": { "modes": ["text", "semantic", "hybrid"], "embedder": "hashing-384", "maxLimit": 100, "maxResults": 200 },
   "cache": { "etag": true, "immutableVariants": true, "immutableChunks": true },
   "limits": { "maxObjectSize": 5497558138880, "maxPartSize": 5368709120, "minPartSize": 5242880, "maxParts": 10000 }
 }
@@ -341,23 +341,46 @@ with `304`; delivery URLs addressed by `versionId` (or `variant` plus
 
 ## 12. Search — implemented (`semanticSearch: true`)
 
-`GET /jtp/v1/search?q=&bucket=&prefix=&type=&intent=&mode=&limit=`
-(authenticated callers only).
+`GET /jtp/v1/search?q=&bucket=&prefix=&type=&intent=&mode=&limit=&after=`
+(authenticated callers only; the capability `search` object lists the
+modes the node offers and its bounds).
 
 | Parameter | Meaning |
 |---|---|
-| `q` | words (≤ 512 bytes; at most 16 terms are used) |
+| `q` | words (≤ 512 bytes; at most 16 terms are used; no words → no results) |
 | `bucket` | one bucket (`s3:ListBucket` on it, else `403`) — default: every bucket of the caller's tenant it may list |
-| `prefix`, `type`, `intent` | key prefix, content-type prefix (`image/`), exact intent |
-| `mode` | `text` (full-text), `semantic` (embeddings), `hybrid` (both, fused) — default `hybrid` when the node has an embedder, else `text` |
-| `limit` | 1–100 (default 20) |
+| `prefix`, `type`, `intent` | key prefix, content-type prefix (`image/`), exact intent (each ≤ 1024 bytes) |
+| `mode` | `text` (full-text; `keyword` is an alias), `semantic` (embeddings), `hybrid` (both, fused) — default `hybrid` when the node has an embedder, else `text` |
+| `limit` | results per page, 1–100 (default 20; larger values are clamped) |
+| `after` | the `next` cursor of the previous page |
 
 ```json
-{ "query": "budget", "mode": "hybrid", "results": [
+{ "query": "budget", "mode": "hybrid", "next": "20.5f1c0e7a9b3d2c41", "results": [
   { "bucket": "work", "key": "notes/q3.md", "versionId": "…", "contentType": "text/markdown",
     "intent": null, "size": 812, "lastModified": "2026-11-27T10:00:00Z",
     "score": 0.032, "snippet": "Marketing [budget] for the third quarter" } ] }
 ```
+
+| Field | Meaning |
+|---|---|
+| `query`, `mode` | the query as received and the mode used (`keyword` reports `text`) |
+| `results[]` | `bucket`, `key`, `versionId`, `contentType`, `intent`, `size`, `lastModified`, `score` (higher is better; comparable only within one response's mode), `snippet` (may be `null`) |
+| `next` | cursor of the next page, `null` on the last one |
+
+**Pagination.** The ranking is deterministic (ties are broken by bucket
+and key), so pages of one query join up into exactly the list a single
+larger request returns while the index does not change. The cursor is
+opaque: it encodes the position in the ranking and a fingerprint of `q`,
+`mode`, `bucket`, `prefix`, `type` and `intent`; sending it with any other
+query answers `400 InvalidArgument`. It carries no authority — every page
+re-checks access. Results past position `maxResults` (200) are not
+reachable; refine the query instead. The index is eventually consistent,
+so a write between two pages can shift results by a position.
+
+Errors: `400 InvalidArgument` (oversized `q` or filter, unknown `mode`,
+foreign or malformed `after`, `semantic` on a node without an embedder),
+`403 AccessDenied` (anonymous caller, or an explicit `bucket` the caller
+may not list), `404 NoSuchBucket`, `501 NotImplemented` (search disabled).
 
 * The index holds the **latest version of every key**: the key as words,
   user metadata, tags, and the text of text-like objects (plain text,
@@ -375,17 +398,69 @@ with `304`; delivery URLs addressed by `versionId` (or `variant` plus
 * Results only come from buckets the caller may list, so search never
   reveals keys that a listing would not.
 
-## 13. Planned resources
+## 13. Object health passports — implemented (`objectHealth: true`)
+
+`GET /jtp/v1/health/{bucket}/{key}?versionId=` (`s3:GetObject`, or
+`s3:GetObjectVersion` with `versionId`) — the integrity record of one
+object version, from the scrubber's verdicts and the placement registry.
+It answers for damaged objects too (that is when it matters); a delete
+marker answers `404 NoSuchKey` as for `GetObject`.
+
+```json
+{
+  "bucket": "work", "key": "notes/q3.md", "versionId": "null", "etag": "…",
+  "size": 812, "lastModified": "2026-11-27T10:00:00Z",
+  "status": "healthy", "readable": true, "quarantined": false,
+  "lastVerified": "2026-11-27T10:00:00.120Z",
+  "checksum": { "algorithm": "blake3", "status": "ok" },
+  "segments": { "total": 1, "healthy": 1, "unverified": 0, "corrupted": 0, "missing": 0 },
+  "copies": {
+    "minimum": 2, "maximum": 2, "damaged": 0,
+    "placements": [
+      { "kind": "node", "zone": "zone-a", "jurisdiction": "eu", "segments": 1, "damaged": 0,
+        "lastVerified": "2026-11-27T10:00:00.120Z" },
+      { "kind": "backend", "zone": null, "jurisdiction": "eu", "segments": 1, "damaged": 0,
+        "lastVerified": null }
+    ]
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `status` | `healthy` (every segment verified, no damaged copy) · `unverified` (readable; some segment predates health tracking and was never read back) · `degraded` (readable; a copy failed verification and self-healing replaces it) · `damaged` (a segment failed verification or is missing — the object is not served until repaired) |
+| `readable` | `false` exactly when `status` is `damaged` |
+| `quarantined` | some bytes failed their digest and were moved aside as evidence |
+| `lastVerified` | oldest end-to-end verification of any segment — on write (every byte is hashed on the way in) or by the scrubber; `null` while some segment was never verified, and for empty objects |
+| `checksum` | digest the segments are verified against, and its verdict: `ok`, `unverified`, `mismatch`, `missing` |
+| `segments` | the version's physical segments by verdict; identical segments (deduplicated chunks) count once |
+| `copies.minimum` / `maximum` | fewest good copies any segment has / most copies any segment has (`0` when the node records no copies) |
+| `copies.damaged` | copies marked damaged across all placements |
+| `copies.placements[]` | one entry per storage location (at most 64): `kind` (`node` of this cluster or external `backend`), `zone` (failure domain, nodes only), `jurisdiction` (residency label), `segments` held there, `damaged` copies there, `lastVerified` in place (`null` while some copy there was never verified in place) |
+
+Rules:
+
+1. A passport never reveals node ids or URLs, backend names, endpoints or
+   buckets, blob ids or file paths; placements are described by kind,
+   zone and jurisdiction only.
+2. The cost is constant per request (aggregated in the metadata store),
+   whatever the number of segments.
+3. Responses carry `Cache-Control: no-store`: a passport changes with every
+   scrub.
+
+Errors: `403 AccessDenied`, `404 NoSuchBucket` / `NoSuchKey` (also for an
+unknown `versionId` or a delete marker), `400 InvalidArgument` (malformed `versionId`).
+
+## 14. Planned resources
 
 | Resource | Purpose |
 |---|---|
-| `health` | Object health passports (last verification, copies and their locations) |
 | `objects`, `buckets`, `events`, `batch` | Stable-id object access, event subscription, batching |
 
 Each resource gets its own section, with request/response schemas, an OpenAPI
 document and conformance tests, before its capability flag is turned on.
 
-## 14. Security requirements
+## 15. Security requirements
 
 * Authenticate every request except capabilities/health.
 * Re-check authorization on every response, including cached ones.

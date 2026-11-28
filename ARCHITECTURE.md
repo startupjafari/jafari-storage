@@ -46,7 +46,7 @@ processes later without changing the core.
 | `storage-auth` | SigV4 (header, presigned, `aws-chunked`), sealed secrets, credential cache, policies | core |
 | `storage-s3` | S3 routing, operation handlers, XML, error mapping | core, auth, checksum |
 | `storage-media` | Media Engine: sandboxed libvips/FFmpeg processes (prlimit, network namespace, timeouts, pixel limits), bounded image/video profiles, BlurHash/ThumbHash | — |
-| `storage-jtp` | JTP resources (relations, graph, deletion plans, intents, manifests, delivery, chunks/delta, resumable uploads, prefetch) authenticated through the S3 gateway | core, auth, s3 |
+| `storage-jtp` | JTP resources (relations, graph, deletion plans, intents, manifests, delivery, chunks/delta, resumable uploads, prefetch, search, health passports) authenticated through the S3 gateway | core, auth, s3 |
 | `storage-api` | Gateway: data/admin routers, connection loop, TLS, metrics exporter | core, auth, s3, jtp |
 | `storage-server` | Config, bootstrap, recovery, maintenance loops, `jafari-storage` binary | all |
 
@@ -435,6 +435,14 @@ audited once (`integrity.damage`, with the affected versions and parts).
 Operators repair by restoring the file (the next pass marks it healthy) or
 by deleting or overwriting the affected objects; GC then removes the blob.
 
+Clients read the result per object through JTP `/health/{bucket}/{key}`
+(JTP §13, authorized like `GetObject`): `HealthPassport::build` combines
+the version's segment verdicts with `version_health`, which aggregates in
+the metadata store (three indexed queries in one read snapshot, whatever
+the number of segments) the oldest verification, the fewest good copies of
+any segment and the copies per location. Locations are reported by kind,
+zone and jurisdiction only, never by node id, URL, backend or path.
+
 ### Object graph
 
 `object_relations` stores directed, typed edges between keys of one tenant
@@ -686,6 +694,10 @@ so delivery order and repetition do not matter. Semantic queries compare
 the query embedding with the tenant's vectors (brute force over the most
 recent `max_vector_candidates`); hybrid queries fuse both rankings by
 reciprocal rank. Authorization filters the buckets before the query.
+Rankings are deterministic (ties broken by bucket and key; hybrid queries
+always fuse lists of the full depth), so JTP pages through them with an
+opaque cursor — position plus a fingerprint of the query — down to
+`SEARCH_MAX_RESULTS` (200).
 
 ### Console
 
