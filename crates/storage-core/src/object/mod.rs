@@ -298,7 +298,7 @@ impl StorageCore {
         input: GetObjectInput,
     ) -> Result<GetObjectOutput> {
         let head = self.head_object(ctx, &input).await?;
-        let body = self.open_version(&head.version, head.range)?;
+        let body = self.open_version(&head.version, head.range).await?;
         Ok(GetObjectOutput {
             bucket: head.bucket,
             version: head.version,
@@ -310,7 +310,7 @@ impl StorageCore {
 
     /// Build a lazy stream over the version's segments, restricted to `range`.
     /// Segment files are opened one at a time as the client consumes data.
-    pub fn open_version(
+    pub async fn open_version(
         &self,
         version: &ObjectVersion,
         range: Option<ByteRange>,
@@ -361,13 +361,21 @@ impl StorageCore {
         }
         let store = self.blobs.clone();
         let verify = self.limits.verify_on_read;
-        let stream = futures::stream::iter(plan)
+        let mut plan = plan.into_iter();
+        // Open the first segment before the caller answers: a blob with no
+        // reachable copy then fails the request (503) instead of a 200 whose
+        // body is cut off after the headers. Later segments open lazily.
+        let first = match plan.next() {
+            Some((segment, sub)) => Some(store.open(&segment, sub, verify).await?),
+            None => None,
+        };
+        let rest = futures::stream::iter(plan)
             .then(move |(segment, sub)| {
                 let store = store.clone();
                 async move { store.open(&segment, sub, verify).await }
             })
             .try_flatten();
-        Ok(Box::pin(stream))
+        Ok(Box::pin(futures::stream::iter(first).flatten().chain(rest)))
     }
 
     // -----------------------------------------------------------------------

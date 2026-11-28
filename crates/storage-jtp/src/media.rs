@@ -378,7 +378,7 @@ pub async fn delivery(
         };
         let permit = state.governor.admit(TransferClass::Download).await?;
         let stream = if selection.chosen == "original" {
-            core.open_version(&version, range)?
+            core.open_version(&version, range).await?
         } else {
             let v = rendered.iter().find(|v| v.name == selection.chosen).expect("checked above");
             core.open_variant(v, range)?

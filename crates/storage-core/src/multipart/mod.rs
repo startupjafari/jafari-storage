@@ -373,7 +373,7 @@ impl StorageCore {
             });
         }
 
-        let body = self.open_version(&source, range)?;
+        let body = self.open_version(&source, range).await?;
         let integrity = PayloadIntegrity {
             checksum: upload.checksum_algorithm.map(|algorithm| ChecksumSpec {
                 algorithm,
