@@ -96,7 +96,7 @@ describe('password sign-in', () => {
     })
     expect(window.sessionStorage.getItem('jafari.admin.token')).toBe('session-token')
     expect(
-      await screen.findByRole('button', { name: 'Account menu: Aigerim Sadykova' }),
+      await screen.findByRole('link', { name: 'Account: Aigerim Sadykova' }),
     ).toBeInTheDocument()
   })
 
@@ -258,8 +258,8 @@ describe('OIDC and token-only nodes', () => {
 
     // The person is shown at the bottom of the sidebar; signing out ends the server session.
     const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: 'Account menu: Aigerim' }))
-    await user.click(await screen.findByRole('menuitem', { name: 'Sign out' }))
+    expect(await screen.findByRole('link', { name: 'Account: Aigerim' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Sign out' }))
     expect(
       await screen.findByRole('button', { name: 'Sign in with Company SSO' }),
     ).toBeInTheDocument()
@@ -295,8 +295,6 @@ describe('OIDC and token-only nodes', () => {
     mockApi({ ...OVERVIEW, 'GET /admin/v1/auth/whoami': ADMIN_TOKEN_WHOAMI })
     renderAt('/')
     expect(await screen.findByRole('heading', { name: 'Overview' })).toBeInTheDocument()
-    expect(
-      await screen.findByRole('button', { name: 'Account menu: Admin token' }),
-    ).toBeInTheDocument()
+    expect(await screen.findByRole('link', { name: 'Account: Admin token' })).toBeInTheDocument()
   })
 })

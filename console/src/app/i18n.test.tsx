@@ -113,9 +113,7 @@ describe('language switch', () => {
     expect(window.localStorage.getItem('jafari.console.locale')).toBe('ru')
     const sidebar = screen.getByRole('navigation', { name: 'Основная навигация' })
     expect(within(sidebar).getByRole('link', { name: 'Бакеты' })).toBeInTheDocument()
-    expect(
-      screen.getByRole('button', { name: 'Меню аккаунта: Токен администратора' }),
-    ).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Аккаунт: Токен администратора' })).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'Тема' })).toBeInTheDocument()
 
     await choose('Язык', 'Қазақша')
@@ -125,29 +123,6 @@ describe('language switch', () => {
     expect(within(sidebar).getByRole('link', { name: 'Бакеттер' })).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'Тіл' })).toHaveTextContent('Қазақша')
     expect(screen.getByRole('combobox', { name: 'Тіл' })).toHaveAttribute('lang', 'kk')
-  })
-
-  it('switches the language from the account menu', async () => {
-    setToken('t')
-    mockApi({
-      'GET /admin/v1/info': INFO,
-      'GET /admin/v1/cache': notImplemented(),
-      'GET /admin/v1/auth/whoami': ADMIN_TOKEN_WHOAMI,
-    })
-    const user = userEvent.setup()
-    renderAt('/cache')
-    await user.click(await screen.findByRole('button', { name: 'Account menu: Admin token' }))
-    // The language list is a submenu: it opens to the side of its row (keyboard: → and ↓).
-    const row = await screen.findByRole('menuitem', { name: /Language/ })
-    row.focus()
-    await user.keyboard('{ArrowRight}')
-    const kazakh = await screen.findByRole('menuitemradio', { name: 'Қазақша' })
-    kazakh.focus()
-    await user.keyboard('{Enter}')
-    expect(document.documentElement.lang).toBe('kk')
-    expect(
-      await screen.findByRole('heading', { name: 'Smart Cache', level: 1 }),
-    ).toBeInTheDocument()
   })
 
   it('is not offered on the sign-in page, which uses the remembered language', async () => {

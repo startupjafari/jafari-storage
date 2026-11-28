@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { api, keys } from 'shared/api/endpoints'
-import type { WhoAmI } from 'shared/api/types'
+import type { IdentityKind, WhoAmI } from 'shared/api/types'
+import type { Key } from 'shared/i18n'
 
 /** Admin permissions the console checks before showing an action. */
 export type AdminPermission =
@@ -12,8 +13,16 @@ export type AdminPermission =
   | 'admin:ManageIntents'
   | 'admin:ManageQuotas'
   | 'admin:ManageRoles'
+  | 'admin:ManageStsSessions'
   | 'admin:ManageUsers'
   | 'admin:RunMaintenance'
+
+/** How an identity signed in, in words. */
+export const KIND_LABEL: Record<IdentityKind, Key> = {
+  'admin-token': 'shell.kindAdminToken',
+  oidc: 'shell.kindOidc',
+  password: 'shell.kindPassword',
+}
 
 /**
  * Whether a permission list grants `permission`: `*` (the admin token, a full-admin role),

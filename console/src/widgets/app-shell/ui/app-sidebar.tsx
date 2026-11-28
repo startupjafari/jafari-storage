@@ -5,13 +5,14 @@ import { BRAND_NAME, BrandIcon } from 'shared/config/brand'
 import { useI18n } from 'shared/i18n'
 import { cn } from 'shared/lib/utils'
 import { isNavHrefActive, isNavItemActive, toSections, type NavItem } from '../model/nav'
-import { AccountMenu } from './account-menu'
+import { AccountPlate } from './account-plate'
 
 // StudentHub's desktop sidebar (widgets/app-shell/ui/app-sidebar.tsx): `w-72` on the
 // sidebar surface from `lg`, the product mark in a `h-16` header, sections with a heading,
 // rows `rounded-xl px-3 py-2.5` with a `size-5` icon, the active row `bg-primary/10
 // text-primary`, sections with pages that unfold under their row, and the account plate
-// right under the dividing line at the bottom.
+// right under the dividing line at the bottom (it leads to the account page; sign-out
+// is the button next to it).
 
 /**
  * A section with pages of its own: its row unfolds the list of pages. While one of them is
@@ -137,7 +138,7 @@ export function AppSidebar({ nav }: { nav: NavItem[] }) {
 
       {/* The account plate — right under the dividing line, no outer spacing. */}
       <div className="border-t border-border">
-        <AccountMenu />
+        <AccountPlate />
       </div>
     </aside>
   )

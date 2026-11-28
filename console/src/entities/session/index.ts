@@ -2,6 +2,7 @@ export {
   hasPermission,
   identityName,
   initialsOf,
+  KIND_LABEL,
   useCan,
   useWhoami,
   type AdminPermission,

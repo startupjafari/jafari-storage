@@ -40,26 +40,23 @@ const ACCOUNT = {
 describe('shell', () => {
   const cache = { 'GET /admin/v1/info': INFO, 'GET /admin/v1/cache': notImplemented() }
 
-  it('shows the signed-in account at the bottom of the sidebar with its menu', async () => {
+  it('shows the signed-in account at the bottom of the sidebar, with sign-out next to it', async () => {
     setToken('t')
-    mockApi({ ...cache, 'GET /admin/v1/auth/whoami': passwordWhoami() })
+    mockApi({
+      ...cache,
+      'GET /admin/v1/auth/whoami': passwordWhoami(),
+      'GET /admin/v1/account': ACCOUNT,
+    })
     const user = userEvent.setup()
     renderAt('/cache')
-    const plate = await screen.findByRole('button', { name: 'Account menu: Aigerim Sadykova' })
+    // The plate is a link to the account page — no menu (StudentHub's profile plate).
+    const plate = await screen.findByRole('link', { name: 'Account: Aigerim Sadykova' })
     expect(within(plate).getByText('AS')).toBeInTheDocument()
     expect(within(plate).getByText('@aigerim')).toBeInTheDocument()
+    expect(plate).toHaveAttribute('href', '/console/account')
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
     await user.click(plate)
-    const menu = await screen.findByRole('menu')
-    expect(within(menu).getByRole('menuitem', { name: 'Account settings' })).toHaveAttribute(
-      'href',
-      '/console/account',
-    )
-    expect(within(menu).getByRole('menuitem', { name: /Language/ })).toBeInTheDocument()
-    expect(within(menu).getByRole('menuitem', { name: /Theme/ })).toBeInTheDocument()
-    // Sign out is last, behind its own separator.
-    const items = within(menu).getAllByRole('menuitem')
-    expect(items[items.length - 1]).toHaveTextContent('Sign out')
-    await user.click(within(menu).getByRole('menuitem', { name: 'Account settings' }))
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
     expect(await screen.findByRole('heading', { name: 'Account', level: 1 })).toBeInTheDocument()
   })
 

@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useRouterState } from '@tanstack/react-router'
 import { LogOut, MoreHorizontal, Settings, X } from 'lucide-react'
-import { endSession, identityName, initialsOf, useWhoami } from 'entities/session'
+import { endSession, identityName, initialsOf, KIND_LABEL, useWhoami } from 'entities/session'
 import { useI18n } from 'shared/i18n'
 import { cn } from 'shared/lib/utils'
 import { Avatar, AvatarFallback } from 'shared/ui'
 import { isNavHrefActive, isNavItemActive, type NavItem } from '../model/nav'
-import { KIND_LABEL } from './account-menu'
 
 // StudentHub's phone navigation (widgets/app-shell/ui/app-shell.tsx, `BottomNav`): floating
 // islands instead of a full-width bar — a capsule with the first four sections and a round

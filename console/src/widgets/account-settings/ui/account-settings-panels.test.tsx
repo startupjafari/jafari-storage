@@ -130,7 +130,7 @@ describe('account settings', () => {
     expect(screen.queryByLabelText('Current password')).toBeNull()
   })
 
-  it('shows the session: who, roles, until when, and signs out', async () => {
+  it('shows the session under Security and signs out', async () => {
     setToken('t')
     const who = passwordWhoami(['admin:Read'], ['operator'])
     const { calls } = mockApi({
@@ -139,14 +139,78 @@ describe('account settings', () => {
     })
     const user = userEvent.setup()
     renderAt('/account')
-    await user.click(await screen.findByRole('button', { name: 'Session' }))
-    const card = (await screen.findByText('Session ends')).closest(
+    // The summary on top: the name and the roles.
+    const summary = (await screen.findByText('Aigerim Sadykova', { selector: 'p' })).closest(
       '[data-slot="card"]',
     ) as HTMLElement
-    expect(within(card).getByText('operator')).toBeInTheDocument()
-    expect(within(card).getByText('Aigerim Sadykova')).toBeInTheDocument()
+    expect(within(summary).getByText('operator')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Security' }))
+    const card = (await screen.findByText('Change the password you sign in with.')).closest(
+      '[data-slot="card"]',
+    ) as HTMLElement
+    expect(within(card).getByText('Session ends')).toBeInTheDocument()
     await user.click(within(card).getByRole('button', { name: 'Sign out' }))
     expect(await screen.findByLabelText('Admin token')).toBeInTheDocument()
     expect(calls.some((c) => c.path === '/admin/v1/auth/logout')).toBe(true)
+  })
+
+  it('lists what the account may do on the node', async () => {
+    setToken('t')
+    mockApi({
+      'GET /admin/v1/auth/whoami': passwordWhoami(
+        ['admin:Read', 'admin:ManageAccessKeys'],
+        ['operator'],
+      ),
+      'GET /admin/v1/account': ACCOUNT,
+    })
+    const user = userEvent.setup()
+    renderAt('/account')
+    await user.click(await screen.findByRole('button', { name: 'Access' }))
+    const row = (title: string) =>
+      (screen.getByText(title, { selector: 'p' }).closest('li') as HTMLElement) ?? null
+    expect(await screen.findByText('Access to this node')).toBeInTheDocument()
+    expect(within(row('View the node')).getByText('Allowed')).toBeInTheDocument()
+    expect(within(row('Console users')).getByText('No access')).toBeInTheDocument()
+    // Data is reached with access keys, and this account may manage them.
+    const data = screen
+      .getByText('Access to data (S3)')
+      .closest('[data-slot="card"]') as HTMLElement
+    expect(within(data).getByRole('link', { name: /Access keys/ })).toHaveAttribute(
+      'href',
+      '/console/access-keys',
+    )
+    // No audit permission: no "My actions" section.
+    expect(screen.queryByRole('button', { name: 'My actions' })).not.toBeInTheDocument()
+  })
+
+  it('shows the latest actions of the account from the audit log', async () => {
+    setToken('t')
+    const { calls } = mockApi({
+      'GET /admin/v1/auth/whoami': passwordWhoami(['admin:Read', 'admin:ReadAudit'], ['auditor']),
+      'GET /admin/v1/account': ACCOUNT,
+      'GET /admin/v1/audit': {
+        events: [
+          {
+            id: 7,
+            occurredAt: new Date().toISOString(),
+            actor: { kind: 'admin-user', id: 'aigerim', sourceIp: null },
+            tenantId: null,
+            action: 'bucket.create',
+            resource: 'invoices',
+            outcome: 'success',
+            detail: null,
+            requestId: null,
+          },
+        ],
+        nextBefore: null,
+      },
+    })
+    const user = userEvent.setup()
+    renderAt('/account')
+    await user.click(await screen.findByRole('button', { name: 'My actions' }))
+    expect(await screen.findByText('bucket.create')).toBeInTheDocument()
+    expect(screen.getByText('invoices')).toBeInTheDocument()
+    const audit = calls.find((c) => c.path === '/admin/v1/audit')
+    expect(audit?.query.get('actorId')).toBe('aigerim')
   })
 })
