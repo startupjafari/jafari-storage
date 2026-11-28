@@ -422,6 +422,7 @@ pub trait MetadataStore:
     + crate::ports::RbacStore
     + crate::ports::StsStore
     + crate::ports::RestoreStore
+    + crate::ports::AdminUserStore
     + Send
     + Sync
     + 'static

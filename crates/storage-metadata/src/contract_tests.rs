@@ -3030,4 +3030,5 @@ async fn vector_index_follows_the_store(backend: Backend) {
     );
 }
 
+mod admin_users;
 mod sts;

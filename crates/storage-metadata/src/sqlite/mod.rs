@@ -1,5 +1,6 @@
 //! SQLite implementation of the metadata store.
 
+mod admin_users;
 mod erasure;
 mod journal;
 mod placement;

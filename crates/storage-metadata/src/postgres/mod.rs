@@ -163,6 +163,7 @@ macro_rules! write_tx {
     }};
 }
 
+mod admin_users;
 mod erasure;
 mod placement;
 mod rbac;

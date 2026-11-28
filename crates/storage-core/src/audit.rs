@@ -37,6 +37,8 @@ pub enum ActorKind {
     AdminToken,
     /// A person signed in to the admin plane through OpenID Connect.
     OidcUser,
+    /// An admin account signed in with username and password.
+    AdminUser,
     /// The local `jafari-storage` CLI.
     Cli,
     /// The server itself (bootstrap, maintenance).
@@ -51,6 +53,7 @@ impl ActorKind {
             Self::AccessKey => "access-key",
             Self::AdminToken => "admin-token",
             Self::OidcUser => "oidc-user",
+            Self::AdminUser => "admin-user",
             Self::Cli => "cli",
             Self::System => "system",
             Self::Anonymous => "anonymous",
@@ -62,6 +65,7 @@ impl ActorKind {
             "access-key" => Self::AccessKey,
             "admin-token" => Self::AdminToken,
             "oidc-user" => Self::OidcUser,
+            "admin-user" => Self::AdminUser,
             "cli" => Self::Cli,
             "system" => Self::System,
             "anonymous" => Self::Anonymous,
@@ -134,6 +138,15 @@ impl Actor {
         }
     }
 
+    /// An admin account (id: its username).
+    pub fn admin_user(username: impl Into<String>, source_ip: Option<String>) -> Self {
+        Self {
+            kind: ActorKind::AdminUser,
+            id: Some(username.into()),
+            source_ip,
+        }
+    }
+
     pub fn cli(user: Option<String>) -> Self {
         Self {
             kind: ActorKind::Cli,
@@ -199,8 +212,18 @@ pub mod actions {
     pub const ADMIN_AUTH: &str = "admin.auth";
     /// An admin request that authenticated (OIDC) but was not allowed.
     pub const ADMIN_ACCESS: &str = "admin.access";
-    /// An admin session opened through OpenID Connect (resource: subject).
+    /// An admin session opened through OpenID Connect (resource: subject)
+    /// or with a username and password (resource: the username).
     pub const ADMIN_SESSION_CREATE: &str = "admin.session.create";
+    /// Admin accounts managed by an administrator (resource: username).
+    pub const ADMIN_USER_CREATE: &str = "admin.user.create";
+    pub const ADMIN_USER_UPDATE: &str = "admin.user.update";
+    pub const ADMIN_USER_DELETE: &str = "admin.user.delete";
+    /// An administrator set another account's password.
+    pub const ADMIN_USER_PASSWORD: &str = "admin.user.password";
+    /// An admin account changed its own profile or password.
+    pub const ACCOUNT_UPDATE: &str = "account.update";
+    pub const ACCOUNT_PASSWORD: &str = "account.password";
     /// RBAC roles (resource: role name) and bindings (resource: binding id).
     pub const ROLE_CREATE: &str = "rbac.role.create";
     pub const ROLE_UPDATE: &str = "rbac.role.update";
