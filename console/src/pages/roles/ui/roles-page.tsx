@@ -63,6 +63,8 @@ const ANY = '*any*'
 /** Every principal kind the console can bind, whether or not the node lists it. */
 const KINDS: PrincipalKind[] = ['access-key', 'admin-user', 'oidc-user', 'oidc-group']
 const NAME = /^[a-z0-9][a-z0-9._-]{0,62}$/
+/** A filter select: as wide as its value (never cut), from the width StudentHub gives one. */
+const FILTER = 'w-auto min-w-44 max-w-full'
 
 type Section = 'roles' | 'bindings'
 
@@ -90,50 +92,53 @@ export function RolesPage() {
   const choices = useRoleChoices()
   const bindingPages = useCursorPages(PAGE_SIZES[2])
 
-  const actions =
+  // The header holds the sections and the one action of the open one; the bindings'
+  // filters are the toolbar of their table (a header with sections, two filters and an
+  // action wrapped onto a second row and cut the filters' labels).
+  const actions = canManage ? (
     section === 'roles' ? (
-      canManage && (
-        <Button size="md" onClick={() => setDialog({ mode: 'create' })}>
-          <Plus aria-hidden />
-          {t('roles.create')}
-        </Button>
-      )
+      <Button size="md" onClick={() => setDialog({ mode: 'create' })}>
+        <Plus aria-hidden />
+        {t('roles.create')}
+      </Button>
     ) : (
-      <>
-        <Select
-          value={roleFilter}
-          onValueChange={(v) => {
-            setRoleFilter(v)
-            bindingPages.reset()
-          }}
-        >
-          <SelectTrigger size="md" className="w-44" aria-label={t('roles.filterRole')}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ANY}>{t('roles.allRoles')}</SelectItem>
-            {choices.data?.roles.map((r) => (
-              <SelectItem key={r.name} value={r.name}>
-                {r.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <KindFilter
-          value={kindFilter}
-          onChange={(v) => {
-            setKindFilter(v)
-            bindingPages.reset()
-          }}
-        />
-        {canManage && (
-          <Button size="md" onClick={() => setBinding(true)}>
-            <Plus aria-hidden />
-            {t('roles.bind')}
-          </Button>
-        )}
-      </>
+      <Button size="md" onClick={() => setBinding(true)}>
+        <Plus aria-hidden />
+        {t('roles.bind')}
+      </Button>
     )
+  ) : undefined
+
+  const filters = (
+    <>
+      <Select
+        value={roleFilter}
+        onValueChange={(v) => {
+          setRoleFilter(v)
+          bindingPages.reset()
+        }}
+      >
+        <SelectTrigger size="md" className={FILTER} aria-label={t('roles.filterRole')}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={ANY}>{t('roles.allRoles')}</SelectItem>
+          {choices.data?.roles.map((r) => (
+            <SelectItem key={r.name} value={r.name}>
+              {r.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <KindFilter
+        value={kindFilter}
+        onChange={(v) => {
+          setKindFilter(v)
+          bindingPages.reset()
+        }}
+      />
+    </>
+  )
 
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col gap-4">
@@ -151,7 +156,7 @@ export function RolesPage() {
             aria-label={t('roles.sections')}
           />
         }
-        actions={actions || undefined}
+        actions={actions}
       />
       {section === 'roles' ? (
         <RolesTable canManage={canManage} onOpen={(mode, role) => setDialog({ mode, role })} />
@@ -161,6 +166,7 @@ export function RolesPage() {
           role={roleFilter === ANY ? undefined : roleFilter}
           kind={kindFilter === ANY ? undefined : kindFilter}
           pages={bindingPages}
+          toolbar={filters}
         />
       )}
       <Hint title={t('roles.hintTitle')}>{rich('roles.hint', { b: strong, code })}</Hint>
@@ -186,7 +192,7 @@ function KindFilter({
   const { t, e } = useI18n()
   return (
     <Select value={value} onValueChange={(v) => onChange(v as PrincipalKind | typeof ANY)}>
-      <SelectTrigger size="md" className="w-44" aria-label={t('roles.filterKind')}>
+      <SelectTrigger size="md" className={FILTER} aria-label={t('roles.filterKind')}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -681,11 +687,14 @@ function BindingsTable({
   role,
   kind,
   pages,
+  toolbar,
 }: {
   canManage: boolean
   role: string | undefined
   kind: PrincipalKind | undefined
   pages: ReturnType<typeof useCursorPages>
+  /** The toolbar on top of the table: it stays when a filter leaves nothing to show. */
+  toolbar: ReactNode
 }) {
   const { t } = useI18n()
   const after = pages.after === undefined ? undefined : Number(pages.after)
@@ -698,55 +707,64 @@ function BindingsTable({
   const list = bindings.data?.bindings ?? []
   const next = bindings.data?.next
 
-  if (bindings.isError) {
-    return <ErrorState error={bindings.error} onRetry={() => void bindings.refetch()} />
-  }
-  if (!bindings.isPending && list.length === 0 && pages.page === 1) {
-    return (
-      <EmptyState
-        icon={<Link2 className="size-6" aria-hidden />}
-        title={
-          kind
-            ? t('roles.noBindingsFiltered')
-            : role
-              ? t('roles.noBindingsForRole', { role })
-              : t('roles.noBindingsTitle')
-        }
-        description={t('roles.noBindingsDescription')}
-      />
-    )
-  }
+  const empty = !bindings.isPending && list.length === 0 && pages.page === 1
   return (
     <Card className="flex min-h-0 flex-1 flex-col gap-0 py-0">
-      <Table fixed scrollBody fill cols={BINDING_COLS} colsNarrow={BINDING_COLS_NARROW}>
-        <TableHeader>
-          <TableRow>
-            <TableHead>{t('roles.principal')}</TableHead>
-            <TableHead>{t('roles.role')}</TableHead>
-            <TableHead className={BINDING_HIDE}>{t('roles.boundBy')}</TableHead>
-            <TableHead className={BINDING_HIDE}>{t('roles.created')}</TableHead>
-            <TableHead>
-              <span className="sr-only">{t('common.actions')}</span>
-            </TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {bindings.isPending && <TableSkeletonRows columns={BINDING_SKELETON} />}
-          {list.map((b) => (
-            <BindingRow key={b.id} b={b} canManage={canManage} />
-          ))}
-        </TableBody>
-      </Table>
-      <TableCursorPagination
-        page={pages.page}
-        rows={list.length}
-        nextCursor={next === null || next === undefined ? null : String(next)}
-        onPrev={pages.prev}
-        onNext={pages.next}
-        limit={pages.limit}
-        limitOptions={PAGE_SIZES}
-        onLimitChange={pages.setLimit}
-      />
+      <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2">
+        {toolbar}
+      </div>
+      {bindings.isError ? (
+        <ErrorState
+          className="p-4"
+          error={bindings.error}
+          onRetry={() => void bindings.refetch()}
+        />
+      ) : empty ? (
+        <EmptyState
+          className="m-4"
+          icon={<Link2 className="size-6" aria-hidden />}
+          title={
+            kind
+              ? t('roles.noBindingsFiltered')
+              : role
+                ? t('roles.noBindingsForRole', { role })
+                : t('roles.noBindingsTitle')
+          }
+          description={t('roles.noBindingsDescription')}
+        />
+      ) : (
+        <>
+          <Table fixed scrollBody fill cols={BINDING_COLS} colsNarrow={BINDING_COLS_NARROW}>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t('roles.principal')}</TableHead>
+                <TableHead>{t('roles.role')}</TableHead>
+                <TableHead className={BINDING_HIDE}>{t('roles.boundBy')}</TableHead>
+                <TableHead className={BINDING_HIDE}>{t('roles.created')}</TableHead>
+                <TableHead>
+                  <span className="sr-only">{t('common.actions')}</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {bindings.isPending && <TableSkeletonRows columns={BINDING_SKELETON} />}
+              {list.map((b) => (
+                <BindingRow key={b.id} b={b} canManage={canManage} />
+              ))}
+            </TableBody>
+          </Table>
+          <TableCursorPagination
+            page={pages.page}
+            rows={list.length}
+            nextCursor={next === null || next === undefined ? null : String(next)}
+            onPrev={pages.prev}
+            onNext={pages.next}
+            limit={pages.limit}
+            limitOptions={PAGE_SIZES}
+            onLimitChange={pages.setLimit}
+          />
+        </>
+      )}
     </Card>
   )
 }

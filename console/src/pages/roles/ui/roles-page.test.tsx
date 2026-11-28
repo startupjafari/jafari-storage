@@ -252,6 +252,28 @@ describe('roles and bindings', () => {
     })
   })
 
+  it('keeps the binding filters on the table when they leave nothing to show', async () => {
+    setToken('t')
+    mockApi(
+      routes({
+        'GET /admin/v1/bindings': (c: { query: URLSearchParams }) =>
+          json({ bindings: c.query.get('principalKind') ? [] : [BINDING], next: null }),
+      }),
+    )
+    const u = userEvent.setup()
+    renderAt('/roles')
+    await screen.findByText('media-uploader')
+    await u.click(screen.getByRole('button', { name: 'Bindings' }))
+    expect(await screen.findByText('storage-viewers')).toBeInTheDocument()
+    await u.click(screen.getByRole('combobox', { name: 'Filter by principal type' }))
+    await u.click(await screen.findByRole('option', { name: 'access key' }))
+    expect(await screen.findByText('No bindings of this principal type')).toBeInTheDocument()
+    // The filter is still there to be changed back.
+    await u.click(screen.getByRole('combobox', { name: 'Filter by principal type' }))
+    await u.click(await screen.findByRole('option', { name: 'All principal types' }))
+    expect(await screen.findByText('storage-viewers')).toBeInTheDocument()
+  })
+
   it('shows a missing permission (403) as an error and stays signed in', async () => {
     setToken('t')
     mockApi(
