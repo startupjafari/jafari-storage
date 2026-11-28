@@ -18,7 +18,7 @@ import { AppShell } from 'widgets/app-shell'
 import { AccountPage } from 'pages/account'
 import { OverviewPage } from 'pages/overview'
 import { BucketsPage } from 'pages/buckets'
-import { BucketPage } from 'pages/bucket'
+import { BucketPage, validateBucketSearch } from 'pages/bucket'
 import { AccessKeysPage } from 'pages/access-keys'
 import { IntentsPage } from 'pages/intents'
 import { AuditPage } from 'pages/audit'
@@ -98,18 +98,10 @@ const rootRoute = createRootRoute({
 
 const read = 'admin:Read' as const
 
-export interface BucketSearch {
-  prefix?: string
-  key?: string
-}
-
 export const bucketRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/buckets/$bucket',
-  validateSearch: (search: Record<string, unknown>): BucketSearch => ({
-    prefix: typeof search.prefix === 'string' && search.prefix ? search.prefix : undefined,
-    key: typeof search.key === 'string' && search.key ? search.key : undefined,
-  }),
+  validateSearch: validateBucketSearch,
   component: guarded(BucketPage, read),
 })
 
