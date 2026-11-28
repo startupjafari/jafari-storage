@@ -161,6 +161,24 @@ pub async fn tiering_pass(
     Ok(report)
 }
 
+/// Finish running restores of archived objects (S3 RestoreObject) and
+/// clean up expired ones.
+pub async fn restore_pass(
+    runtime: &Runtime,
+) -> anyhow::Result<storage_cluster::restore::RestoreReport> {
+    let restore = &runtime.config.restore;
+    Ok(storage_cluster::restore::restore_pass(
+        &runtime.placement,
+        runtime.core.storage_classes(),
+        storage_cluster::restore::RestoreOptions {
+            max_restores: restore.batch.max(1),
+            max_bytes: restore.bytes_per_pass.max(1),
+        },
+        Utc::now(),
+    )
+    .await?)
+}
+
 /// Deliver pending outbox events to subscribers (at-least-once).
 pub async fn outbox_pass(
     meta: &dyn MetadataStore,
@@ -722,6 +740,31 @@ fn spawn_placement(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cance
                     return Ok(());
                 };
                 tiering_pass(&rt).await.map(|_| ())
+            },
+        ));
+    }
+
+    // Restores of archived objects: one node at a time. Restores are
+    // client-facing (someone waits for them), so they do not wait for the
+    // maintenance slot; the pass is bounded by `restore.bytes_per_pass`.
+    let restore = &runtime.config.restore;
+    if restore.interval_secs > 0 {
+        let rt = runtime.clone();
+        let holder = node.clone();
+        let period = Duration::from_secs(restore.interval_secs);
+        tracker.spawn(every(
+            period,
+            shutdown.clone(),
+            "restore",
+            async move || {
+                if !rt
+                    .metadata
+                    .try_lease("restore", &holder, period * 5)
+                    .await?
+                {
+                    return Ok(());
+                }
+                restore_pass(&rt).await.map(|_| ())
             },
         ));
     }

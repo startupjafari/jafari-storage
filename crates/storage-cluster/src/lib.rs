@@ -10,6 +10,8 @@
 //!   layout and codec; writing, reading and rebuilding shards;
 //! * [`tiering`] — moving data to the backends of storage classes
 //!   (lifecycle transitions);
+//! * [`restore`] — restores of archived versions (S3 RestoreObject) and
+//!   their expiry;
 //! * [`workers`] — heartbeats, replication, rebalancing, self-healing,
 //!   orphan sweeps and migrations.
 
@@ -22,6 +24,7 @@ pub mod erasure;
 pub mod migrate;
 pub mod placement;
 pub mod residency;
+pub mod restore;
 pub mod server;
 pub mod tiered;
 pub mod tiering;

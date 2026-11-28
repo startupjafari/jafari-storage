@@ -441,3 +441,19 @@ ONEZONE_IA = "local"
 GLACIER_IR = "local"
 GLACIER = "local"
 DEEP_ARCHIVE = "local"
+
+# S3 RestoreObject for the archive classes GLACIER and DEEP_ARCHIVE.
+# By default (empty list) they read instantly like every class, and a
+# restore request completes at once (x-amz-restore, RestoreStatus as in S3).
+# Classes listed here behave like Amazon S3's archive tiers: GET, CopyObject
+# and UploadPartCopy of an object that is not restored answer 403
+# InvalidObjectState; RestoreObject starts a restore job that brings data
+# kept on the class's backend back as a temporary local copy, readable
+# until Days after completion (rounded up to midnight UTC). The tier
+# (Expedited / Standard / Bulk) only orders the queue.
+# Env: JAFARI_RESTORE__REQUIRED_CLASSES='["GLACIER","DEEP_ARCHIVE"]'
+[restore]
+required_classes = []
+interval_secs = 60               # restore worker (and expiry cleanup) period, 0 = never
+batch = 100                      # restores per pass
+bytes_per_pass = 1073741824      # recalled from backends per pass

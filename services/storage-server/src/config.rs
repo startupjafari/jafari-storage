@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 #[path = "config_scale.rs"]
 mod scale;
-pub use scale::{CacheConfig, ClusterConfig, PortableConfig, SearchSection};
+pub use scale::{CacheConfig, ClusterConfig, PortableConfig, RestoreConfig, SearchSection};
 #[path = "config_telemetry.rs"]
 mod telemetry;
 pub use telemetry::TelemetryConfig;
@@ -63,6 +63,9 @@ pub struct Config {
     /// S3 storage classes accepted besides `STANDARD` and where their data
     /// lives: `"local"`, `"off"` or the name of a registered backend.
     pub storage_classes: std::collections::BTreeMap<String, String>,
+    /// S3 RestoreObject: classes that must be restored before reads, and
+    /// the restore worker.
+    pub restore: RestoreConfig,
     pub telemetry: TelemetryConfig,
 }
 
@@ -798,6 +801,7 @@ impl Default for Config {
             search: SearchSection::default(),
             portable: PortableConfig::default(),
             storage_classes: scale::default_storage_classes(),
+            restore: RestoreConfig::default(),
             telemetry: TelemetryConfig::default(),
         }
     }
@@ -1150,5 +1154,23 @@ mod tests {
             .storage_classes
             .insert("STANDARD_IA".into(), "ec:4+2".into());
         assert!(config.validate().is_err(), "policy for a class that is off");
+    }
+
+    #[test]
+    fn restore_required_classes() {
+        let config = Config::default();
+        let classes = config.storage_classes().unwrap();
+        assert!(!classes.requires_restore("GLACIER"), "instant by default");
+        let mut config = Config::default();
+        config.restore.required_classes = vec!["glacier".into(), "DEEP_ARCHIVE".into()];
+        config.validate().unwrap();
+        let classes = config.storage_classes().unwrap();
+        assert!(classes.requires_restore("GLACIER"));
+        assert!(classes.requires_restore("DEEP_ARCHIVE"));
+        for bad in ["GLACIER_IR", "STANDARD", "COLD"] {
+            let mut config = Config::default();
+            config.restore.required_classes = vec![bad.into()];
+            assert!(config.validate().is_err(), "{bad}");
+        }
     }
 }
