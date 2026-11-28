@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 #[path = "config_scale.rs"]
 mod scale;
 pub use scale::{CacheConfig, ClusterConfig, PortableConfig, SearchSection};
+#[path = "config_telemetry.rs"]
+mod telemetry;
+pub use telemetry::TelemetryConfig;
 
 /// A configuration value that must never appear in logs or debug output.
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -57,6 +60,10 @@ pub struct Config {
     pub cache: CacheConfig,
     pub search: SearchSection,
     pub portable: PortableConfig,
+    /// S3 storage classes accepted besides `STANDARD` and where their data
+    /// lives: `"local"`, `"off"` or the name of a registered backend.
+    pub storage_classes: std::collections::BTreeMap<String, String>,
+    pub telemetry: TelemetryConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -75,6 +82,11 @@ pub struct ServerConfig {
     pub trust_forwarded_for: bool,
     /// Native TLS for the data plane.
     pub tls: TlsConfig,
+    /// Base domains for virtual-hosted-style S3 requests: with
+    /// `["s3.example.com"]`, `photos.s3.example.com/a.jpg` is key `a.jpg` in
+    /// bucket `photos`. Path style keeps working on every host. Empty
+    /// (default): path style only.
+    pub virtual_host_domains: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,12 +138,173 @@ pub struct AdminConfig {
     pub enabled: bool,
     /// Control-plane listener. Keep it on loopback or a private network.
     pub listen: String,
-    /// Bearer token for `/admin/v1`. Unset disables the admin API.
+    /// Static bearer token for `/admin/v1` with every permission
+    /// (break-glass). Unset it to allow OpenID Connect sign-in only; with
+    /// neither, the admin API is disabled.
     pub token: Option<Secret>,
     /// Native TLS for the control plane (when it is not on loopback).
     pub tls: TlsConfig,
     /// Built web console (`console/dist`) served under `/console/`.
     pub console_dir: Option<PathBuf>,
+    /// Sign-in to the admin plane and console through OpenID Connect.
+    pub oidc: OidcConfig,
+}
+
+/// OpenID Connect sign-in for the admin plane (authorization code + PKCE;
+/// the admin listener is the client).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OidcConfig {
+    pub enabled: bool,
+    /// Shown on the console's sign-in button.
+    pub display_name: String,
+    /// Issuer URL exactly as in the tokens' `iss` (HTTPS; HTTP on loopback only).
+    pub issuer: String,
+    pub client_id: String,
+    /// Confidential clients only (JAFARI_ADMIN__OIDC__CLIENT_SECRET).
+    pub client_secret: Option<Secret>,
+    /// Accepted `aud` values; empty = the client id.
+    pub audiences: Vec<String>,
+    /// The callback registered at the provider:
+    /// `https://<admin address>/admin/v1/auth/oidc/callback`.
+    pub redirect_url: String,
+    pub scopes: Vec<String>,
+    /// Claim naming the user in `oidc-user` bindings.
+    pub user_claim: String,
+    /// Claim shown as the user's name.
+    pub name_claim: String,
+    /// Claim (dotted path) holding the groups; empty = no groups.
+    pub groups_claim: String,
+    /// Group → roles granted to its members (in addition to bindings).
+    pub group_roles: std::collections::BTreeMap<String, Vec<String>>,
+    /// Accepted JWS algorithms; empty = every asymmetric one.
+    pub algorithms: Vec<String>,
+    pub clock_skew_secs: u64,
+    /// Lifetime of an admin session.
+    pub session_ttl_secs: u64,
+    pub jwks_ttl_secs: u64,
+    /// Unknown key ids refetch the JWKS at most this often.
+    pub jwks_min_refresh_secs: u64,
+    pub timeout_secs: u64,
+    /// Extra CA certificates (PEM) for the provider.
+    pub ca_file: Option<PathBuf>,
+}
+
+impl Default for OidcConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            display_name: "Single sign-on".into(),
+            issuer: String::new(),
+            client_id: String::new(),
+            client_secret: None,
+            audiences: Vec::new(),
+            redirect_url: String::new(),
+            scopes: vec!["openid".into(), "profile".into(), "email".into()],
+            user_claim: "sub".into(),
+            name_claim: "preferred_username".into(),
+            groups_claim: "groups".into(),
+            group_roles: Default::default(),
+            algorithms: Vec::new(),
+            clock_skew_secs: 60,
+            session_ttl_secs: 3600,
+            jwks_ttl_secs: 3600,
+            jwks_min_refresh_secs: 30,
+            timeout_secs: 10,
+            ca_file: None,
+        }
+    }
+}
+
+impl OidcConfig {
+    /// The admin listener's OIDC client, or `None` when disabled.
+    pub fn login(&self) -> anyhow::Result<Option<std::sync::Arc<storage_api::OidcLogin>>> {
+        use std::time::Duration;
+        if !self.enabled {
+            return Ok(None);
+        }
+        let algorithms = if self.algorithms.is_empty() {
+            storage_auth::oidc::DEFAULT_ALGORITHMS.to_vec()
+        } else {
+            self.algorithms
+                .iter()
+                .map(|name| {
+                    storage_auth::oidc::parse_algorithm(name).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "admin.oidc.algorithms: '{name}' is not an asymmetric JWS algorithm"
+                        )
+                    })
+                })
+                .collect::<anyhow::Result<_>>()?
+        };
+        let provider = storage_auth::oidc::OidcProvider::new(storage_auth::oidc::OidcSettings {
+            issuer: self.issuer.clone(),
+            client_id: self.client_id.clone(),
+            client_secret: self.client_secret.as_ref().map(|s| s.expose().to_owned()),
+            audiences: self.audiences.clone(),
+            redirect_url: self.redirect_url.clone(),
+            scopes: self.scopes.clone(),
+            user_claim: self.user_claim.clone(),
+            name_claim: self.name_claim.clone(),
+            groups_claim: Some(self.groups_claim.clone()).filter(|c| !c.is_empty()),
+            clock_skew: Duration::from_secs(self.clock_skew_secs),
+            algorithms,
+            jwks_ttl: Duration::from_secs(self.jwks_ttl_secs),
+            jwks_min_refresh: Duration::from_secs(self.jwks_min_refresh_secs),
+            timeout: Duration::from_secs(self.timeout_secs),
+            ca_file: self.ca_file.clone(),
+        })
+        .context("admin.oidc")?;
+        Ok(Some(std::sync::Arc::new(storage_api::OidcLogin {
+            provider,
+            display_name: self.display_name.clone(),
+            group_roles: self
+                .group_roles
+                .iter()
+                .map(|(group, roles)| (group.clone(), roles.clone()))
+                .collect(),
+            session_ttl: Duration::from_secs(self.session_ttl_secs),
+        })))
+    }
+
+    fn validate(&self) -> anyhow::Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        for (key, value) in [
+            ("issuer", &self.issuer),
+            ("client_id", &self.client_id),
+            ("redirect_url", &self.redirect_url),
+        ] {
+            if value.is_empty() {
+                bail!("admin.oidc.{key} is required when admin.oidc.enabled = true");
+            }
+        }
+        if !self.scopes.iter().any(|s| s == "openid") {
+            bail!("admin.oidc.scopes must include 'openid'");
+        }
+        if self.user_claim.is_empty() {
+            bail!("admin.oidc.user_claim must not be empty");
+        }
+        if !(60..=43_200).contains(&self.session_ttl_secs) {
+            bail!("admin.oidc.session_ttl_secs must be 60-43200");
+        }
+        if self.clock_skew_secs > 600 {
+            bail!("admin.oidc.clock_skew_secs must be at most 600");
+        }
+        if self.jwks_ttl_secs == 0 || self.timeout_secs == 0 {
+            bail!("admin.oidc.jwks_ttl_secs and timeout_secs must be > 0");
+        }
+        for (group, roles) in &self.group_roles {
+            for role in roles {
+                storage_core::rbac::validate_role_name(role)
+                    .map_err(|e| anyhow::anyhow!("admin.oidc.group_roles.{group}: {e}"))?;
+            }
+        }
+        // Builds the client (URL checks, algorithms) without contacting it.
+        self.login()?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -183,12 +356,15 @@ pub struct EncryptionConfig {
     /// Encrypt new blobs. Existing encrypted blobs stay readable when it is
     /// turned off, as long as their provider is configured.
     pub enabled: bool,
-    /// `local` (KEKs sealed by the master key) or `vault` (Vault Transit).
+    /// `local` (KEKs sealed by the master key), `vault` (Vault Transit),
+    /// `aws` (AWS KMS) or `gcp` (Google Cloud KMS).
     pub provider: String,
     /// How often older data keys are re-wrapped under the current KEK.
     pub rewrap_interval_secs: u64,
     pub rewrap_batch: u64,
     pub vault: VaultSection,
+    pub aws: AwsKmsSection,
+    pub gcp: GcpKmsSection,
 }
 
 impl Default for EncryptionConfig {
@@ -199,6 +375,86 @@ impl Default for EncryptionConfig {
             rewrap_interval_secs: 3600,
             rewrap_batch: 10_000,
             vault: VaultSection::default(),
+            aws: AwsKmsSection::default(),
+            gcp: GcpKmsSection::default(),
+        }
+    }
+}
+
+/// AWS KMS. Credentials come from the standard AWS chain (environment,
+/// profile, web identity, container, instance role) unless static keys are
+/// set here (prefer `JAFARI_ENCRYPTION__AWS__SECRET_ACCESS_KEY`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AwsKmsSection {
+    /// Key id, key ARN, alias name (`alias/jafari-storage`) or alias ARN.
+    pub key_id: Option<String>,
+    /// Defaults to `AWS_REGION` / `AWS_DEFAULT_REGION`.
+    pub region: Option<String>,
+    /// VPC or FIPS endpoint, LocalStack (default `kms.<region>.amazonaws.com`).
+    pub endpoint: Option<String>,
+    pub profile: Option<String>,
+    pub access_key_id: Option<String>,
+    pub secret_access_key: Option<Secret>,
+    pub session_token: Option<Secret>,
+    /// STS endpoint for web identity (default `sts.<region>.amazonaws.com`).
+    pub sts_endpoint: Option<String>,
+    pub ca_file: Option<PathBuf>,
+    pub timeout_secs: u64,
+    /// Attempts per request on throttling and server errors (1-10).
+    pub max_attempts: u32,
+}
+
+impl Default for AwsKmsSection {
+    fn default() -> Self {
+        Self {
+            key_id: None,
+            region: None,
+            endpoint: None,
+            profile: None,
+            access_key_id: None,
+            secret_access_key: None,
+            session_token: None,
+            sts_endpoint: None,
+            ca_file: None,
+            timeout_secs: 10,
+            max_attempts: 4,
+        }
+    }
+}
+
+/// Google Cloud KMS. Credentials: `credentials_json` (prefer
+/// `JAFARI_ENCRYPTION__GCP__CREDENTIALS_JSON`), `credentials_file`, else
+/// application default credentials (`GOOGLE_APPLICATION_CREDENTIALS`, the
+/// gcloud file, the metadata server / workload identity).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GcpKmsSection {
+    /// `projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>`
+    pub key: Option<String>,
+    /// Default `https://cloudkms.googleapis.com`.
+    pub endpoint: Option<String>,
+    pub credentials_file: Option<PathBuf>,
+    pub credentials_json: Option<Secret>,
+    /// Default `GCE_METADATA_HOST`, then `http://metadata.google.internal`.
+    pub metadata_endpoint: Option<String>,
+    pub ca_file: Option<PathBuf>,
+    pub timeout_secs: u64,
+    /// Attempts per request on throttling and server errors (1-10).
+    pub max_attempts: u32,
+}
+
+impl Default for GcpKmsSection {
+    fn default() -> Self {
+        Self {
+            key: None,
+            endpoint: None,
+            credentials_file: None,
+            credentials_json: None,
+            metadata_endpoint: None,
+            ca_file: None,
+            timeout_secs: 10,
+            max_attempts: 4,
         }
     }
 }
@@ -461,6 +717,7 @@ impl Default for Config {
                 header_read_timeout_secs: 30,
                 shutdown_grace_secs: 30,
                 trust_forwarded_for: false,
+                virtual_host_domains: Vec::new(),
                 tls: TlsConfig::default(),
             },
             admin: AdminConfig {
@@ -469,6 +726,7 @@ impl Default for Config {
                 token: None,
                 tls: TlsConfig::default(),
                 console_dir: None,
+                oidc: OidcConfig::default(),
             },
             storage: StorageConfig {
                 data_dir: PathBuf::from("./data"),
@@ -539,6 +797,8 @@ impl Default for Config {
             cache: CacheConfig::default(),
             search: SearchSection::default(),
             portable: PortableConfig::default(),
+            storage_classes: scale::default_storage_classes(),
+            telemetry: TelemetryConfig::default(),
         }
     }
 }
@@ -628,6 +888,14 @@ impl Config {
         if self.server.region.trim().is_empty() {
             bail!("server.region must not be empty");
         }
+        for domain in &self.server.virtual_host_domains {
+            if storage_s3::normalize_virtual_host_domain(domain).is_none() {
+                bail!(
+                    "server.virtual_host_domains: '{domain}' is not a domain name \
+                     (no scheme, port or wildcard, e.g. \"s3.example.com\")"
+                );
+            }
+        }
         if !matches!(self.storage.durability.as_str(), "strict" | "relaxed") {
             bail!("storage.durability must be 'strict' or 'relaxed'");
         }
@@ -674,16 +942,38 @@ impl Config {
         {
             bail!("admin.token must be at least 16 characters");
         }
+        self.admin.oidc.validate()?;
         self.server.tls.settings().context("server.tls")?;
         self.admin.tls.settings().context("admin.tls")?;
-        if !matches!(self.encryption.provider.as_str(), "local" | "vault") {
-            bail!("encryption.provider must be 'local' or 'vault'");
+        let encryption = &self.encryption;
+        if !matches!(
+            encryption.provider.as_str(),
+            "local" | "vault" | "aws" | "gcp"
+        ) {
+            bail!("encryption.provider must be 'local', 'vault', 'aws' or 'gcp'");
         }
-        if self.encryption.enabled
-            && self.encryption.provider == "vault"
-            && self.encryption.vault.token.is_none()
+        if encryption.enabled && encryption.provider == "vault" && encryption.vault.token.is_none()
         {
             bail!("encryption.vault.token is required (JAFARI_ENCRYPTION__VAULT__TOKEN)");
+        }
+        if encryption.enabled && encryption.provider == "aws" && encryption.aws.key_id.is_none() {
+            bail!("encryption.aws.key_id is required (a key id, key ARN or alias)");
+        }
+        if encryption.enabled && encryption.provider == "gcp" && encryption.gcp.key.is_none() {
+            bail!(
+                "encryption.gcp.key is required (projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>)"
+            );
+        }
+        if encryption.aws.access_key_id.is_some() != encryption.aws.secret_access_key.is_some() {
+            bail!("encryption.aws.access_key_id and secret_access_key must be set together");
+        }
+        if encryption.gcp.credentials_file.is_some() && encryption.gcp.credentials_json.is_some() {
+            bail!("encryption.gcp: set credentials_file or credentials_json, not both");
+        }
+        if !(1..=10).contains(&encryption.aws.max_attempts)
+            || !(1..=10).contains(&encryption.gcp.max_attempts)
+        {
+            bail!("encryption.aws/gcp.max_attempts must be 1-10");
         }
         let c = &self.storage.compression;
         if !(1..=19).contains(&c.level) || !(0.1..=1.0).contains(&c.min_ratio) {
@@ -693,6 +983,7 @@ impl Config {
             bail!("storage.compression.block_size_kib must be 4-16384");
         }
         scale::validate(self)?;
+        self.telemetry.validate()?;
         let adaptive = &self.governor.adaptive;
         if !(adaptive.ema_alpha > 0.0 && adaptive.ema_alpha <= 1.0) {
             bail!("governor.adaptive.ema_alpha must be in (0, 1]");
@@ -762,6 +1053,35 @@ mod tests {
     }
 
     #[test]
+    fn telemetry_section_parses_with_redacted_headers() {
+        let config: Config = Figment::from(Serialized::defaults(Config::default()))
+            .merge(Toml::string(
+                r#"
+                [telemetry]
+                enabled = true
+                endpoint = "http://otel-collector:4318"
+                protocol = "http/protobuf"
+                sample_ratio = 0.5
+                [telemetry.headers]
+                authorization = "Bearer hunter2"
+                [telemetry.resource_attributes]
+                "deployment.environment.name" = "test"
+                "#,
+            ))
+            .extract()
+            .unwrap();
+        config.validate().unwrap();
+        assert!(config.telemetry.enabled);
+        assert!(config.telemetry.trust_client_context);
+        assert_eq!(config.telemetry.sample_ratio, Some(0.5));
+        assert_eq!(
+            config.telemetry.resource_attributes["deployment.environment.name"],
+            "test"
+        );
+        assert!(!format!("{config:?}").contains("hunter2"));
+    }
+
+    #[test]
     fn rejects_invalid_values() {
         let mut config = Config::default();
         config.storage.durability = "yolo".into();
@@ -769,5 +1089,66 @@ mod tests {
         let mut config = Config::default();
         config.bootstrap.root_access_key = Some("ROOT".into());
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn virtual_host_domains_must_be_plain_domain_names() {
+        let mut config = Config::default();
+        config.server.virtual_host_domains = vec!["S3.Example.com.".into(), "localhost".into()];
+        config.validate().unwrap();
+        for bad in [
+            "*.example.com",
+            "s3.example.com:9000",
+            "https://s3.example.com",
+            "",
+        ] {
+            config.server.virtual_host_domains = vec![bad.into()];
+            assert!(config.validate().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn durability_policies_per_storage_class() {
+        use storage_cluster::erasure::Policy;
+        let mut config = Config::default();
+        config
+            .cluster
+            .storage_classes
+            .insert("STANDARD_IA".into(), "ec:4+2".into());
+        config.validate().unwrap();
+        let settings = config.cluster.erasure_settings().unwrap();
+        assert_eq!(settings.default, Policy::Replicas);
+        assert_eq!(
+            settings.policy(Some("STANDARD_IA")),
+            Policy::Erasure { data: 4, parity: 2 }
+        );
+        assert_eq!(settings.cell_size, 256 * 1024);
+        for (class, policy) in [("STANDARD_IA", "ec:0+2"), ("bad class", "ec:4+2")] {
+            let mut config = Config::default();
+            config
+                .cluster
+                .storage_classes
+                .insert(class.into(), policy.into());
+            assert!(config.validate().is_err(), "{class} {policy}");
+        }
+        let mut config = Config::default();
+        config.cluster.durability = "replicas:5".into();
+        assert!(
+            config.validate().is_err(),
+            "replica counts come from replicas"
+        );
+        let mut config = Config::default();
+        config.cluster.erasure_cell_kib = 1;
+        assert!(config.validate().is_err());
+        // A policy for a class [storage_classes] turns off is rejected.
+        let mut config = Config::default();
+        config
+            .storage_classes
+            .insert("STANDARD_IA".into(), "off".into());
+        config
+            .cluster
+            .storage_classes
+            .insert("STANDARD_IA".into(), "ec:4+2".into());
+        assert!(config.validate().is_err(), "policy for a class that is off");
     }
 }

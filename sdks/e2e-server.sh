@@ -3,6 +3,10 @@
 #
 #   eval "$(sdks/e2e-server.sh start)"   # exports JAFARI_* for the tests
 #   sdks/e2e-server.sh stop
+#
+# E2E_SERVER_BIN=path/to/jafari-storage skips the release build (not a JAFARI_*
+# name: those configure the server); PORT changes
+# the port (default 9400; the admin listener takes PORT + 1).
 set -euo pipefail
 source "$HOME/.cargo/env" 2>/dev/null || true
 cd "$(dirname "$0")/.."
@@ -10,7 +14,11 @@ state=${TMPDIR:-/tmp}/jafari-sdk-e2e
 port=${PORT:-9400}
 case "${1:-}" in
   start)
-    cargo build --release -q -p storage-server >&2
+    # E2E_SERVER_BIN runs an already built server instead of building one.
+    bin=${E2E_SERVER_BIN:-${CARGO_TARGET_DIR:-./target}/release/jafari-storage}
+    if [ -z "${E2E_SERVER_BIN:-}" ]; then
+      cargo build --release -q -p storage-server >&2
+    fi
     rm -rf "$state" && mkdir -p "$state"
     JAFARI_SERVER__LISTEN=0.0.0.0:$port \
     JAFARI_ADMIN__LISTEN=127.0.0.1:$((port + 1)) \
@@ -21,7 +29,7 @@ case "${1:-}" in
     JAFARI_BOOTSTRAP__ROOT_ACCESS_KEY=JSSDKE2EKEY000000001 \
     JAFARI_BOOTSTRAP__ROOT_SECRET_KEY=sdk-e2e-secret-0123456789abcdefghijkl \
     JAFARI_LOGGING__LEVEL=warn \
-      nohup ./target/release/jafari-storage serve >"$state/server.log" 2>&1 &
+      nohup "$bin" serve >"$state/server.log" 2>&1 &
     echo $! >"$state/pid"
     for _ in $(seq 50); do
       curl -sf "http://127.0.0.1:$((port + 1))/health/ready" >/dev/null && break

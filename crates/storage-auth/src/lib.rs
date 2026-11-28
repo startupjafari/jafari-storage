@@ -7,6 +7,10 @@
 //!   (AES-256-GCM, key-id bound as associated data).
 //! * [`credentials`] — credential resolution with a short-lived cache.
 //! * [`policy`] — S3 actions and role/bucket-scope authorization.
+//! * [`rbac`] — the RBAC action vocabulary, permission validation and
+//!   evaluation of role bindings.
+//! * [`oidc`] — OpenID Connect: discovery, JWKS caching, the authorization
+//!   code exchange and ID token validation for the admin plane.
 //! * [`bucket_policy`] — bucket policy documents (IAM subset) and their evaluation.
 //! * [`post_policy`] — POST policy documents of browser form uploads.
 //! * [`throttle`] — per-key rate limiting and failed-authentication throttling.
@@ -16,8 +20,10 @@
 
 pub mod bucket_policy;
 pub mod credentials;
+pub mod oidc;
 pub mod policy;
 pub mod post_policy;
+pub mod rbac;
 pub mod secrets;
 pub mod sigv4;
 pub mod throttle;

@@ -27,6 +27,12 @@ public struct WriteOptions {
     }
 }
 
+/// One page of search results; `next` is the cursor of the following page (`nil` on the last one).
+public struct SearchPage {
+    public let results: [[String: Any]]
+    public let next: String?
+}
+
 public struct DeltaUpload { public let etag: String, versionId: String?, size: Int, chunks: Int, uploadedChunks: Int, uploadedBytes: Int }
 public struct DeltaDownload { public let data: [UInt8], versionId: String, fetchedBytes: Int, reusedBytes: Int }
 
@@ -96,15 +102,48 @@ public final class JafariClient {
     }
     public func prefetchBudget() async throws -> [String: Any] { try await call("GET", "/jtp/v1/prefetch") }
 
-    /// Full-text, semantic or hybrid search over the buckets the caller may list.
+    /// Full-text, semantic or hybrid search over the buckets the caller may list: one page of results.
     public func search(_ q: String, bucket: String? = nil, prefix: String? = nil, mode: String? = nil,
-                       limit: Int? = nil) async throws -> [[String: Any]] {
+                       limit: Int? = nil, type: String? = nil, intent: String? = nil,
+                       after: String? = nil) async throws -> [[String: Any]] {
+        try await searchPage(q, bucket: bucket, prefix: prefix, mode: mode, limit: limit, type: type,
+                             intent: intent, after: after).results
+    }
+
+    /// One page of a search. `mode` is `text` (alias `keyword`), `semantic` or `hybrid`; `type` a
+    /// content-type prefix; pass `next` back as `after` for the following page.
+    public func searchPage(_ q: String, bucket: String? = nil, prefix: String? = nil, mode: String? = nil,
+                           limit: Int? = nil, type: String? = nil, intent: String? = nil,
+                           after: String? = nil) async throws -> SearchPage {
         var query: [(String, String)] = [("q", q)]
         if let v = bucket { query.append(("bucket", v)) }
         if let v = prefix { query.append(("prefix", v)) }
         if let v = mode { query.append(("mode", v)) }
+        if let v = type { query.append(("type", v)) }
+        if let v = intent { query.append(("intent", v)) }
         if let v = limit { query.append(("limit", String(v))) }
-        return try await call("GET", "/jtp/v1/search", query: query)["results"] as? [[String: Any]] ?? []
+        if let v = after { query.append(("after", v)) }
+        let page = try await call("GET", "/jtp/v1/search", query: query)
+        return SearchPage(results: page["results"] as? [[String: Any]] ?? [], next: page["next"] as? String)
+    }
+
+    /// Every result of a search, page by page (up to the server's `maxResults`).
+    public func searchAll(_ q: String, bucket: String? = nil, prefix: String? = nil, mode: String? = nil,
+                          limit: Int? = nil, type: String? = nil, intent: String? = nil) async throws -> [[String: Any]] {
+        var all: [[String: Any]] = []
+        var after: String? = nil
+        repeat {
+            let page = try await searchPage(q, bucket: bucket, prefix: prefix, mode: mode, limit: limit, type: type,
+                                            intent: intent, after: after)
+            all += page.results
+            after = page.next
+        } while after != nil
+        return all
+    }
+
+    /// The health passport of an object: status, verification, copies (JTP-SPEC §13).
+    public func objectHealth(_ bucket: String, _ key: String, versionId: String? = nil) async throws -> [String: Any] {
+        try await call("GET", objectPath("health", bucket, key), query: versionId.map { [("versionId", $0)] } ?? [])
     }
 
     /// A presigned adaptive-delivery URL.

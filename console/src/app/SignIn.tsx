@@ -1,14 +1,17 @@
-import { useId, useRef, useState, type FormEvent, type PointerEvent } from 'react';
-import { Database, KeyRound, LogIn } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type FormEvent, type PointerEvent, type ReactNode } from 'react';
+import { Database, KeyRound, LogIn, ShieldCheck } from 'lucide-react';
 import { api } from '../api/endpoints';
 import { ApiError, errorMessage } from '../api/client';
 import { setToken, signOutReason } from '../api/auth';
+import type { AuthConfig } from '../api/types';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
 import { FieldError } from '../components/ui/field-error';
+import { Alert } from '../components/ui/alert';
 import { LanguageSwitch, ThemeSwitch } from './Shell';
 import { useI18n, type Key } from '../i18n';
+import type { LoginRedirect } from './login-redirect';
 
 /** What went wrong: a translated lead, and the server's own words as detail. */
 interface Problem {
@@ -16,8 +19,39 @@ interface Problem {
   detail?: string;
 }
 
-export function SignIn() {
+/** A node that does not answer the sign-in options (older versions) only knows the token. */
+const TOKEN_ONLY: AuthConfig = { tokenLogin: true, oidc: null };
+
+const LOGIN_ERROR: Record<NonNullable<LoginRedirect['error']>['reason'], Key> = {
+  denied: 'signIn.oidcDenied',
+  failed: 'signIn.oidcFailed',
+  expired: 'signIn.oidcExpired',
+  idp: 'signIn.oidcIdp',
+};
+
+/** The sign-in options of this node; while they load, the token form is shown. */
+function useAuthConfig(): AuthConfig | null {
+  const [config, setConfig] = useState<AuthConfig | null>(null);
+  useEffect(() => {
+    let live = true;
+    api
+      .authConfig()
+      .then((c) => {
+        if (live) setConfig(c ?? TOKEN_ONLY);
+      })
+      .catch(() => {
+        if (live) setConfig(TOKEN_ONLY);
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+  return config;
+}
+
+export function SignIn({ login }: { login?: LoginRedirect }) {
   const { t, rich } = useI18n();
+  const config = useAuthConfig();
   const [token, setTokenValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Problem | null>(() =>
@@ -26,6 +60,9 @@ export function SignIn() {
   const inputId = useId();
   const errorId = useId();
   const hintId = useId();
+  const oidc = config?.oidc ?? null;
+  const tokenForm = config?.tokenLogin ?? true;
+  const loginError = login?.error ?? null;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -73,8 +110,46 @@ export function SignIn() {
             >
               <div className="flex flex-col gap-1.5">
                 <h1 className="text-2xl font-semibold tracking-tight">{t('signIn.formTitle')}</h1>
-                <p className="text-sm text-muted-foreground">{t('signIn.formSubtitle')}</p>
+                <p className="text-sm text-muted-foreground">
+                  {oidc
+                    ? tokenForm
+                      ? t('signIn.formSubtitleOidc')
+                      : t('signIn.formSubtitleOidcOnly')
+                    : t('signIn.formSubtitle')}
+                </p>
               </div>
+              {loginError && (
+                <Alert variant="destructive" role="alert" title={t(LOGIN_ERROR[loginError.reason])}>
+                  {loginError.detail}
+                </Alert>
+              )}
+              {login?.exchanging && (
+                <p role="status" className="text-sm text-muted-foreground">
+                  {t('signIn.oidcExchanging')}
+                </p>
+              )}
+              {oidc && (
+                <Button
+                  type="button"
+                  size="xl"
+                  variant={tokenForm ? 'outline' : 'default'}
+                  className="w-full"
+                  disabled={login?.exchanging}
+                  onClick={() => window.location.assign(oidc.loginUrl)}
+                >
+                  <ShieldCheck aria-hidden />
+                  {t('signIn.oidcButton', { name: oidc.displayName })}
+                </Button>
+              )}
+              {oidc && tokenForm && (
+                <div className="flex items-center gap-3 text-xs text-muted-foreground" aria-hidden>
+                  <span className="h-px flex-1 bg-border" />
+                  {t('signIn.or')}
+                  <span className="h-px flex-1 bg-border" />
+                </div>
+              )}
+              {tokenForm && (
+                <TokenFields>
               <div className="flex flex-col gap-2">
                 <Label htmlFor={inputId}>{t('signIn.tokenLabel')}</Label>
                 <div className="relative">
@@ -93,7 +168,7 @@ export function SignIn() {
                     aria-describedby={
                       error ? `${errorId}${error.detail ? ` ${errorId}-detail` : ''} ${hintId}` : hintId
                     }
-                    autoFocus
+                    autoFocus={!oidc}
                   />
                 </div>
                 {error?.detail && (
@@ -112,12 +187,19 @@ export function SignIn() {
                 <LogIn aria-hidden />
                 {t('signIn.submit')}
               </Button>
+                </TokenFields>
+              )}
             </form>
           </div>
         </div>
       </main>
     </div>
   );
+}
+
+/** The admin-token part of the form (a fragment: the form's gap spaces its children). */
+function TokenFields({ children }: { children: ReactNode }) {
+  return <>{children}</>;
 }
 
 /**

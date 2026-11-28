@@ -1,5 +1,10 @@
 # JafariStorage (Swift)
 
+Install with Swift Package Manager:
+`.package(url: "https://github.com/startupjafari/jafari-storage", from: "X.Y.Z")`
+and the product `JafariStorage` (the repository root `Package.swift` points
+here; versions are the repository release tags).
+
 Swift 5.9+, async/await, `URLSession` (FoundationNetworking on Linux);
 dependency `swift-crypto`. BLAKE3 is a pure-Swift port checked against the
 official test vectors.
@@ -18,7 +23,10 @@ let upload = try await client.resumable("media", "clip.mov", options: WriteOptio
 _ = try await upload.upload(video)   // later: client.resume(upload.id, partSize: upload.partSize)
 
 let hits = try await client.search("quarterly budget", bucket: "docs", mode: "hybrid")
+let page = try await client.searchPage("budget", limit: 50)        // page.next -> after:
+let all = try await client.searchAll("budget", mode: "keyword")
+let passport = try await client.objectHealth("docs", "report.pdf") // status, lastVerified, copies
 ```
 
 Tests: `swift test` (end-to-end with `JAFARI_ENDPOINT`, see
-[../README.md](../README.md)).
+[sdks/README.md](https://github.com/startupjafari/jafari-storage/blob/main/sdks/README.md)).

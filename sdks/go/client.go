@@ -85,7 +85,7 @@ func (c *Client) Do(ctx context.Context, method, path string, query []Param, bod
 		var e struct {
 			Error struct {
 				Code, Message, RequestID string
-				Retryable              bool
+				Retryable                bool
 			} `json:"error"`
 		}
 		_ = json.Unmarshal(data, &e)
@@ -203,10 +203,21 @@ func (c *Client) Prefetch(ctx context.Context) (PrefetchBudget, error) {
 	return out, c.call(ctx, "GET", "/jtp/v1/prefetch", nil, nil, &out)
 }
 
-// SearchOptions narrows a search; Mode is text, semantic or hybrid.
+// SearchOptions narrows a search; Mode is text (alias keyword), semantic or
+// hybrid, Type a content-type prefix, Limit the page size (1-100) and After
+// the Next cursor of the previous page.
 type SearchOptions struct {
-	Bucket, Prefix, Mode, Type string
-	Limit                      int
+	Bucket, Prefix, Mode, Type, Intent string
+	Limit                              int
+	After                              string
+}
+
+// SearchPage is one page of results; Next is empty on the last page.
+type SearchPage struct {
+	Query   string         `json:"query"`
+	Mode    string         `json:"mode"`
+	Results []SearchResult `json:"results"`
+	Next    string         `json:"next"`
 }
 
 // SearchResult is one hit; matched terms in Snippet are wrapped in [ ].
@@ -215,6 +226,7 @@ type SearchResult struct {
 	Key          string  `json:"key"`
 	VersionID    string  `json:"versionId"`
 	ContentType  string  `json:"contentType"`
+	Intent       string  `json:"intent"`
 	Size         int64   `json:"size"`
 	LastModified string  `json:"lastModified"`
 	Score        float64 `json:"score"`
@@ -222,10 +234,16 @@ type SearchResult struct {
 }
 
 // Search runs a full-text, semantic or hybrid search over the buckets the
-// caller may list.
+// caller may list and returns one page of results.
 func (c *Client) Search(ctx context.Context, q string, o SearchOptions) ([]SearchResult, error) {
+	page, err := c.SearchPage(ctx, q, o)
+	return page.Results, err
+}
+
+// SearchPage returns one page of a search; pass Next as After for the next.
+func (c *Client) SearchPage(ctx context.Context, q string, o SearchOptions) (SearchPage, error) {
 	query := []Param{{"q", q}}
-	for _, p := range []Param{{"bucket", o.Bucket}, {"prefix", o.Prefix}, {"mode", o.Mode}, {"type", o.Type}} {
+	for _, p := range []Param{{"bucket", o.Bucket}, {"prefix", o.Prefix}, {"mode", o.Mode}, {"type", o.Type}, {"intent", o.Intent}, {"after", o.After}} {
 		if p.Value != "" {
 			query = append(query, p)
 		}
@@ -233,11 +251,37 @@ func (c *Client) Search(ctx context.Context, q string, o SearchOptions) ([]Searc
 	if o.Limit > 0 {
 		query = append(query, Param{"limit", fmt.Sprint(o.Limit)})
 	}
-	var out struct {
-		Results []SearchResult `json:"results"`
-	}
+	var out SearchPage
 	err := c.call(ctx, "GET", "/jtp/v1/search", query, nil, &out)
-	return out.Results, err
+	return out, err
+}
+
+// SearchAll returns every result of a search, page by page (up to the
+// server's maxResults).
+func (c *Client) SearchAll(ctx context.Context, q string, o SearchOptions) ([]SearchResult, error) {
+	var all []SearchResult
+	for {
+		page, err := c.SearchPage(ctx, q, o)
+		if err != nil {
+			return all, err
+		}
+		all = append(all, page.Results...)
+		if page.Next == "" {
+			return all, nil
+		}
+		o.After = page.Next
+	}
+}
+
+// ObjectHealth returns the health passport of an object (latest version
+// unless versionID is set): status, verification, copies (JTP-SPEC §13).
+func (c *Client) ObjectHealth(ctx context.Context, bucket, key, versionID string) (map[string]any, error) {
+	var q []Param
+	if versionID != "" {
+		q = append(q, Param{"versionId", versionID})
+	}
+	var out map[string]any
+	return out, c.call(ctx, "GET", objectPath("health", bucket, key), q, nil, &out)
 }
 
 // ChunkRef identifies a chunk by BLAKE3 and size.

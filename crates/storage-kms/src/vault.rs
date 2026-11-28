@@ -10,7 +10,6 @@
 //! * rotate: `POST /v1/{mount}/keys/{key}/rotate`.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -21,6 +20,9 @@ use sha2::{Digest, Sha256};
 use storage_core::errors::{Result, StorageError};
 use storage_core::ports::KeyProvider;
 use storage_core::types::WrappedKey;
+use zeroize::Zeroizing;
+
+use crate::http::{self, Rejection, Retry, RetryPolicy, retry_for_status};
 
 #[derive(Clone)]
 pub struct VaultConfig {
@@ -57,40 +59,13 @@ fn err(message: impl Into<String>) -> StorageError {
     StorageError::internal(format!("vault: {}", message.into()))
 }
 
-fn tls_config(ca_file: Option<&PathBuf>) -> Result<rustls::ClientConfig> {
-    let mut roots = rustls::RootCertStore::empty();
-    for cert in rustls_native_certs::load_native_certs().certs {
-        let _ = roots.add(cert);
-    }
-    if let Some(path) = ca_file {
-        use rustls::pki_types::CertificateDer;
-        use rustls::pki_types::pem::PemObject;
-        for cert in CertificateDer::pem_file_iter(path).map_err(|e| err(format!("ca_file: {e}")))? {
-            roots
-                .add(cert.map_err(|e| err(format!("ca_file: {e}")))?)
-                .map_err(|e| err(format!("ca_file: {e}")))?;
-        }
-    }
-    Ok(rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|e| err(e.to_string()))?
-    .with_root_certificates(roots)
-    .with_no_client_auth())
-}
-
 fn binding(aad: &[u8]) -> [u8; 32] {
     Sha256::digest(aad).into()
 }
 
 impl VaultTransit {
     pub fn new(config: VaultConfig) -> Result<Self> {
-        let http = reqwest::Client::builder()
-            .use_preconfigured_tls(tls_config(config.ca_file.as_ref())?)
-            .timeout(config.timeout)
-            .build()
-            .map_err(|e| err(e.to_string()))?;
+        let http = http::client(config.ca_file.as_deref(), config.timeout, "vault")?;
         Ok(Self { config, http })
     }
 
@@ -108,30 +83,58 @@ impl VaultTransit {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value> {
-        let mut request = self
-            .http
-            .request(method, self.url(path))
-            .header("X-Vault-Token", &self.config.token);
-        if let Some(ns) = &self.config.namespace {
-            request = request.header("X-Vault-Namespace", ns);
-        }
-        if let Some(body) = body {
-            request = request.json(&body);
-        }
-        let response = request.send().await.map_err(|e| err(e.to_string()))?;
-        let status = response.status();
-        let text = response.text().await.map_err(|e| err(e.to_string()))?;
-        if !status.is_success() {
-            // Vault error bodies never contain key material.
-            return Err(err(format!(
-                "{path}: {status} {}",
-                text.chars().take(300).collect::<String>()
-            )));
-        }
-        if text.trim().is_empty() {
-            return Ok(Value::Null);
-        }
-        serde_json::from_str(&text).map_err(|e| err(format!("{path}: {e}")))
+        let operation = if path.starts_with("encrypt/") {
+            "encrypt"
+        } else if path.starts_with("decrypt/") {
+            "decrypt"
+        } else if path.ends_with("/rotate") {
+            "rotate"
+        } else if method == reqwest::Method::GET {
+            "readKey"
+        } else {
+            "createKey"
+        };
+        let url = self.url(path);
+        let body = body
+            .map(|b| serde_json::to_vec(&b).map(Zeroizing::new))
+            .transpose()
+            .map_err(|e| err(e.to_string()))?;
+        let reply = http::send(
+            "vault",
+            operation,
+            RetryPolicy::default(),
+            operation != "rotate",
+            || async {
+                let mut request = self
+                    .http
+                    .request(method.clone(), &url)
+                    .header("X-Vault-Token", &self.config.token);
+                if let Some(ns) = &self.config.namespace {
+                    request = request.header("X-Vault-Namespace", ns);
+                }
+                if let Some(body) = &body {
+                    request = request
+                        .header("content-type", "application/json")
+                        .body(body.to_vec());
+                }
+                Ok(request)
+            },
+            |status, text| {
+                // Vault error bodies never contain key material.
+                let retry = retry_for_status(status);
+                let message = format!("{path}: {status} {}", http::quote(text));
+                Rejection {
+                    retry,
+                    error: if retry == Retry::Never {
+                        err(message)
+                    } else {
+                        StorageError::Unavailable(format!("vault: {message}"))
+                    },
+                }
+            },
+        )
+        .await?;
+        reply.json("vault")
     }
 
     /// Create the Transit key if it does not exist (aes256-gcm96).
@@ -175,13 +178,14 @@ impl KeyProvider for VaultTransit {
     }
 
     async fn wrap(&self, data_key: &[u8; 32], aad: &[u8]) -> Result<WrappedKey> {
-        let mut plaintext = data_key.to_vec();
+        let mut plaintext = Zeroizing::new(data_key.to_vec());
         plaintext.extend_from_slice(&binding(aad));
+        let encoded = Zeroizing::new(B64.encode(plaintext.as_slice()));
         let out = self
             .call(
                 reqwest::Method::POST,
                 &format!("encrypt/{}", self.config.key),
-                Some(json!({ "plaintext": B64.encode(&plaintext) })),
+                Some(json!({ "plaintext": encoded.as_str() })),
             )
             .await?;
         let ciphertext = out["data"]["ciphertext"]
@@ -208,10 +212,12 @@ impl KeyProvider for VaultTransit {
                 Some(json!({ "ciphertext": ciphertext })),
             )
             .await?;
-        let plaintext = out["data"]["plaintext"]
-            .as_str()
-            .and_then(|p| B64.decode(p).ok())
-            .ok_or_else(|| err("no plaintext in response"))?;
+        let plaintext = Zeroizing::new(
+            out["data"]["plaintext"]
+                .as_str()
+                .and_then(|p| B64.decode(p).ok())
+                .ok_or_else(|| err("no plaintext in response"))?,
+        );
         if plaintext.len() != 64 || plaintext[32..] != binding(aad) {
             return Err(err("data key is bound to another blob"));
         }
@@ -230,6 +236,19 @@ impl KeyProvider for VaultTransit {
         let id = self.current_key_id().await?;
         tracing::warn!(key_id = %id, "rotated the Vault Transit key; older data keys will be re-wrapped");
         Ok(id)
+    }
+
+    async fn health(&self) -> Result<()> {
+        http::probe("vault", async {
+            self.call(
+                reqwest::Method::GET,
+                &format!("keys/{}", self.config.key),
+                None,
+            )
+            .await
+            .map(|_| ())
+        })
+        .await
     }
 }
 

@@ -23,6 +23,10 @@ pub struct WriteOptions {
     /// The content is likely compressible (decided from its type); the
     /// engine still keeps a block uncompressed when compression does not pay.
     pub compressible: bool,
+    /// S3 storage class of the object the blob belongs to. Placement maps
+    /// it to a durability policy (full replicas or erasure coding); the
+    /// engine only carries it through to [`StagedBlob`].
+    pub storage_class: Option<String>,
 }
 
 /// A blob whose bytes are durable in the staging area but not yet placed.
@@ -39,6 +43,8 @@ pub struct StagedBlob {
     pub key: Option<WrappedKey>,
     /// Bytes on disk (after compression and encryption).
     pub stored_size: u64,
+    /// Carried over from [`WriteOptions::storage_class`].
+    pub storage_class: Option<String>,
 }
 
 /// A byte range inside a single blob.
@@ -117,7 +123,7 @@ pub trait BlobStore: Send + Sync + 'static {
 /// external KMS). Data keys never leave the process unwrapped.
 #[async_trait]
 pub trait KeyProvider: Send + Sync + 'static {
-    /// `local`, `vault`, …
+    /// `local`, `vault`, `aws`, `gcp`
     fn name(&self) -> &'static str;
     /// Id of the KEK new data keys are wrapped with.
     async fn current_key_id(&self) -> Result<String>;
@@ -126,4 +132,9 @@ pub trait KeyProvider: Send + Sync + 'static {
     async fn unwrap(&self, key: &WrappedKey, aad: &[u8]) -> Result<[u8; 32]>;
     /// Create a new KEK version and make it current; returns its id.
     async fn rotate(&self) -> Result<String>;
+    /// Whether the KEK is reachable and usable (readiness probe). Answers
+    /// within a few seconds; local providers are always healthy.
+    async fn health(&self) -> Result<()> {
+        Ok(())
+    }
 }

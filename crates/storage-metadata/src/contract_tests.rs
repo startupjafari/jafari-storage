@@ -343,6 +343,7 @@ fn commit_in(
         parts_count: None,
         precondition: WritePrecondition::default(),
         completes_upload: None,
+        tier_move: false,
     }
 }
 
@@ -378,22 +379,407 @@ contract_tests!(
     copy_shares_blobs_and_gc_waits_for_last_reference,
     preconditions_are_atomic,
     multipart_completion_keeps_chosen_parts_only,
+    part_copies_share_blobs,
     bucket_delete_requires_empty_bucket,
     bucket_configs_are_upserted_and_removed_with_the_bucket,
     outbox_records_events_transactionally,
     audit_log_records_aggregates_filters_and_prunes,
     delete_preconditions_are_atomic,
     health_passports_drive_the_scrub_order,
+    version_health_aggregates_segments_and_copies,
     journal_inserts_are_group_committed_and_isolated,
     usage_counters_never_drift,
     reconciliation_fixes_counts_and_merges_duplicates,
     listing_uses_byte_order,
     concurrent_writers_keep_invariants,
     placement_registry,
+    erasure_registry,
     leases_have_one_holder_under_contention,
     full_text_and_vectors,
+    vector_index_follows_the_store,
     variants_keep_their_own_format,
+    tier_moves_follow_storage_classes,
+    rbac_roles_bindings_and_lookups,
 );
+
+async fn tier_moves_follow_storage_classes(backend: Backend) {
+    use storage_core::ports::TransitionVersion;
+    let f = fixture(&backend).await;
+    let now = Utc::now();
+    let class_of = async |key: &str| {
+        f.store
+            .get_version(&f.bucket.id, key, None)
+            .await
+            .unwrap()
+            .unwrap()
+            .attributes
+            .storage_class
+    };
+
+    // A write in a tiered class queues its move in the commit.
+    let cold_blob = f.pending_blob().await;
+    let mut cold = f.commit("cold", vec![SegmentSource::Pending(cold_blob.clone())]);
+    cold.attributes.storage_class = Some("GLACIER".into());
+    cold.tier_move = true;
+    let cold_version = f.store.commit_version(cold).await.unwrap().version_id;
+    let due = f.store.due_tier_moves(Utc::now(), 10).await.unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(
+        (due[0].key.as_str(), due[0].version_id.as_str()),
+        ("cold", cold_version.as_str())
+    );
+    assert_eq!(due[0].storage_class, "GLACIER");
+    assert_eq!(due[0].attempts, 0);
+    assert_eq!(class_of("cold").await.as_deref(), Some("GLACIER"));
+
+    // Transitions are atomic compare-and-set on the class.
+    let (warm_blob, warm_version) = f.put("warm").await;
+    let transition = |from: &str, to: &str, tier_move: bool| TransitionVersion {
+        bucket_id: f.bucket.id.clone(),
+        key: "warm".into(),
+        version_id: warm_version.clone(),
+        from_class: from.into(),
+        to_class: to.into(),
+        tier_move,
+    };
+    assert!(
+        f.store
+            .transition_version(&transition("STANDARD", "STANDARD_IA", false))
+            .await
+            .unwrap()
+    );
+    assert_eq!(class_of("warm").await.as_deref(), Some("STANDARD_IA"));
+    let listed = f
+        .store
+        .scan_versions(
+            &f.bucket.id,
+            &VersionStart {
+                key: "warm".into(),
+                after_seq: None,
+                inclusive_key: true,
+            },
+            None,
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(listed[0].storage_class, "STANDARD_IA");
+    assert!(
+        !f.store
+            .transition_version(&transition("STANDARD", "GLACIER", true))
+            .await
+            .unwrap(),
+        "the class changed since planning"
+    );
+    assert_eq!(f.store.tier_backlog().await.unwrap(), 1);
+    assert!(
+        f.store
+            .transition_version(&transition("STANDARD_IA", "GLACIER", true))
+            .await
+            .unwrap()
+    );
+    assert_eq!(f.store.tier_backlog().await.unwrap(), 2);
+    let warm_seq = f
+        .store
+        .due_tier_moves(Utc::now(), 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|m| m.key == "warm")
+        .unwrap()
+        .version_seq;
+
+    // Failed attempts wait for their retry time.
+    f.store
+        .retry_tier_move(
+            warm_seq,
+            "GLACIER",
+            "backend down",
+            Utc::now() + Duration::hours(1),
+        )
+        .await
+        .unwrap();
+    let due = f.store.due_tier_moves(Utc::now(), 10).await.unwrap();
+    assert!(due.iter().all(|m| m.key != "warm"));
+    let later = f
+        .store
+        .due_tier_moves(Utc::now() + Duration::hours(2), 10)
+        .await
+        .unwrap();
+    let retried = later.iter().find(|m| m.key == "warm").unwrap();
+    assert_eq!(retried.attempts, 1);
+    assert_eq!(retried.last_error.as_deref(), Some("backend down"));
+    // A later transition re-targets the queued move and resets it.
+    assert!(
+        f.store
+            .transition_version(&transition("GLACIER", "DEEP_ARCHIVE", true))
+            .await
+            .unwrap()
+    );
+    let due = f.store.due_tier_moves(Utc::now(), 10).await.unwrap();
+    let retargeted = due.iter().find(|m| m.key == "warm").unwrap();
+    assert_eq!(
+        (retargeted.storage_class.as_str(), retargeted.attempts),
+        ("DEEP_ARCHIVE", 0)
+    );
+    // Finishing only removes the move for the class it was done for.
+    assert!(!f.store.finish_tier_move(warm_seq, "GLACIER").await.unwrap());
+    assert!(
+        f.store
+            .finish_tier_move(warm_seq, "DEEP_ARCHIVE")
+            .await
+            .unwrap()
+    );
+    assert_eq!(f.store.tier_backlog().await.unwrap(), 1);
+
+    // What uses a blob decides whether its node copies may go.
+    let refs = f.store.blob_tier_refs(&cold_blob).await.unwrap();
+    assert_eq!(refs.classes, ["GLACIER"]);
+    assert!(!refs.other);
+    f.store
+        .commit_version(f.commit("copy", vec![SegmentSource::Existing(cold_blob.clone())]))
+        .await
+        .unwrap();
+    let refs = f.store.blob_tier_refs(&cold_blob).await.unwrap();
+    assert_eq!(refs.classes, ["GLACIER", "STANDARD"]);
+    let refs = f.store.blob_tier_refs(&warm_blob).await.unwrap();
+    assert_eq!(refs.classes, ["DEEP_ARCHIVE"]);
+
+    // Queued moves go with their version.
+    f.delete("cold", None).await;
+    assert_eq!(f.store.tier_backlog().await.unwrap(), 0);
+    assert!(
+        f.store
+            .due_tier_moves(now + Duration::days(1), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+async fn rbac_roles_bindings_and_lookups(backend: Backend) {
+    use storage_core::audit::{Actor, ActorKind, AuditEvent, AuditQuery};
+    use storage_core::rbac::{
+        BindingCreated, BindingFilter, Permission, PrincipalKind, PrincipalRef, RoleChange,
+    };
+    use storage_core::types::{AccessKey, KeyStatus, Role};
+
+    let f = fixture(&backend).await;
+    let store = &f.store;
+    let names = |roles: &[storage_core::rbac::RoleRecord]| {
+        roles.iter().map(|r| r.name.clone()).collect::<Vec<_>>()
+    };
+
+    // Built-in roles are seeded, listed in byte order and paginated.
+    let all = store.list_roles(None, 100).await.unwrap();
+    assert_eq!(
+        names(&all),
+        [
+            "admin",
+            "auditor",
+            "operator",
+            "owner",
+            "read-only",
+            "read-write",
+            "viewer"
+        ]
+    );
+    assert!(all.iter().all(|r| r.builtin));
+    let first = store.list_roles(None, 3).await.unwrap();
+    assert_eq!(names(&first), ["admin", "auditor", "operator"]);
+    let second = store.list_roles(Some("operator"), 3).await.unwrap();
+    assert_eq!(names(&second), ["owner", "read-only", "read-write"]);
+    let owner = store.get_role("owner").await.unwrap().unwrap();
+    assert_eq!(owner.permissions, vec![Permission::action("s3:*")]);
+    let read_write = store.get_role("read-write").await.unwrap().unwrap();
+    assert_eq!(read_write.permissions.len(), 8);
+    assert_eq!(read_write.permissions[0].action, "s3:Get*");
+
+    // Built-in roles are immutable.
+    assert_eq!(
+        store.update_role("admin", None, &[]).await.unwrap(),
+        RoleChange::Builtin
+    );
+    assert_eq!(
+        store.delete_role("viewer").await.unwrap(),
+        RoleChange::Builtin
+    );
+
+    // Custom roles keep their permissions in order.
+    let scoped = Permission {
+        action: "s3:GetObject".into(),
+        bucket: Some("media".into()),
+        prefix: Some("public/".into()),
+    };
+    assert!(
+        store
+            .create_role(
+                "media",
+                Some("media team"),
+                &[scoped.clone(), Permission::action("admin:Read")]
+            )
+            .await
+            .unwrap()
+    );
+    assert!(!store.create_role("media", None, &[]).await.unwrap());
+    let media = store.get_role("media").await.unwrap().unwrap();
+    assert!(!media.builtin);
+    assert_eq!(media.description.as_deref(), Some("media team"));
+    assert_eq!(
+        media.permissions,
+        vec![scoped, Permission::action("admin:Read")]
+    );
+    assert_eq!(
+        store
+            .update_role("media", None, &[Permission::action("s3:PutObject")])
+            .await
+            .unwrap(),
+        RoleChange::Done
+    );
+    let media = store.get_role("media").await.unwrap().unwrap();
+    assert_eq!(media.description, None);
+    assert_eq!(media.permissions, vec![Permission::action("s3:PutObject")]);
+    assert_eq!(
+        store.update_role("missing", None, &[]).await.unwrap(),
+        RoleChange::NotFound
+    );
+    assert_eq!(
+        store.delete_role("missing").await.unwrap(),
+        RoleChange::NotFound
+    );
+
+    // Bindings.
+    let key = PrincipalRef::new(PrincipalKind::AccessKey, "JSRBACKEY0000000001");
+    let group = PrincipalRef::new(PrincipalKind::OidcGroup, "ops");
+    let created = |outcome: BindingCreated| match outcome {
+        BindingCreated::Created(binding) => binding,
+        other => panic!("expected a binding, got {other:?}"),
+    };
+    let b1 = created(
+        store
+            .create_binding("media", &key, Some("admin-token"))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(b1.created_by.as_deref(), Some("admin-token"));
+    assert_eq!(
+        store.create_binding("media", &key, None).await.unwrap(),
+        BindingCreated::Exists
+    );
+    assert_eq!(
+        store.create_binding("nope", &key, None).await.unwrap(),
+        BindingCreated::NoSuchRole
+    );
+    let b2 = created(store.create_binding("viewer", &group, None).await.unwrap());
+    let b3 = created(store.create_binding("media", &group, None).await.unwrap());
+    assert!(b1.id < b2.id && b2.id < b3.id);
+    assert_eq!(
+        store.delete_role("media").await.unwrap(),
+        RoleChange::InUse(2)
+    );
+
+    let by_role = store
+        .list_bindings(&BindingFilter {
+            role: Some("media".into()),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(by_role, vec![b1.clone(), b3.clone()]);
+    let page = store
+        .list_bindings(&BindingFilter {
+            limit: 1,
+            after_id: b1.id,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(page, vec![b2.clone()]);
+    let of_group = store
+        .list_bindings(&BindingFilter {
+            principal_kind: Some(PrincipalKind::OidcGroup),
+            principal_id: Some("ops".into()),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(of_group, vec![b2.clone(), b3.clone()]);
+
+    // Lookups: each role's permissions once, however many principals hold it.
+    let granted = store
+        .permissions_for(&[key.clone(), group.clone()])
+        .await
+        .unwrap();
+    assert_eq!(
+        granted,
+        vec![
+            ("media".to_owned(), Permission::action("s3:PutObject")),
+            ("viewer".to_owned(), Permission::action("admin:Read")),
+        ]
+    );
+    assert!(store.permissions_for(&[]).await.unwrap().is_empty());
+    let configured = store
+        .role_permissions(&["auditor".to_owned(), "unknown".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!(
+        configured,
+        vec![
+            ("auditor".to_owned(), Permission::action("admin:Read")),
+            ("auditor".to_owned(), Permission::action("admin:ReadAudit")),
+        ]
+    );
+
+    assert_eq!(store.delete_binding(b1.id).await.unwrap(), Some(b1.clone()));
+    assert_eq!(store.delete_binding(b1.id).await.unwrap(), None);
+    assert_eq!(store.delete_binding(b3.id).await.unwrap(), Some(b3));
+    assert_eq!(store.delete_role("media").await.unwrap(), RoleChange::Done);
+    assert!(store.get_role("media").await.unwrap().is_none());
+
+    // Deleting an access key removes its bindings in the same transaction.
+    let access_key = AccessKey {
+        access_key_id: "JSRBACKEY0000000002".into(),
+        tenant_id: f.tenant.clone(),
+        user_id: storage_core::types::UserId::from_raw("usr_test"),
+        sealed_secret: vec![1, 2, 3],
+        role: Role::ReadOnly,
+        status: KeyStatus::Active,
+        bucket_scope: None,
+        description: None,
+        created_at: Utc::now(),
+    };
+    store.insert_access_key(&access_key).await.unwrap();
+    let bound = PrincipalRef::new(PrincipalKind::AccessKey, &access_key.access_key_id);
+    created(store.create_binding("auditor", &bound, None).await.unwrap());
+    assert!(
+        store
+            .delete_access_key(&access_key.access_key_id)
+            .await
+            .unwrap()
+    );
+    assert!(store.permissions_for(&[bound]).await.unwrap().is_empty());
+
+    // People signed in through OIDC can be audit actors.
+    store
+        .insert_audit_events(&[AuditEvent::success(
+            Actor::oidc_user("alice", Some("127.0.0.1".into())),
+            "rbac.role.create",
+            "media",
+        )])
+        .await
+        .unwrap();
+    let events = store
+        .list_audit_events(&AuditQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(events[0].event.actor.kind, ActorKind::OidcUser);
+    assert_eq!(events[0].event.actor.id.as_deref(), Some("alice"));
+}
 
 async fn variants_keep_their_own_format(backend: Backend) {
     let f = fixture(&backend).await;
@@ -607,7 +993,7 @@ async fn multipart_completion_keeps_chosen_parts_only(backend: Backend) {
             .attach_part(AttachPart {
                 upload_id: "up1".into(),
                 part_number,
-                blob: Some(blob.clone()),
+                blob: Some(SegmentSource::Pending(blob.clone())),
                 size: 10,
                 etag: format!("e{part_number}"),
                 blake3: "00".into(),
@@ -623,7 +1009,7 @@ async fn multipart_completion_keeps_chosen_parts_only(backend: Backend) {
         .attach_part(AttachPart {
             upload_id: "up1".into(),
             part_number: 2,
-            blob: Some(replacement.clone()),
+            blob: Some(SegmentSource::Pending(replacement.clone())),
             size: 10,
             etag: "e2b".into(),
             blake3: "00".into(),
@@ -651,6 +1037,84 @@ async fn multipart_completion_keeps_chosen_parts_only(backend: Backend) {
         f.store.commit_version(commit).await,
         Err(storage_core::StorageError::NoSuchUpload { .. })
     ));
+}
+
+/// A zero-copy UploadPartCopy attaches the source's blob as a part: one
+/// more reference per part, released on abort, kept on completion, and
+/// refused once the blob is no longer active.
+async fn part_copies_share_blobs(backend: Backend) {
+    let f = fixture(&backend).await;
+    let (source, _) = f.put("source").await;
+    let upload = |id: &str| MultipartUpload {
+        upload_id: id.into(),
+        tenant_id: f.tenant.clone(),
+        bucket_id: f.bucket.id.clone(),
+        owner_id: f.bucket.owner_id.clone(),
+        key: "copy".into(),
+        attributes: ObjectAttributes::default(),
+        tags: vec![],
+        checksum_algorithm: None,
+        initiated: Utc::now(),
+    };
+    let part = |upload_id: &str, part_number: u32, blob: SegmentSource| AttachPart {
+        upload_id: upload_id.into(),
+        part_number,
+        blob: Some(blob),
+        size: 10,
+        etag: "e".into(),
+        blake3: "00".into(),
+        checksum: None,
+    };
+    let existing = || SegmentSource::Existing(source.clone());
+
+    // Aborted: every shared reference is returned.
+    f.store.insert_upload(&upload("up1")).await.unwrap();
+    f.store
+        .attach_part(part("up1", 1, existing()))
+        .await
+        .unwrap();
+    f.store
+        .attach_part(part("up1", 2, existing()))
+        .await
+        .unwrap();
+    assert_eq!(f.ref_count(&source).await, 3);
+    // Re-attaching the same blob under the same number changes nothing.
+    f.store
+        .attach_part(part("up1", 2, existing()))
+        .await
+        .unwrap();
+    assert_eq!(f.ref_count(&source).await, 3);
+    assert!(f.store.abort_upload("up1").await.unwrap());
+    assert_eq!(f.ref_count(&source).await, 1);
+
+    // Completed: the new version keeps one reference per segment, the
+    // parts' go.
+    f.store.insert_upload(&upload("up2")).await.unwrap();
+    f.store
+        .attach_part(part("up2", 1, existing()))
+        .await
+        .unwrap();
+    f.store
+        .attach_part(part("up2", 2, existing()))
+        .await
+        .unwrap();
+    let mut commit = f.commit("copy", vec![existing(), existing()]);
+    commit.completes_upload = Some("up2".into());
+    f.store.commit_version(commit).await.unwrap();
+    assert_eq!(f.ref_count(&source).await, 3);
+    f.delete("source", None).await;
+    assert_eq!(f.ref_count(&source).await, 2, "the copy keeps the blob");
+    f.delete("copy", None).await;
+    assert_eq!(f.ref_count(&source).await, 0);
+
+    // A blob that GC has claimed cannot be shared any more.
+    f.store.insert_upload(&upload("up3")).await.unwrap();
+    f.raw.set_blob_state(&source, "deleting").await;
+    assert!(matches!(
+        f.store.attach_part(part("up3", 1, existing())).await,
+        Err(storage_core::StorageError::BlobUnavailable { .. })
+    ));
+    assert!(f.store.list_parts("up3", 0, 10).await.unwrap().is_empty());
 }
 
 async fn bucket_delete_requires_empty_bucket(backend: Backend) {
@@ -1019,6 +1483,88 @@ async fn health_passports_drive_the_scrub_order(backend: Backend) {
             is_latest: true,
         }]
     );
+}
+
+async fn version_health_aggregates_segments_and_copies(backend: Backend) {
+    use storage_core::ports::{Location, LocationState};
+
+    let f = fixture(&backend).await;
+    let a = f.pending_blob().await;
+    let b = f.pending_blob().await;
+    f.store
+        .commit_version(f.commit(
+            "multi",
+            vec![
+                SegmentSource::Pending(a.clone()),
+                SegmentSource::Pending(b.clone()),
+            ],
+        ))
+        .await
+        .unwrap();
+    let seq = f
+        .store
+        .get_version(&f.bucket.id, "multi", None)
+        .await
+        .unwrap()
+        .unwrap()
+        .seq;
+
+    // No copy recorded yet (a standalone node before adoption).
+    let facts = f.store.version_health(seq).await.unwrap();
+    assert_eq!((facts.blobs, facts.never_verified), (2, 0));
+    assert!(facts.oldest_verified.is_some(), "verified on write");
+    assert_eq!((facts.min_ok_copies, facts.max_copies), (0, 0));
+    assert!(facts.locations.is_empty());
+
+    let n1 = Location::Node("n1".into());
+    let n2 = Location::Node("n2".into());
+    let archive = Location::Backend("bk1".into());
+    for (blob, location, state) in [
+        (&a, &n1, LocationState::Ok),
+        (&b, &n1, LocationState::Ok),
+        (&a, &n2, LocationState::Damaged),
+        (&a, &archive, LocationState::Ok),
+    ] {
+        f.store.put_location(blob, location, state).await.unwrap();
+    }
+    let long_ago = Utc::now() - Duration::days(30);
+    f.store
+        .set_blob_health(&b, BlobHealthState::Healthy, long_ago)
+        .await
+        .unwrap();
+    f.store
+        .mark_location_verified(&b, &n1, LocationState::Ok, long_ago)
+        .await
+        .unwrap();
+
+    let facts = f.store.version_health(seq).await.unwrap();
+    assert_eq!(facts.blobs, 2);
+    assert_eq!(
+        facts.oldest_verified.map(|t| t.timestamp()),
+        Some(long_ago.timestamp())
+    );
+    // `a`: two good copies (n1, archive) and a damaged one; `b`: one.
+    assert_eq!((facts.min_ok_copies, facts.max_copies), (1, 3));
+    let at = |l: &Location| {
+        facts
+            .locations
+            .iter()
+            .find(|h| &h.location == l)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(facts.locations.len(), 3);
+    assert_eq!((at(&n1).blobs, at(&n1).damaged), (2, 0));
+    assert_eq!(
+        at(&n1).oldest_verified.map(|t| t.timestamp()),
+        Some(long_ago.timestamp())
+    );
+    assert_eq!((at(&n2).blobs, at(&n2).damaged), (1, 1));
+    assert_eq!((at(&archive).blobs, at(&archive).damaged), (1, 0));
+
+    // An unknown version has no facts.
+    let none = f.store.version_health(i64::MAX).await.unwrap();
+    assert_eq!(none, storage_core::ports::VersionHealthFacts::default());
 }
 
 async fn journal_inserts_are_group_committed_and_isolated(backend: Backend) {
@@ -1659,6 +2205,124 @@ async fn placement_registry(backend: Backend) {
     assert!(store.blob_locations(&a).await.unwrap().is_empty());
 }
 
+/// Erasure-coded blobs: layout, shard locations, verification order,
+/// paging, adoption and cascade on purge (migration 0014).
+async fn erasure_registry(backend: Backend) {
+    use storage_core::StorageError;
+    use storage_core::ports::{ErasureLayout, Location, LocationState};
+
+    let (store, raw) = open_store(&backend).await;
+    let store = store.as_ref();
+    let coded = active_blob(store, 3000).await;
+    let plain = active_blob(store, 10).await;
+    let layout = ErasureLayout {
+        data_shards: 4,
+        parity_shards: 2,
+        cell_size: 1024,
+        stored_size: 3000,
+    };
+    assert_eq!(layout.stripes(), 1);
+    assert_eq!(store.erasure_layout(&coded).await.unwrap(), None);
+    // A shard needs its layout first.
+    let n1 = Location::Node("n1".into());
+    let n2 = Location::Node("n2".into());
+    let err = store
+        .put_shard(&coded, 0, &n1, LocationState::Ok)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, StorageError::BlobUnavailable { .. }),
+        "{err:?}"
+    );
+    store.put_erasure_layout(&coded, &layout).await.unwrap();
+    store.put_erasure_layout(&coded, &layout).await.unwrap(); // idempotent
+    let other = ErasureLayout {
+        parity_shards: 3,
+        ..layout
+    };
+    assert!(store.put_erasure_layout(&coded, &other).await.is_err());
+    assert_eq!(store.erasure_layout(&coded).await.unwrap(), Some(layout));
+    let err = store
+        .put_erasure_layout(&BlobId::generate(), &layout)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, StorageError::BlobUnavailable { .. }),
+        "{err:?}"
+    );
+
+    for shard in 0..6u16 {
+        let at = if shard % 2 == 0 { &n1 } else { &n2 };
+        store
+            .put_shard(&coded, shard, at, LocationState::Ok)
+            .await
+            .unwrap();
+    }
+    // A shard moving: briefly on two nodes; re-recording keeps one row.
+    store
+        .put_shard(&coded, 0, &n2, LocationState::Ok)
+        .await
+        .unwrap();
+    store
+        .put_shard(&coded, 0, &n2, LocationState::Damaged)
+        .await
+        .unwrap();
+    let shards = store.blob_shards(&coded).await.unwrap();
+    assert_eq!(shards.len(), 7);
+    assert_eq!((shards[0].shard, &shards[0].location), (0, &n1));
+    assert_eq!(shards[1].state, LocationState::Damaged);
+    assert!(store.remove_shard(&coded, 0, &n2).await.unwrap());
+    assert!(!store.remove_shard(&coded, 0, &n2).await.unwrap());
+
+    // Verification order per location: never verified first.
+    store
+        .mark_shard_verified(&coded, 0, &n1, LocationState::Ok, Utc::now())
+        .await
+        .unwrap();
+    let due = store
+        .shard_verify_candidates(&n1, Utc::now() - Duration::hours(1), 10)
+        .await
+        .unwrap();
+    let mut due_shards: Vec<u16> = due.iter().map(|c| c.shard).collect();
+    due_shards.sort();
+    assert_eq!(due_shards, vec![2, 4]);
+    assert_eq!(due[0].layout, layout);
+    assert_eq!(due[0].blob.id, coded);
+    let due = store
+        .shard_verify_candidates(&n1, Utc::now() + Duration::seconds(1), 10)
+        .await
+        .unwrap();
+    assert_eq!(due.len(), 3);
+    assert_eq!(due.last().unwrap().shard, 0, "verified last");
+
+    // Paging over erasure-coded blobs only.
+    let page = store.erasure_blobs(None, 10).await.unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].blob.id, coded);
+    assert_eq!(page[0].shards.len(), 6);
+    assert!(
+        store
+            .erasure_blobs(Some(&coded), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Start-up adoption never gives a coded blob a full copy.
+    assert_eq!(store.adopt_unlocated_blobs(&n1).await.unwrap(), 1);
+    assert!(store.blob_locations(&coded).await.unwrap().is_empty());
+    assert_eq!(store.blob_locations(&plain).await.unwrap().len(), 1);
+
+    // Layout and shards go with their blob.
+    raw.set_blob_state(&coded, "deleting").await;
+    store
+        .purge_blobs(std::slice::from_ref(&coded))
+        .await
+        .unwrap();
+    assert!(store.blob_shards(&coded).await.unwrap().is_empty());
+    assert_eq!(store.erasure_layout(&coded).await.unwrap(), None);
+}
+
 /// Nodes racing for one lease: exactly one holds it.
 async fn leases_have_one_holder_under_contention(backend: Backend) {
     let (store, _raw) = open_store(&backend).await;
@@ -1914,4 +2578,211 @@ async fn full_text_and_vectors(backend: Backend) {
     let stats = store.search_index_stats(None).await.unwrap();
     assert_eq!(stats.embedded, 0);
     assert_eq!(stats.documents, 4 + u64::from(folds));
+}
+
+/// Deterministic vectors around a few centres (16 dimensions).
+fn test_vector(seed: u64) -> Vec<f32> {
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut next = || {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32 - 0.5
+    };
+    let centre = seed % 8;
+    let mut v: Vec<f32> = (0..16)
+        .map(|i| if i as u64 % 8 == centre { 2.0 } else { 0.0 } + next())
+        .collect();
+    storage_core::search::normalize(&mut v);
+    v
+}
+
+fn vector_doc(
+    tenant: &str,
+    bucket: &str,
+    key: &str,
+    seq: i64,
+) -> storage_core::ports::SearchDocument {
+    let mut doc = search_doc(bucket, key, seq, "text");
+    doc.tenant_id = TenantId::from_raw(tenant);
+    doc
+}
+
+fn vector_filter(tenant: &str, buckets: &[&str]) -> storage_core::ports::SearchFilter {
+    let mut f = filter(buckets);
+    f.tenant_id = TenantId::from_raw(tenant);
+    f
+}
+
+/// Exact top `k` keys of a filter (the reference for the graph).
+async fn exact_keys(
+    store: &Arc<dyn MetadataStore>,
+    f: &storage_core::ports::SearchFilter,
+    q: &[f32],
+    k: usize,
+) -> Vec<String> {
+    let mut scored: Vec<(f32, String)> = store
+        .vector_candidates(f, "m", 100_000)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|c| (storage_core::search::cosine(q, &c.vector), c.hit.key))
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored.into_iter().take(k).map(|(_, key)| key).collect()
+}
+
+async fn vector_index_follows_the_store(backend: Backend) {
+    use storage_core::ann::{AnnConfig, VectorIndexes};
+    let (store, _raw) = open_store(&backend).await;
+    // Tenant A: 240 vectors in two buckets and 10 in a small one; tenant B
+    // holds the very same vectors under its own buckets.
+    for (tenant, prefix) in [("ten_a", "a"), ("ten_b", "b")] {
+        for i in 0..250u64 {
+            let bucket = match i {
+                0..120 => format!("{prefix}1"),
+                120..240 => format!("{prefix}2"),
+                _ => format!("{prefix}3"),
+            };
+            store
+                .upsert_search_document(
+                    &vector_doc(tenant, &bucket, &format!("k/{i:03}"), 1),
+                    Some(("m", &test_vector(i))),
+                )
+                .await
+                .unwrap();
+        }
+    }
+    let config = AnnConfig {
+        threshold: 100,
+        check_interval: std::time::Duration::ZERO,
+        ..AnnConfig::default()
+    };
+    let ann = VectorIndexes::new(config.clone(), store.clone());
+    let fa = vector_filter("ten_a", &["a1", "a2", "a3"]);
+    let q = test_vector(1_000_003);
+
+    // The first query schedules the build and is answered exactly.
+    assert!(ann.search(&fa, "m", &q, 10).await.unwrap().is_none());
+    ann.settle().await;
+    let hits = ann.search(&fa, "m", &q, 10).await.unwrap().expect("graph");
+    let keys: Vec<String> = hits.iter().map(|h| h.key.clone()).collect();
+    let exact = exact_keys(&store, &fa, &q, 10).await;
+    let overlap = keys.iter().filter(|k| exact.contains(k)).count();
+    assert!(overlap >= 9, "{keys:?} vs {exact:?}");
+    assert!(hits.windows(2).all(|w| w[0].score >= w[1].score));
+    assert!(
+        hits.iter()
+            .all(|h| ["a1", "a2", "a3"].contains(&h.bucket_id.as_str()))
+    );
+
+    // Tenant isolation: tenant B's graph never proposes A's documents, even
+    // for a filter naming A's buckets (no graph match → exact → nothing).
+    let fb = vector_filter("ten_b", &["b1", "b2"]);
+    ann.search(&fb, "m", &q, 10).await.unwrap();
+    ann.settle().await;
+    let hits = ann.search(&fb, "m", &q, 10).await.unwrap().expect("graph");
+    assert_eq!(hits.len(), 10);
+    assert!(
+        hits.iter()
+            .all(|h| ["b1", "b2"].contains(&h.bucket_id.as_str()))
+    );
+    let foreign = vector_filter("ten_b", &["a1", "a2"]);
+    assert!(ann.search(&foreign, "m", &q, 10).await.unwrap().is_none());
+    assert!(
+        store
+            .vector_candidates(&foreign, "m", 100)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Bucket filter inside the graph; prefix filter on the re-read rows.
+    let a2 = vector_filter("ten_a", &["a2"]);
+    let hits = ann.search(&a2, "m", &q, 10).await.unwrap().expect("graph");
+    assert_eq!(hits.len(), 10);
+    assert!(hits.iter().all(|h| h.bucket_id.as_str() == "a2"));
+    let mut prefixed = fa.clone();
+    prefixed.prefix = Some("k/2".into());
+    let hits = ann
+        .search(&prefixed, "m", &q, 10)
+        .await
+        .unwrap()
+        .expect("graph");
+    assert!(!hits.is_empty() && hits.iter().all(|h| h.key.starts_with("k/2")));
+
+    // Threshold switching: the small bucket (10 vectors) is searched exactly.
+    let a3 = vector_filter("ten_a", &["a3"]);
+    assert!(ann.search(&a3, "m", &q, 10).await.unwrap().is_none());
+
+    // Deletes are never returned; new and re-embedded documents are found.
+    let top = ann.search(&fa, "m", &q, 3).await.unwrap().expect("graph");
+    for hit in &top {
+        store
+            .delete_search_document(&hit.bucket_id, &hit.key)
+            .await
+            .unwrap();
+    }
+    let hits = ann.search(&fa, "m", &q, 10).await.unwrap().expect("graph");
+    assert_eq!(hits.len(), 10);
+    assert!(hits.iter().all(|h| top.iter().all(|t| t.key != h.key)));
+    store
+        .upsert_search_document(&vector_doc("ten_a", "a1", "new", 1), Some(("m", &q)))
+        .await
+        .unwrap();
+    store
+        .upsert_search_document(&vector_doc("ten_a", "a2", "k/200", 2), Some(("m", &q)))
+        .await
+        .unwrap();
+    let hits = ann.search(&fa, "m", &q, 10).await.unwrap().expect("graph");
+    let first: Vec<&str> = hits[..2].iter().map(|h| h.key.as_str()).collect();
+    assert!(
+        first.contains(&"new") && first.contains(&"k/200"),
+        "{first:?}"
+    );
+    assert!((hits[0].score - 1.0).abs() < 1e-5);
+
+    // A restart rebuilds the graph from the stored vectors.
+    ann.settle().await;
+    let restarted = VectorIndexes::new(config.clone(), store.clone());
+    assert_eq!(restarted.warm("m").await.unwrap(), 2);
+    let again = restarted
+        .search(&fa, "m", &q, 10)
+        .await
+        .unwrap()
+        .expect("graph");
+    let before: Vec<&str> = hits.iter().map(|h| h.key.as_str()).collect();
+    let after: Vec<&str> = again.iter().map(|h| h.key.as_str()).collect();
+    assert!(
+        after.iter().filter(|k| before.contains(k)).count() >= 9,
+        "{before:?} vs {after:?}"
+    );
+    let stats = restarted.stats();
+    assert_eq!(stats.len(), 2);
+    assert!(stats.iter().all(|s| s.state == "ready" && s.vectors >= 240));
+    assert!(restarted.used_bytes() > 0);
+
+    // Shrinking well below the threshold drops the graph (exact search).
+    for i in 0..250u64 {
+        let bucket = match i {
+            0..120 => "a1",
+            120..240 => "a2",
+            _ => "a3",
+        };
+        store
+            .delete_search_document(&BucketId::from_raw(bucket), &format!("k/{i:03}"))
+            .await
+            .unwrap();
+    }
+    assert!(restarted.search(&fa, "m", &q, 10).await.unwrap().is_none());
+    restarted.settle().await;
+    assert!(restarted.search(&fa, "m", &q, 10).await.unwrap().is_none());
+    assert_eq!(
+        store
+            .vector_count(&TenantId::from_raw("ten_a"), "m")
+            .await
+            .unwrap(),
+        1
+    );
 }

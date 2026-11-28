@@ -5,6 +5,7 @@
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Uri};
 use storage_core::bucket::cors::{CorsConfiguration, CorsRule};
 use storage_core::bucket::lifecycle::LifecycleConfiguration;
+use storage_core::storage_class::StorageClasses;
 
 use crate::handlers::lifecycle::convert_rule;
 use crate::request::{Operation, Target};
@@ -40,18 +41,30 @@ pub fn xml_bodies(data: &[u8]) {
     if let Ok(document) = xml::parse::<xml::LifecycleConfigurationXml>(data) {
         let rules: Result<Vec<_>, _> = document.rules.into_iter().map(convert_rule).collect();
         if let Ok(rules) = rules {
-            let _ = LifecycleConfiguration { rules }.validate();
+            let config = LifecycleConfiguration { rules };
+            if config.validate().is_ok() {
+                // Transition targets against the default and the strictest
+                // storage-class configuration.
+                let _ = config.check_storage_classes(&StorageClasses::default());
+                let _ = config.check_storage_classes(&StorageClasses::standard_only());
+            }
         }
     }
 }
 
-/// Request routing: a path-style URI with query string, a method and
-/// headers, as `Target::parse` and `Operation::identify` see them.
+/// Request routing: a URI with query string, a method and headers
+/// (including `Host`, for virtual-hosted style), as `Target::from_request`
+/// and `Operation::identify` see them.
 pub fn request_target(method: &[u8], uri: &str, headers: &HeaderMap) {
     let Ok(uri) = uri.parse::<Uri>() else {
         return;
     };
-    let Ok(target) = Target::parse(&uri) else {
+    let domains = ["s3.example.com".to_owned(), "localhost".to_owned()];
+    if let Some(host) = crate::request::request_host(&uri, headers) {
+        let _ = crate::request::virtual_host_bucket(host, &domains);
+        let _ = crate::request::normalize_virtual_host_domain(host);
+    }
+    let Ok(target) = Target::from_request(&uri, headers, &domains) else {
         return;
     };
     let method = Method::from_bytes(method).unwrap_or(Method::GET);
@@ -68,6 +81,7 @@ pub fn request_headers(headers: &HeaderMap) {
     }
     let _ = headers::read_conditions(headers);
     let _ = headers::copy_source_conditions(headers);
+    let _ = headers::copy_source_range(headers);
     let _ = headers::write_precondition(headers);
     let _ = headers::object_attributes(headers);
     let _ = headers::tagging_header(headers);

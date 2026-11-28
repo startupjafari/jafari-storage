@@ -4,12 +4,13 @@
 //!
 //! 1. a bucket-scoped key may only touch its buckets (hard boundary),
 //! 2. an explicit `Deny` in the bucket policy refuses the request,
-//! 3. an `Allow` in the bucket policy, or the key's role, permits it,
+//! 3. an `Allow` in the bucket policy, the key's role, or a role bound to
+//!    the key (RBAC, possibly scoped to a bucket and key prefix) permits it,
 //! 4. otherwise the request is refused.
 //!
 //! Anonymous (unsigned) requests have no role, so only a policy `Allow` for
 //! `Principal: "*"` lets them through. Managing the policy itself is decided
-//! by the role alone: owners can always read, replace or delete it (no
+//! by the roles alone: owners can always read, replace or delete it (no
 //! lock-out), and a policy can never hand policy management to anyone else.
 
 use std::collections::HashMap;
@@ -17,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use storage_auth::bucket_policy::{BucketPolicy, Decision, RequestFacts, resource_arn};
-use storage_auth::policy::role_allows;
+use storage_auth::rbac::S3Target;
 use storage_auth::{Principal, S3Action};
 use storage_core::StorageError;
 use storage_core::types::Bucket;
@@ -147,7 +148,16 @@ pub async fn authorize(
         }
         .into());
     }
-    let role_grants = principal.is_some_and(|p| role_allows(p.role, action));
+    let role_grants = principal.is_some_and(|p| {
+        p.allows(
+            action,
+            S3Target {
+                bucket,
+                key: key.filter(|_| action.is_object_level()),
+                list_prefix: ctx.query().get("prefix"),
+            },
+        )
+    });
     if action.is_policy_management() {
         return if role_grants {
             Ok(access)

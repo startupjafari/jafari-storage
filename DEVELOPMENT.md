@@ -34,6 +34,19 @@ docker exec -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN=dev-root-token ja
 JAFARI_TEST_VAULT_ADDR=http://127.0.0.1:18200 JAFARI_TEST_VAULT_TOKEN=dev-root-token cargo test --workspace
 ```
 
+The AWS KMS and Google Cloud KMS providers are tested against in-process
+emulations of their APIs (and of STS, the container endpoint, IMDSv2, the
+OAuth token endpoint and the metadata server), so `cargo test -p
+storage-kms` needs nothing else. The AWS provider is also tested against
+LocalStack (provider unit test and the end-to-end test in `at_rest.rs`) when
+`JAFARI_TEST_AWS_KMS_ENDPOINT` is set:
+
+```bash
+docker run -d --name jafari-localstack -p 14566:4566 -e SERVICES=kms localstack/localstack:4.9
+JAFARI_TEST_AWS_KMS_ENDPOINT=http://127.0.0.1:14566 cargo test -p storage-kms against_localstack
+JAFARI_TEST_AWS_KMS_ENDPOINT=http://127.0.0.1:14566 cargo test -p s3-compatibility-tests --test at_rest aws_kms
+```
+
 ### PostgreSQL and clusters
 
 The metadata invariant tests, the whole S3 suite and the multi-node cluster
@@ -48,7 +61,10 @@ JAFARI_TEST_POSTGRES_URL=postgres://postgres:jafari@127.0.0.1:15432/postgres car
 
 `crates/storage-cluster/tests/cluster.rs` exercises replication,
 self-healing, failover and draining with three in-process nodes and needs
-no PostgreSQL.
+no PostgreSQL. `crates/storage-cluster/tests/erasure.rs` does the same for
+erasure coding (`ec:4+2` over eight nodes in four zones: degraded and
+range reads, corrupt shards, repair, draining, write quorum) on SQLite,
+and again on PostgreSQL when `JAFARI_TEST_POSTGRES_URL` is set.
 
 ### Console
 
@@ -68,6 +84,32 @@ commands; when changing the chunker, regenerate `sdks/cdc-vectors.json`
 with `cargo test -p jafari-sdk -- --ignored write_vectors` and run every
 SDK's tests.
 
+### Helm chart and Kubernetes manifests
+
+`deployments/helm/jafari-storage` is the Helm chart,
+`deployments/kubernetes` a plain kustomize base for one node. With
+[helm](https://helm.sh) (3.x or 4.x) and
+[kubeconform](https://github.com/yannh/kubeconform) on `PATH` (plus
+`kubectl` or `kustomize` for the plain manifests):
+
+```bash
+scripts/helm-check.sh                       # what CI runs (job "helm")
+helm lint --strict deployments/helm/jafari-storage -f deployments/helm/jafari-storage/ci/cluster-values.yaml
+helm template storage deployments/helm/jafari-storage -f deployments/helm/jafari-storage/ci/tracing-values.yaml \
+  -s templates/configmap.yaml               # inspect the rendered config.toml
+```
+
+`scripts/helm-check.sh` lints and renders the defaults and every
+`deployments/helm/jafari-storage/ci/*-values.yaml`, validates the output
+with `kubeconform -strict` (the ServiceMonitor against the CRDs catalog),
+checks that invalid combinations (replicaCount > 1 without clustering,
+clustering without PostgreSQL, ...) fail with their message, and validates
+`kubectl kustomize deployments/kubernetes`. The chart renders `config.toml`
+from `values.config`, whose keys mirror `config/default.toml`: when you add,
+rename or remove a config key, check the chart's `values.yaml`,
+`values.schema.json` and the managed/secret key lists in
+`templates/_helpers.tpl` (the server rejects unknown keys).
+
 ## Where things live
 
 | Change | Crate |
@@ -83,6 +125,8 @@ SDK's tests.
 | Metadata table or query | both `storage-metadata/migrations/{sqlite,postgres}/NNNN_*.sql` and both implementations, tested on both |
 | Placement, cluster, backends | `storage-cluster` (+ `storage-backends`, `storage-cache`) |
 | Admin endpoint used by the console | `storage-api/src/admin*.rs` + `console/src` |
+| Permission of a new admin route or S3 action (RBAC) | `required()` in `storage-api/src/admin_auth.rs`, the vocabulary in `storage-auth/src/rbac.rs` (and the built-in roles in a new migration if they should grant it) |
+| Tracing: exporter, propagation, span attributes | `storage-telemetry` (+ `storage-api/src/trace.rs` for request spans) |
 
 Migrations are append-only: never edit a migration that has been released.
 
@@ -103,7 +147,9 @@ Migrations are append-only: never edit a migration that has been released.
 
 1. Bump `version` in `[workspace.package]` (`Cargo.toml`), the `VERSION` default
    in `deployments/docker/Dockerfile` and the image tag in
-   `deployments/compose/docker-compose.yml`; move the `[Unreleased]` notes in
+   `deployments/compose/docker-compose.yml`, `appVersion` (and `version`) in
+   `deployments/helm/jafari-storage/Chart.yaml` and the image tags in
+   `deployments/kubernetes/`; move the `[Unreleased]` notes in
    `CHANGELOG.md` under the new version with the date.
 2. Run what CI runs: `cargo fmt --all --check`,
    `cargo clippy --workspace --all-targets --locked -- -D warnings`,
@@ -118,6 +164,18 @@ Migrations are append-only: never edit a migration that has been released.
    then `docker push` both tags (needs `docker login ghcr.io` with a token that has
    `write:packages`).
 
+### SDK releases
+
+The SDKs are released separately from the server, one tag per SDK
+(`sdk-rust-vX.Y.Z`, `sdk-js-vX.Y.Z`, `sdk-python-vX.Y.Z`,
+`sdk-kotlin-vX.Y.Z`, `sdks/go/vX.Y.Z`); `.github/workflows/sdk-release.yml`
+verifies, tests, packs and publishes. The Swift SDK follows the server's
+`vX.Y.Z` tags (SwiftPM reads the root `Package.swift`). The registry
+credentials the owner must create — `CARGO_REGISTRY_TOKEN`, npm and PyPI
+trusted publishers (or `NPM_TOKEN`), `MAVEN_CENTRAL_USERNAME`,
+`MAVEN_CENTRAL_PASSWORD`, `SIGNING_KEY`, `SIGNING_KEY_PASSWORD` — and the
+local dry runs are listed in [sdks/README.md](sdks/README.md#releasing).
+
 ## Fuzzing
 
 Fuzz targets live in `fuzz/` (their own workspace, built with nightly and
@@ -129,7 +187,7 @@ feed untrusted bytes through the same parsers a request takes:
 | `sigv4_parse` | `Authorization` header and presigned query parsing, canonical request + verification |
 | `aws_chunked` | `aws-chunked` decoding (unsigned, signed, trailers) with arbitrary read splits |
 | `xml_bodies` | every XML request document, plus CORS/lifecycle conversion and validation |
-| `request_headers` | routing (`Target::parse`, `Operation::identify`), ranges, conditional and metadata headers |
+| `request_headers` | routing (`Target::from_request`: path and virtual-hosted style via `Host`, `Operation::identify`), ranges, copy-source ranges, conditional and metadata headers |
 | `bucket_policy` | bucket policy parsing and evaluation |
 | `post_policy` | browser POST policy decoding, conditions and signature fields |
 
@@ -157,6 +215,15 @@ cargo bench -p storage-checksum --bench checksums   # BLAKE3, MD5, SHA-256, CRC 
 cargo bench -p storage-auth --bench auth            # SigV4 verify, aws-chunked decode, policy evaluation
 cargo bench -p storage-engine --bench blobs         # blob write (strict/relaxed) and verified read
 cargo bench -p storage-metadata --bench metadata    # put path, group commit vs one fsync per upload
+cargo bench -p storage-metadata --bench ann         # semantic search: exact vs HNSW at 10k/100k vectors
+```
+
+The CDC profile harness compares chunking profiles on generated corpora
+(dedup of a second version, chunk counts, chunking speed):
+
+```bash
+benchmarks/cdc/make-corpora.sh /tmp/corpora
+cargo run --release -p jafari-sdk --example cdc_profiles -- /tmp/corpora
 ```
 
 Load tests use [k6](https://k6.io) against a fresh release build (k6 runs
@@ -181,6 +248,19 @@ s3 = boto3.client("s3", endpoint_url="http://127.0.0.1:9000", region_name="us-ea
                   config=Config(signature_version="s3v4", s3={"addressing_style": "path"}))
 s3.create_bucket(Bucket="dev")
 ```
+
+Tracing: a throwaway Jaeger accepts OTLP on both transports and shows the
+spans (UI on http://127.0.0.1:16686):
+
+```bash
+docker run -d --rm --name jafari-jaeger -p 4317:4317 -p 4318:4318 -p 16686:16686 jaegertracing/all-in-one:1.62.0
+JAFARI_TELEMETRY__ENABLED=true JAFARI_TELEMETRY__ENDPOINT=http://127.0.0.1:4318 \
+  cargo run -- --config config/development.toml serve     # or PROTOCOL=grpc with :4317
+```
+
+Span assertions in tests use `opentelemetry_sdk`'s `InMemorySpanExporter`
+with `storage_telemetry::Telemetry::from_provider` (see
+`crates/storage-api/src/trace.rs`).
 
 Useful while debugging: `RUST_LOG=debug,sqlx=warn` (SigV4 mismatches log
 the canonical request at debug level), `curl -s localhost:9001/metrics`, and

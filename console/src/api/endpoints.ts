@@ -5,6 +5,8 @@ import type {
   AccessKey,
   AuditOutcome,
   AuditPage,
+  AuthConfig,
+  BindingsPage,
   Backend,
   BackendCheck,
   Bucket,
@@ -20,6 +22,14 @@ import type {
   JobsPage,
   LifecycleReport,
   Migration,
+  PermissionInput,
+  PrincipalKind,
+  RbacRole,
+  RbacVocabulary,
+  RoleBinding,
+  RolesPage,
+  Session,
+  WhoAmI,
   MigrationAction,
   MigrationMode,
   NewBackend,
@@ -45,6 +55,16 @@ const V1 = '/admin/v1';
 const seg = encodeURIComponent;
 
 export const api = {
+  // ---- sign-in and identity
+  /** How this node lets people sign in; needs no token. */
+  authConfig: () => request<AuthConfig>(`${V1}/auth/config`, { noSignOutOn401: true }),
+  /** Exchange the one-time code of an OIDC sign-in for a session token. */
+  createSession: (code: string) =>
+    request<Session>(`${V1}/auth/session`, { method: 'POST', json: { code }, noSignOutOn401: true }),
+  whoami: () => request<WhoAmI>(`${V1}/auth/whoami`),
+  /** Ends an OIDC session on the server; with the admin token it changes nothing. */
+  logout: () => request<void>(`${V1}/auth/logout`, { method: 'POST', noSignOutOn401: true }),
+
   // ---- overview
   info: (token?: string) =>
     request<Info>(`${V1}/info`, token ? { token, noSignOutOn401: true } : {}),
@@ -91,6 +111,27 @@ export const api = {
   setAccessKeyStatus: (id: string, status: 'active' | 'disabled') =>
     request<void>(`${V1}/access-keys/${seg(id)}`, { method: 'PATCH', json: { status } }),
   deleteAccessKey: (id: string) => request<void>(`${V1}/access-keys/${seg(id)}`, { method: 'DELETE' }),
+
+  // ---- roles and bindings
+  rbacActions: () => request<RbacVocabulary>(`${V1}/rbac/actions`),
+  roles: (params: { after?: string; limit?: number } = {}) =>
+    request<RolesPage>(`${V1}/roles`, { query: { ...params } }),
+  role: (name: string) => request<RbacRole>(`${V1}/roles/${seg(name)}`),
+  createRole: (body: { name: string; description?: string; permissions: PermissionInput[] }) =>
+    request<RbacRole>(`${V1}/roles`, { method: 'POST', json: body }),
+  updateRole: (name: string, body: { description?: string; permissions: PermissionInput[] }) =>
+    request<RbacRole>(`${V1}/roles/${seg(name)}`, { method: 'PUT', json: body }),
+  deleteRole: (name: string) => request<void>(`${V1}/roles/${seg(name)}`, { method: 'DELETE' }),
+  bindings: (params: {
+    role?: string;
+    principalKind?: PrincipalKind;
+    principalId?: string;
+    after?: number;
+    limit?: number;
+  }) => request<BindingsPage>(`${V1}/bindings`, { query: { ...params } }),
+  createBinding: (body: { role: string; principalKind: PrincipalKind; principalId: string }) =>
+    request<RoleBinding>(`${V1}/bindings`, { method: 'POST', json: body }),
+  deleteBinding: (id: number) => request<void>(`${V1}/bindings/${id}`, { method: 'DELETE' }),
 
   // ---- audit
   audit: (params: {
@@ -160,6 +201,11 @@ export const api = {
 
 /** Query keys, grouped so a mutation can invalidate a whole area. */
 export const keys = {
+  whoami: ['whoami'] as const,
+  rbacActions: ['rbac-actions'] as const,
+  roles: ['roles'] as const,
+  bindings: (filters: unknown) => ['bindings', filters] as const,
+  bindingsAll: ['bindings'] as const,
   info: ['info'] as const,
   usage: ['usage'] as const,
   governor: ['governor'] as const,

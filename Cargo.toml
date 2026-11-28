@@ -14,6 +14,7 @@ members = [
     "crates/storage-cache",
     "crates/storage-backends",
     "crates/storage-cluster",
+    "crates/storage-telemetry",
     "services/storage-server",
     "tests/s3-compatibility",
     "sdks/rust",
@@ -39,6 +40,7 @@ storage-engine = { path = "crates/storage-engine" }
 storage-cache = { path = "crates/storage-cache" }
 storage-backends = { path = "crates/storage-backends" }
 storage-cluster = { path = "crates/storage-cluster" }
+storage-telemetry = { path = "crates/storage-telemetry" }
 storage-metadata = { path = "crates/storage-metadata" }
 storage-auth = { path = "crates/storage-auth" }
 storage-s3 = { path = "crates/storage-s3" }
@@ -74,12 +76,19 @@ figment = { version = "0.10.19", features = ["toml", "env"] }
 # Storage
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "postgres", "migrate", "macros"] }
 fs4 = { version = "1.1", features = ["sync"] }
+# Reed–Solomon erasure coding (GF(2^16), runtime SIMD detection, no unsafe in our code)
+reed-solomon-simd = "3.1"
 
 # Observability
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json", "fmt"] }
 metrics = "0.24.6"
 metrics-exporter-prometheus = { version = "0.18.3", default-features = false }
+# OpenTelemetry tracing export (OTLP over HTTP/protobuf or gRPC).
+opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace"] }
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client", "grpc-tonic", "tls-ring", "tls-roots"] }
+tracing-opentelemetry = { version = "0.34.0", default-features = false }
 
 # Errors, ids, time
 thiserror = "2.0"
@@ -102,6 +111,14 @@ crc32c = "0.6.9"
 crc64fast-nvme = "1.2"
 aes-gcm = "0.11"
 getrandom = "0.4"
+# RSA signatures for Google service-account tokens (already rustls' provider).
+ring = "0.17.14"
+zeroize = "1.8"
+# SigV4 for AWS KMS (the signer the S3 backend client uses).
+aws-sigv4 = "1.6"
+aws-credential-types = "1.3"
+# OpenID Connect ID tokens and JWKS (RustCrypto backend, no C toolchain).
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 zstd = { version = "0.13", default-features = false }
 percent-encoding = "2.3"
 
@@ -112,6 +129,8 @@ clap = { version = "4.6", features = ["derive", "env"] }
 tempfile = "3.27"
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support", "async_tokio"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+# Custom DNS resolution for the AWS SDK in tests (virtual-hosted-style buckets).
+aws-smithy-runtime-api = { version = "1.22", features = ["client"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

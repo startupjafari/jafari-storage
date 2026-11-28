@@ -1,0 +1,113 @@
+{{- $svc := .Values.service }}
+{{- $admin := .Values.adminService }}
+# Data plane: S3 + JTP.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "jafari-storage.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "jafari-storage.labels" . | nindent 4 }}
+    {{- with $svc.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with $svc.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ $svc.type }}
+  {{- if and (eq $svc.type "LoadBalancer") $svc.loadBalancerIP }}
+  loadBalancerIP: {{ $svc.loadBalancerIP }}
+  {{- end }}
+  {{- if and (eq $svc.type "LoadBalancer") $svc.loadBalancerSourceRanges }}
+  loadBalancerSourceRanges:
+    {{- toYaml $svc.loadBalancerSourceRanges | nindent 4 }}
+  {{- end }}
+  {{- if and (has $svc.type (list "LoadBalancer" "NodePort")) $svc.externalTrafficPolicy }}
+  externalTrafficPolicy: {{ $svc.externalTrafficPolicy }}
+  {{- end }}
+  {{- with $svc.sessionAffinity }}
+  sessionAffinity: {{ . }}
+  {{- end }}
+  selector:
+    {{- include "jafari-storage.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: s3
+      port: {{ $svc.port }}
+      targetPort: s3
+      protocol: TCP
+      appProtocol: {{ include "jafari-storage.s3Scheme" . }}
+      {{- if and (has $svc.type (list "LoadBalancer" "NodePort")) (not (kindIs "invalid" $svc.nodePort)) }}
+      nodePort: {{ $svc.nodePort }}
+      {{- end }}
+---
+# Control plane: health, metrics, admin API, console.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "jafari-storage.adminName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "jafari-storage.labels" . | nindent 4 }}
+    app.kubernetes.io/service: admin
+    {{- with $admin.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with $admin.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ $admin.type }}
+  {{- if and (eq $admin.type "LoadBalancer") $admin.loadBalancerSourceRanges }}
+  loadBalancerSourceRanges:
+    {{- toYaml $admin.loadBalancerSourceRanges | nindent 4 }}
+  {{- end }}
+  selector:
+    {{- include "jafari-storage.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: admin
+      port: {{ $admin.port }}
+      targetPort: admin
+      protocol: TCP
+      appProtocol: {{ include "jafari-storage.adminScheme" . }}
+      {{- if and (has $admin.type (list "LoadBalancer" "NodePort")) (not (kindIs "invalid" $admin.nodePort)) }}
+      nodePort: {{ $admin.nodePort }}
+      {{- end }}
+---
+# Stable per-pod DNS names (<pod>.<this service>.<namespace>.svc); not-ready
+# pods are published so cluster peers can reach each other during start-up.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "jafari-storage.headlessName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "jafari-storage.labels" . | nindent 4 }}
+  {{- with .Values.headlessService.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: ClusterIP
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "jafari-storage.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: s3
+      port: 9000
+      targetPort: s3
+      protocol: TCP
+    - name: admin
+      port: 9001
+      targetPort: admin
+      protocol: TCP
+    {{- if .Values.cluster.enabled }}
+    - name: cluster
+      port: 9100
+      targetPort: cluster
+      protocol: TCP
+      appProtocol: {{ include "jafari-storage.clusterScheme" . }}
+    {{- end }}

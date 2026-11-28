@@ -21,6 +21,12 @@ shutdown_grace_secs = 30
 # failed-authentication throttle). Never enable it without such a proxy:
 # clients could then choose their own address.
 trust_forwarded_for = false
+# Virtual-hosted-style S3 addressing: with "s3.example.com" listed,
+# http(s)://photos.s3.example.com/a.jpg is key "a.jpg" in bucket "photos"
+# (any port; the base domain itself stays path style). Needs a wildcard DNS
+# record (*.s3.example.com) and, for TLS, a wildcard certificate. Path style
+# (http(s)://host/bucket/key) always works. Empty: path style only.
+virtual_host_domains = []
 
 [server.tls]
 # Native TLS (rustls). HTTP/2 is negotiated through ALPN.
@@ -38,12 +44,50 @@ reload_interval_secs = 300
 # Control plane: /health/*, /metrics, /admin/v1/*. Keep it private.
 enabled = true
 listen = "127.0.0.1:9001"
-# token = ""            # set JAFARI_ADMIN__TOKEN (>= 16 chars); unset disables /admin/v1
+# Static admin token (JAFARI_ADMIN__TOKEN, >= 16 chars): every permission,
+# meant as break-glass once OIDC is set up. Unset it to allow OIDC sign-in
+# only; with neither a token nor OIDC, /admin/v1 is disabled.
+# token = ""
 # console_dir = "/usr/share/jafari-storage/console"   # built web console, served at /console/
 
 [admin.tls]
 # Same keys as [server.tls]; useful when the admin port is not on loopback.
 enabled = false
+
+[admin.oidc]
+# Sign-in to the admin API and console through an OpenID Connect provider
+# (Keycloak, Entra ID, Okta, Google, …): authorization code flow with PKCE,
+# the admin listener is the client and validates the ID token (JWKS from
+# discovery, iss/aud/exp/nbf/nonce). What a person may do comes from role
+# bindings (`oidc-user` by user claim, `oidc-group` by group, managed under
+# /admin/v1/bindings) and from group_roles below; without any role the
+# sign-in is refused. See SECURITY.md.
+enabled = false
+display_name = "Single sign-on"   # shown on the console's sign-in button
+# issuer = "https://id.example.com/realms/storage"   # exactly the tokens' `iss`; https (http only on loopback)
+# client_id = "jafari-storage-admin"
+# client_secret = ""     # confidential clients: JAFARI_ADMIN__OIDC__CLIENT_SECRET (public clients rely on PKCE)
+# Register this exact URL at the provider (the admin address as browsers see it):
+# redirect_url = "https://storage-admin.example.com/admin/v1/auth/oidc/callback"
+audiences = []           # accepted `aud` values; empty = client_id
+scopes = ["openid", "profile", "email"]
+user_claim = "sub"       # names the user in `oidc-user` bindings
+name_claim = "preferred_username"
+groups_claim = "groups"  # dotted path, e.g. "realm_access.roles"; "" = no groups
+algorithms = []          # accepted JWS algorithms; empty = RS256/384/512, PS256/384/512, ES256/384, EdDSA
+clock_skew_secs = 60     # leeway for exp / nbf
+session_ttl_secs = 3600  # admin session lifetime (60-43200); sessions live in this node's memory
+jwks_ttl_secs = 3600     # discovery and JWKS are refetched at least this often
+jwks_min_refresh_secs = 30   # an unknown key id refetches the JWKS at most this often
+timeout_secs = 10
+# ca_file = "/etc/ssl/private-ca.pem"   # extra CA certificates for the provider
+
+[admin.oidc.group_roles]
+# Group (from groups_claim) → roles its members get, on top of bindings.
+# Built-in roles: admin, operator, viewer, auditor (admin plane); owner,
+# read-write, read-only (data plane, used by access keys).
+# "storage-admins" = ["admin"]
+# "storage-auditors" = ["auditor"]
 
 [storage]
 data_dir = "./data"
@@ -98,6 +142,8 @@ credential_cache_ttl_secs = 30
 enabled = false
 provider = "local"        # local: KEKs in <data_dir>/keys/kek, sealed by the master key
                           # vault: HashiCorp Vault Transit ([encryption.vault])
+                          # aws:   AWS KMS ([encryption.aws])
+                          # gcp:   Google Cloud KMS ([encryption.gcp])
 rewrap_interval_secs = 3600   # re-wrap data keys of older KEKs in the background
 rewrap_batch = 10000
 
@@ -109,6 +155,39 @@ key = "jafari-storage"    # created (aes256-gcm96) if missing
 # namespace = ""          # Vault Enterprise
 # ca_file = "/etc/ssl/vault-ca.pem"
 timeout_secs = 10
+
+[encryption.aws]
+# Data keys are wrapped with Encrypt/Decrypt under this key, bound to their
+# blob by the encryption context {"jafari:blob": "<blob id>"}. Credentials
+# come from the standard AWS chain: AWS_ACCESS_KEY_ID/…, the shared profile,
+# web identity (EKS IRSA), the ECS/EKS Pod Identity container endpoint, then
+# the EC2 instance role (IMDSv2). Static keys here are a last resort.
+# key_id = "alias/jafari-storage"   # key id, key ARN, alias name or alias ARN
+# region = "eu-central-1"           # default AWS_REGION / AWS_DEFAULT_REGION
+# endpoint = "https://vpce-0123-abcd.kms.eu-central-1.vpce.amazonaws.com"  # VPC/FIPS endpoint, LocalStack
+# profile = "jafari"                # default AWS_PROFILE, then "default" (static keys only)
+# access_key_id = ""
+# secret_access_key = ""            # prefer JAFARI_ENCRYPTION__AWS__SECRET_ACCESS_KEY
+# session_token = ""                # prefer JAFARI_ENCRYPTION__AWS__SESSION_TOKEN
+# sts_endpoint = "https://sts.eu-central-1.amazonaws.com"   # web identity; default regional STS
+# ca_file = "/etc/ssl/proxy-ca.pem"
+timeout_secs = 10
+max_attempts = 4          # per request, on throttling and 5xx (jittered backoff)
+
+[encryption.gcp]
+# Data keys are wrapped with encrypt/decrypt under this key, bound to their
+# blob as additional authenticated data. Credentials: credentials_json or
+# credentials_file (service account key or gcloud user credentials), else
+# GOOGLE_APPLICATION_CREDENTIALS, the gcloud application-default file, then
+# the metadata server (GCE, GKE Workload Identity, Cloud Run).
+# key = "projects/acme/locations/europe-west3/keyRings/jafari/cryptoKeys/kek"
+# endpoint = "https://cloudkms.googleapis.com"   # or a regional / Private Service Connect endpoint
+# credentials_file = "/etc/jafari/gcp-kms-sa.json"
+# credentials_json = ""             # prefer JAFARI_ENCRYPTION__GCP__CREDENTIALS_JSON
+# metadata_endpoint = "http://metadata.google.internal"   # default GCE_METADATA_HOST
+# ca_file = "/etc/ssl/proxy-ca.pem"
+timeout_secs = 10
+max_attempts = 4
 
 [governor.transfer]
 max_concurrent_uploads = 128
@@ -157,7 +236,7 @@ outbox_poll_interval_ms = 1000
 outbox_retention_hours = 24
 # Delete audit log entries older than this; 0 = keep forever.
 audit_retention_days = 90
-# Apply bucket lifecycle rules (expiration, noncurrent versions, abandoned
+# Apply bucket lifecycle rules (expiration, transitions, noncurrent versions, abandoned
 # multipart uploads) this often; 0 = never. Preview with
 # `jafari-storage lifecycle <bucket>` or POST /admin/v1/buckets/<b>/lifecycle/run.
 lifecycle_interval_secs = 3600
@@ -207,6 +286,50 @@ level = "info"
 # pretty | json
 format = "pretty"
 
+[telemetry]
+# OpenTelemetry tracing export over OTLP: a span per S3/JTP/admin/cluster
+# request (method, route template, status, S3 operation and bucket — never
+# object keys, query strings or credentials) and per background job run,
+# W3C traceparent in and out. Off by default. Keys left unset fall back to
+# the standard OTEL_* variables, then to the OpenTelemetry defaults;
+# OTEL_SDK_DISABLED=true turns export off.
+enabled = false
+# Collector base URL; "/v1/traces" is appended for http/protobuf.
+# Default: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT (as is) or
+# OTEL_EXPORTER_OTLP_ENDPOINT, else http://localhost:4318 (4317 for grpc).
+# endpoint = "http://otel-collector:4318"
+# "http/protobuf" or "grpc". Default: OTEL_EXPORTER_OTLP_PROTOCOL, else http/protobuf.
+# protocol = "http/protobuf"
+# Default: OTEL_SERVICE_NAME, else "jafari-storage". service.instance.id is
+# cluster.node_id, service.version the server version.
+# service_name = "jafari-storage"
+# Share of new traces sampled (0.0-1.0). Parent-based: requests with a
+# traceparent follow the caller's decision. Default: OTEL_TRACES_SAMPLER /
+# OTEL_TRACES_SAMPLER_ARG, else every trace.
+# sample_ratio = 0.1
+# Export timeout. Default: OTEL_EXPORTER_OTLP_TIMEOUT, else 10 s.
+# timeout_secs = 10
+# Extra CA certificate (PEM) for an https collector (system roots are trusted).
+# ca_file = "/etc/ssl/otel-ca.pem"
+# Continue traces from a traceparent sent by S3/JTP clients (admin and
+# cluster requests always do). false: clients cannot join or force sampling.
+trust_client_context = true
+# Batch exporter: spans buffered (more are dropped), spans per export, delay
+# between exports. Defaults: OTEL_BSP_* variables, else 2048 / 512 / 5000 ms.
+# max_queue_size = 2048
+# max_export_batch_size = 512
+# scheduled_delay_ms = 5000
+
+[telemetry.headers]
+# Collector request headers / gRPC metadata. Values are secrets (redacted in
+# `jafari-storage config`): prefer JAFARI_TELEMETRY__HEADERS__<NAME> or
+# OTEL_EXPORTER_OTLP_HEADERS="authorization=Bearer%20…".
+# authorization = "Bearer …"
+
+[telemetry.resource_attributes]
+# Merged over OTEL_RESOURCE_ATTRIBUTES.
+# "deployment.environment.name" = "production"
+
 [bootstrap]
 # Owner key created on start if it does not exist (set via environment):
 #   JAFARI_BOOTSTRAP__ROOT_ACCESS_KEY / JAFARI_BOOTSTRAP__ROOT_SECRET_KEY
@@ -236,6 +359,24 @@ verify_batch = 200
 verify_max_age_hours = 168
 orphan_sweep_hours = 6
 orphan_grace_secs = 3600
+# Durability policy: "replicas" (`replicas` full copies) or "ec:K+M"
+# (Reed–Solomon: K data + M parity shards on K+M distinct nodes, spread
+# over zones; survives the loss of any M nodes at (K+M)/K storage).
+# `durability` applies to storage classes not listed in
+# [cluster.storage_classes]. Erasure coding needs at least K + write
+# extra live nodes to accept a write, and K+M to place every shard.
+durability = "replicas"
+erasure_min_bytes = 1048576   # smaller blobs stay replicated
+erasure_cell_kib = 256        # stripe = K cells; memory per write ≈ 2·(K+M) cells
+erasure_write_extra = 1       # shards beyond K stored before a write is acknowledged
+
+[cluster.storage_classes]
+# Per S3 storage class (x-amz-storage-class): HOW the class is stored in
+# the cluster. WHERE its data lives (local, off, a backend) is set in
+# [storage_classes] below; a class listed here must be accepted there.
+# e.g.:
+# STANDARD_IA = "ec:4+2"
+# GLACIER_IR = "ec:8+3"
 
 [cluster.tls]
 enabled = false
@@ -262,7 +403,41 @@ http_timeout_secs = 30
 max_content_bytes = 1048576   # text content read from objects up to this size
 reindex_on_start = true
 
+# Approximate nearest-neighbour (HNSW) graphs for semantic search over large
+# vector sets. In memory only, rebuilt from the stored vectors at start-up;
+# one graph per tenant and embedding model. Queries whose buckets hold fewer
+# than `threshold` vectors are scored exactly.
+[search.ann]
+enabled = true
+threshold = 10000             # vectors (1-100000)
+max_bytes = 1073741824        # all graphs together (≈ 1.7 KiB per 384-dim vector)
+m = 16                        # links per node (layer 0: 2m)
+ef_construction = 200
+ef_search = 128               # higher = better recall, slower queries
+rebuild_interval_secs = 21600 # full rebuild (purges deletions)
+
 [portable]
 migration_interval_secs = 10
 migration_budget_secs = 30
 backend_sweep_hours = 24      # 0 = never remove unaccounted backend objects
+# Lifecycle transitions / writes into storage classes kept on a backend:
+# queued data moves are worked on this often (0 = never), bounded per pass.
+tiering_interval_secs = 60
+tiering_batch = 200
+tiering_bytes_per_pass = 1073741824
+
+# S3 storage classes accepted besides STANDARD (always local), on writes
+# (x-amz-storage-class) and as lifecycle transition targets:
+#   "local"  a label; the data stays on this node / cluster
+#   "off"    refused with InvalidStorageClass
+#   <name>   a registered backend (Portable Objects): objects of the class
+#            have their data moved there and are read back transparently
+# Env: JAFARI_STORAGE_CLASSES__GLACIER=archive
+[storage_classes]
+REDUCED_REDUNDANCY = "local"
+STANDARD_IA = "local"
+INTELLIGENT_TIERING = "local"
+ONEZONE_IA = "local"
+GLACIER_IR = "local"
+GLACIER = "local"
+DEEP_ARCHIVE = "local"

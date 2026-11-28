@@ -209,21 +209,62 @@ async fn audit_key_created(rt: &Runtime, issued: &IssuedKey) {
         .await;
 }
 
-fn init_logging(config: &Config, serving: bool) {
+/// Logs to stderr and, when `[telemetry]` is enabled for `serve`, spans to
+/// an OTLP collector. Must run inside the Tokio runtime's context (gRPC)
+/// but not inside an async task.
+fn init_logging(
+    config: &Config,
+    serving: bool,
+) -> anyhow::Result<Option<storage_telemetry::Telemetry>> {
+    use tracing_subscriber::Layer as _;
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::util::SubscriberInitExt as _;
+
     let default = if serving {
         config.logging.level.as_str()
     } else {
         "warn"
     };
+    // The filter applies to log output only: a quieter log level must not
+    // silence trace export.
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default));
-    let builder = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr);
-    if config.logging.format == "json" {
-        builder.json().init();
+    let output = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
+    let output = if config.logging.format == "json" {
+        output.json().with_filter(filter).boxed()
     } else {
-        builder.init();
+        output.with_filter(filter).boxed()
+    };
+    let telemetry = if serving
+        && config.telemetry.enabled
+        && !storage_telemetry::disabled_by_env(|name| std::env::var(name).ok())
+    {
+        let settings = config
+            .telemetry
+            .settings(&config.cluster.node_id, storage_server::VERSION);
+        Some(storage_telemetry::Telemetry::init(&settings).context("telemetry")?)
+    } else {
+        None
+    };
+    let mut layers = vec![output];
+    if let Some(telemetry) = &telemetry {
+        layers.push(telemetry.layer().boxed());
     }
+    tracing_subscriber::registry().with(layers).init();
+    if let Some(target) = telemetry.as_ref().and_then(|t| t.target()) {
+        // Host only: a URL can carry credentials.
+        let host = target
+            .endpoint
+            .parse::<axum::http::Uri>()
+            .ok()
+            .and_then(|uri| uri.host().map(str::to_owned))
+            .unwrap_or_default();
+        tracing::info!(
+            protocol = target.protocol.as_str(),
+            collector = %host,
+            "exporting traces over OTLP"
+        );
+    }
+    Ok(telemetry)
 }
 
 fn main() -> ExitCode {
@@ -236,7 +277,6 @@ fn main() -> ExitCode {
         }
     };
     let command = cli.command.unwrap_or(Command::Serve);
-    init_logging(&config, matches!(command, Command::Serve));
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -249,13 +289,28 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(execute(command, config)) {
+    let telemetry = {
+        let _context = runtime.enter();
+        match init_logging(&config, matches!(command, Command::Serve)) {
+            Ok(telemetry) => telemetry,
+            Err(err) => {
+                eprintln!("error: {err:#}");
+                return ExitCode::from(2);
+            }
+        }
+    };
+    let code = match runtime.block_on(execute(command, config)) {
         Ok(code) => code,
         Err(err) => {
             eprintln!("error: {err:#}");
             ExitCode::FAILURE
         }
+    };
+    // Flush buffered spans while the runtime (gRPC channel) still runs.
+    if let Some(telemetry) = telemetry {
+        telemetry.shutdown();
     }
+    code
 }
 
 async fn execute(command: Command, config: Config) -> anyhow::Result<ExitCode> {
@@ -330,12 +385,15 @@ async fn execute(command: Command, config: Config) -> anyhow::Result<ExitCode> {
                     println!("{}", serde_json::to_string(action)?);
                 }
                 println!(
-                    "dry run for {bucket} at {}: {} expire, {} noncurrent, {} delete markers, {} uploads{}",
+                    "dry run for {bucket} at {}: {} expire, {} noncurrent, {} delete markers, {} uploads, \
+                     {} transitions, {} noncurrent transitions{}",
                     now.to_rfc3339(),
                     report.expired,
                     report.noncurrent_deleted,
                     report.delete_markers_removed,
                     report.uploads_aborted,
+                    report.transitioned,
+                    report.noncurrent_transitioned,
                     if report.truncated { " (truncated)" } else { "" }
                 );
             }

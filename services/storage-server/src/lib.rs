@@ -113,17 +113,35 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
             max_clock_skew: chrono::Duration::seconds(config.security.max_clock_skew_secs),
             trust_forwarded_for: config.server.trust_forwarded_for,
             instant_render_ms: config.jobs.instant_timeout_ms,
+            virtual_host_domains: config
+                .server
+                .virtual_host_domains
+                .iter()
+                .filter_map(|d| storage_s3::normalize_virtual_host_domain(d))
+                .collect(),
             ..S3Config::default()
         },
     });
 
     let shutdown = CancellationToken::new();
     let tracker = TaskTracker::new();
+    // Request spans when tracing export is on. The admin and cluster
+    // listeners always continue incoming traces; S3/JTP clients only with
+    // `telemetry.trust_client_context`.
+    let request_tracing = |trust_remote_parent| {
+        config
+            .telemetry
+            .enabled
+            .then_some(storage_api::RequestTracing {
+                trust_remote_parent,
+            })
+    };
     let serve_options = |name| ServeOptions {
         name,
         max_connections: config.server.max_connections,
         header_read_timeout: Duration::from_secs(config.server.header_read_timeout_secs),
         shutdown_grace: Duration::from_secs(config.server.shutdown_grace_secs),
+        tracing: request_tracing(true),
     };
 
     // Certificates are loaded before binding, so a broken TLS setup fails
@@ -148,7 +166,10 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
     tracker.spawn(storage_api::serve(
         data_listener,
         storage_api::data_router(s3, node.clone()),
-        serve_options("data"),
+        ServeOptions {
+            tracing: request_tracing(config.telemetry.trust_client_context),
+            ..serve_options("data")
+        },
         data_tls.clone(),
         shutdown.clone(),
     ));
@@ -170,6 +191,8 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
                 .token
                 .as_ref()
                 .map(|t| AdminState::hash_token(t.expose())),
+            oidc: config.admin.oidc.login()?,
+            sessions: Default::default(),
             default_tenant: runtime.tenant.clone(),
             default_user: runtime.user.clone(),
             keys: runtime.keys.clone(),

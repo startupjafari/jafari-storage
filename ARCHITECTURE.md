@@ -38,16 +38,17 @@ processes later without changing the core.
 | `storage-core` | Domain model, invariants, **ports** (`MetadataStore`, `BlobStore`), services (`StorageCore`), listing algorithm, governor, events, intents, object graph, delivery selection | media (profile types) |
 | `storage-checksum` | S3 checksums (CRC32/CRC32C/CRC64NVME/SHA1/SHA256), BLAKE3/MD5/SHA-256 helpers | core |
 | `storage-engine` | `FsBlobStore`: streaming staged writes, atomic placement, verified reads, recovery; the framed blob format (block compression, chunked AEAD) | core, checksum |
-| `storage-kms` | Key providers for envelope encryption: local keyring (KEKs sealed by the master key), HashiCorp Vault Transit | core |
+| `storage-kms` | Key providers for envelope encryption: local keyring (KEKs sealed by the master key), HashiCorp Vault Transit, AWS KMS, Google Cloud KMS | core, telemetry |
 | `storage-cache` | Smart Cache: L1 (memory, frequency admission) and L2 (disk copies of remote blobs, single-flight, pinned LRU) | core, engine |
-| `storage-backends` | S3-compatible client for external backends (AWS S3, R2, MinIO, another Jafari node) | core |
-| `storage-cluster` | Placement: rendezvous placement across zones, the signed internal API, `TieredBlobStore`, replication, rebalancing, self-healing, orphan sweeps, residency, migrations | core, engine, cache, backends, auth |
+| `storage-telemetry` | OpenTelemetry tracing: OTLP exporter (HTTP/protobuf, gRPC), parent-based sampling, W3C trace context in and out, background-job spans | — |
+| `storage-backends` | S3-compatible client for external backends (AWS S3, R2, MinIO, another Jafari node) | core, telemetry |
+| `storage-cluster` | Placement: rendezvous placement across zones, the signed internal API, `TieredBlobStore`, replication and erasure coding, rebalancing, self-healing, orphan sweeps, residency, migrations, storage-class tiering | core, engine, cache, backends, auth |
 | `storage-metadata` | `SqliteMetadataStore` and `PgMetadataStore`: schema, paired migrations, transactional operations, full-text index | core |
-| `storage-auth` | SigV4 (header, presigned, `aws-chunked`), sealed secrets, credential cache, policies | core |
+| `storage-auth` | SigV4 (header, presigned, `aws-chunked`), sealed secrets, credential cache, policies, RBAC evaluation, OpenID Connect (JWKS, ID tokens) | core |
 | `storage-s3` | S3 routing, operation handlers, XML, error mapping | core, auth, checksum |
 | `storage-media` | Media Engine: sandboxed libvips/FFmpeg processes (prlimit, network namespace, timeouts, pixel limits), bounded image/video profiles, BlurHash/ThumbHash | — |
-| `storage-jtp` | JTP resources (relations, graph, deletion plans, intents, manifests, delivery, chunks/delta, resumable uploads, prefetch) authenticated through the S3 gateway | core, auth, s3 |
-| `storage-api` | Gateway: data/admin routers, connection loop, TLS, metrics exporter | core, auth, s3, jtp |
+| `storage-jtp` | JTP resources (relations, graph, deletion plans, intents, manifests, delivery, chunks/delta, resumable uploads, prefetch, search, health passports) authenticated through the S3 gateway | core, auth, s3 |
+| `storage-api` | Gateway: data/admin routers, connection loop, TLS, metrics exporter, request spans | core, auth, s3, jtp, telemetry |
 | `storage-server` | Config, bootstrap, recovery, maintenance loops, `jafari-storage` binary | all |
 
 Client SDKs live in `sdks/` (Rust, JavaScript, Python, Go, Kotlin, Swift);
@@ -59,6 +60,29 @@ orchestrates writes across both stores, so it must own both interfaces;
 putting the trait in the adapter crate would create a dependency cycle.
 This is the ports-and-adapters pattern, and it also forbids cycles by
 construction. Crates are only created once they hold real code.
+
+### S3 request routing
+
+The data-plane router serves the JTP prefixes (`/jtp/…`, `/jafari/…`) and
+hands everything else to the S3 gateway, which addresses buckets in two
+styles:
+
+* **Path style** (`host/bucket/key`) on every host name — the default, and
+  the only style when `server.virtual_host_domains` is empty.
+* **Virtual-hosted style** (`bucket.<domain>/key`) when the host (the
+  `Host` header, or the HTTP/2 authority) is a subdomain of a configured
+  base domain. The host is compared case-insensitively, without port or
+  trailing dot; the longest matching domain wins; the base domain itself
+  stays path style. The label must be a valid bucket name
+  (`InvalidBucketName` otherwise — never a fallback to path style), and the
+  whole path is the key. Such requests reach S3 *before* the JTP routes, so
+  a key named `jtp/…` stays an object of that bucket.
+
+SigV4 needs nothing special for either style: the canonical request uses
+the path and the signed `host` header exactly as sent, so header
+signatures, presigned URLs and POST policies are bound to the style (and
+host) they were made for. CORS, bucket policies and audit records see the
+same bucket and key in both styles.
 
 ## 2. Durable write path
 
@@ -107,6 +131,7 @@ blob rolled back by a stale-pending sweep can never be committed later.
 <data_dir>/
 ├── blobs/ab/cd/<32-hex blob id>   immutable blobs, 2-level sharding
 ├── staging/<blob id>.tmp          in-flight writes only
+├── shards/ab/cd/<blob id>.<n>     shards of erasure-coded blobs (cluster)
 ├── quarantine/<blob id>[.<ms>]    corrupted blobs moved aside by the scrubber
 ├── cache/ab/<blob id>             L2: stored copies of remote blobs (disposable)
 ├── metadata/jafari.db             SQLite (WAL; not used with PostgreSQL)
@@ -150,9 +175,42 @@ footer (32 B)  plaintext size · block count · index offset · block size · "J
 * **Key providers**: `local` keeps KEKs in `keys/kek/<n>.kek`, sealed by the
   master key (key id `local:<n>`); `vault` uses HashiCorp Vault Transit
   (`vault:<key>:v<N>`; the blob binding is part of the wrapped plaintext,
-  since Transit has no AAD for non-derived keys).
+  since Transit has no AAD for non-derived keys); `aws` uses AWS KMS
+  `Encrypt`/`Decrypt` (`aws:<key ARN>`; the blob id is the encryption
+  context `{"jafari:blob": <id>}`, so it also appears in CloudTrail, and
+  `Decrypt` pins the key ARN); `gcp` uses Cloud KMS `encrypt`/`decrypt`
+  (`gcp:<cryptoKey name>:v<N>`; the blob id is the additional authenticated
+  data, and CRC32C checksums of every request and response are verified).
+  The KEK never leaves Vault or the cloud KMS.
+* **Remote providers** (`vault`, `aws`, `gcp`) share one HTTP layer: a
+  timeout per request, bounded retries with full-jitter exponential backoff
+  on throttling, 5xx and lost connections (non-idempotent calls such as
+  rotation only when the service throttled them), errors mapped to
+  `Unavailable` (retryable, 503) or internal errors, response bodies held in
+  zeroizing buffers, and the metrics `jafari_kms_requests_total{provider,
+  operation, outcome}`, `jafari_kms_request_duration_seconds` and
+  `jafari_kms_retries_total`. `/health/ready` reports the provider (a
+  DescribeKey / getCryptoKey / key read with a 3-second deadline) and fails
+  on it only while encryption is enabled. Unwrapped data keys are not
+  cached: every read of an encrypted blob unwraps its key once.
+* **Cloud credentials.** AWS: static keys from the configuration (secrets
+  through the environment), `AWS_ACCESS_KEY_ID`/…, static keys of the shared
+  profile, web identity (`AWS_WEB_IDENTITY_TOKEN_FILE` + `AWS_ROLE_ARN`, EKS
+  IRSA) through STS, the container endpoint (ECS, EKS Pod Identity), then
+  IMDSv2; temporary credentials are refreshed five minutes before expiry.
+  Requests are signed with `aws-sigv4`. GCP: a service-account key (JWT
+  bearer grant, RS256 by `ring`) or gcloud user credentials from the
+  configuration, `GOOGLE_APPLICATION_CREDENTIALS` or the well-known file,
+  else the metadata server (GCE, GKE Workload Identity); tokens are cached
+  until five minutes before expiry and dropped on a 401.
 * **Rotation** creates a new KEK and **re-wraps** older data keys in
   metadata only (compare-and-set per blob); data files are never rewritten.
+  Cloud KMS rotation (`POST /admin/v1/encryption/rotate`, or the key's own
+  rotation schedule) makes a new primary version, which changes the key id
+  and triggers re-wrapping. AWS KMS rotates key material behind the same
+  key ARN (`RotateKeyOnDemand` or yearly automatic rotation) and decrypts
+  old data keys transparently, so its key id only changes — and data keys
+  are only re-wrapped — when `key_id` or the key an alias points to changes.
   A background loop re-wraps continuously (`rewrap_interval_secs`), and
   `jafari-storage encryption rotate|rewrap|status` does it offline.
 * Turning encryption off keeps old blobs readable (their key ids stay
@@ -194,13 +252,20 @@ tenants ─┬─ users ── access_keys (sealed secret, role, bucket scope)
             intent_policies (versions) · jobs (idempotent intent work)
             outbox_events (transactional outbox)
             nodes · blob_locations (copies per node/backend) · leases
+            blob_erasure (K, M, cell size) · blob_shards (shard per node)
             backends · migrations · search_documents (+ full-text index)
+            tier_moves (queued storage-class data moves, per version)
 ```
 
 * **Objects reference blobs through ordered segments.** A simple PUT has one
   segment; a multipart object has one per part; an empty object has none.
   CompleteMultipartUpload is therefore metadata-only, and CopyObject is
-  zero-copy: it adds references instead of bytes.
+  zero-copy: it adds references instead of bytes. UploadPartCopy of a whole
+  single-blob object attaches the source blob as the part (`ref_count + 1`;
+  its ETag is already the content MD5); a range, a multipart source or a
+  checksum the source does not carry streams the source's plaintext through
+  the normal ingest pipeline into a new part blob (compressed and encrypted
+  like any upload, never buffered).
 * **Reference counting** (`ref_count`) is maintained inside the same
   transactions that add or remove references. Foreign keys from
   `version_segments` and `multipart_parts` to `blobs` are a second safety net:
@@ -307,11 +372,12 @@ large, since the size of a replaced version is unknown there).
   sealed with AES-256-GCM under a 256-bit master key, with the access key id as
   associated data. The master key comes from the environment or a 0600 file.
 * **Authorization:** role (`owner`, `read-write`, `read-only`) plus an
-  optional bucket scope per key, combined with the bucket policy at the
-  gateway: scope is a hard boundary, an explicit policy `Deny` refuses, a
-  policy `Allow` or the role permits. Anonymous requests have no role and
+  optional bucket scope per key, plus the roles bound to the key (RBAC,
+  below), combined with the bucket policy at the gateway: scope is a hard
+  boundary, an explicit policy `Deny` refuses, a policy `Allow`, the role or
+  a bound role permits. Anonymous requests have no role and
   pass only where a policy allows `Principal: "*"`; they then act inside the
-  bucket owner's tenant. Policy management follows the role alone, so a
+  bucket owner's tenant. Policy management follows the roles alone, so a
   policy cannot lock owners out. Parsed policies are cached for 5 s and
   invalidated on local changes. Tenant ownership is re-checked by the core
   on every bucket resolution (defence in depth).
@@ -323,7 +389,9 @@ large, since the size of a replaced version is unknown there).
 * **Logging:** access logs record the path only. Query strings, which can carry
   presigned signatures, are never logged, and neither are secrets.
 * **Separation:** admin and metrics listen on a separate, loopback-by-default
-  port with a bearer token.
+  port. `/admin/v1` needs a bearer token: the static admin token
+  (break-glass, every permission) or an OpenID Connect session whose roles
+  grant the route's permission.
 * **Browser access:** CORS rules per bucket answer preflight requests before
   authentication and decorate responses; they never grant access. Form
   uploads authenticate with a SigV4-signed POST policy whose conditions are
@@ -343,20 +411,55 @@ large, since the size of a replaced version is unknown there).
   `SignatureDoesNotMatch`, bad admin tokens). Loopback is never blocked.
   Both answer `503 SlowDown` with `Retry-After` (the admin API answers 429).
 
+### RBAC and OpenID Connect
+
+Migration 0013 adds `rbac_roles`, `rbac_permissions` (ordered per role:
+action pattern, optional bucket pattern and key prefix) and
+`rbac_bindings` (role → `access-key` / `oidc-user` / `oidc-group`
+principal). The `RbacStore` port (a supertrait of `MetadataStore`) lists
+roles and bindings with cursors and resolves the permissions of a set of
+principals in one indexed query; a bound role cannot be deleted, and
+deleting an access key removes its bindings in the same transaction.
+Built-in roles are seeded by the migration and immutable; the data-plane
+ones (`owner`, `read-write`, `read-only`) are the roles access keys carry in
+`access_keys.role`, which stays the key's primary role (no data
+migration). A unit test checks that their seeded permissions grant exactly
+what the access-key roles grant.
+
+`storage-auth::rbac` owns the vocabulary (every `S3Action` and the
+`AdminAction` groups) and evaluation. On the data plane the credential
+cache resolves a key's bindings together with its secret, and
+`Principal::allows` combines role and bindings; prefix scopes match object
+keys and the `prefix` of listings. On the admin plane a middleware maps the
+matched route to an `AdminAction` (GET → `admin:Read`, the audit log →
+`admin:ReadAudit`, mutations by area; unmapped mutations need `admin:*`)
+and checks the caller: the static token passes, an OIDC session is
+evaluated against the bindings of its user and groups plus the configured
+`group_roles`, resolved per request so changes apply immediately.
+
+OIDC sign-in (`storage-auth::oidc`, `storage-api/src/admin_auth.rs`): the
+admin listener runs the authorization code flow with PKCE as the client,
+validates the ID token against the provider's JWKS (discovery, cache,
+refetch on unknown `kid`), and hands the console a single-use code that it
+exchanges for an in-memory session token (SHA-256 hashed, bounded maps,
+`session_ttl_secs`). The whole flow and its checks are described in
+[SECURITY.md](SECURITY.md).
+
 ### Audit log
 
 `audit_events` records who did what, from where, with which outcome:
 
 | Kind | Examples | Written |
 |---|---|---|
-| Administrative actions | `access-key.create/enable/disable/delete`, `bucket.create/delete`, `bucket.versioning.put`, `bucket.cors.put/delete` | synchronously, before the response |
-| Failures and denials | `s3.auth` (bad key, bad signature, …), `s3.access` (authenticated but not allowed), `admin.auth` | counted in memory per (action, address, actor, reason) and written every 10 s as one entry with `detail.count` |
+| Administrative actions | `access-key.create/enable/disable/delete`, `bucket.create/delete`, `bucket.versioning.put`, `bucket.cors.put/delete`, `rbac.role.create/update/delete`, `rbac.binding.create/delete`, `admin.session.create` (OIDC sign-in) | synchronously, before the response |
+| Failures and denials | `s3.auth` (bad key, bad signature, …), `s3.access` (authenticated but not allowed), `admin.auth` (bad token, failed OIDC callback), `admin.access` (OIDC session without the permission) | counted in memory per (action, address, actor, reason) and written every 10 s as one entry with `detail.count` |
 
 Aggregating failures keeps the table small under credential-guessing
 traffic; the number of groups per interval is bounded (overflow lands in one
 group). Pending counts are flushed on shutdown and before every audit read.
-Actors are access keys, the admin token, the local CLI (`$SUDO_USER` /
-`$USER`) or the server itself (bootstrap key). Entries never contain secrets.
+Actors are access keys, the admin token, people signed in through OIDC
+(`oidc-user`, by user claim), the local CLI (`$SUDO_USER` / `$USER`) or the
+server itself (bootstrap key). Entries never contain secrets.
 Read them with `GET /admin/v1/audit` or `jafari-storage audit`; entries older
 than `maintenance.audit_retention_days` (90) are pruned hourly.
 
@@ -406,6 +509,22 @@ same planner backs dry runs (CLI and admin API), optionally at a future
 `at` time. The scan is O(versions) per pass, which is fine for standalone
 deployments; an index of due dates is planned with the PostgreSQL store.
 
+**Transitions** change a version's storage class with a compare-and-set
+(`transition_version`: the version must still be in the class the plan saw)
+and never move data themselves. Storage classes are configured
+(`[storage_classes]`, `storage_core::storage_class`): `STANDARD` is local,
+other classes are local labels, refused, or mapped to an external backend.
+For a backend class the same transaction queues a **tier move**
+(`tier_moves`, one row per version, cascading with it); writes and copies
+straight into such a class queue one in their commit. The tiering worker
+(`storage-cluster::tiering`, under a lease and a governor maintenance slot,
+bounded per pass) copies the version's blobs to the backend, drops node
+copies of blobs used only by versions of classes on that backend
+(`blob_tier_refs`; shared blobs, renditions and parts keep them), respects
+residency rules per blob, and deletes the row; failures retry with
+exponential back-off. Reads of tiered blobs go through the
+`TieredBlobStore` like migrated data, so no restore step exists.
+
 ### Integrity scrubbing
 
 Every blob carries a **health passport**: `health` (`unverified`,
@@ -434,6 +553,14 @@ damage cannot spread by reference. Each transition to a damaged state is
 audited once (`integrity.damage`, with the affected versions and parts).
 Operators repair by restoring the file (the next pass marks it healthy) or
 by deleting or overwriting the affected objects; GC then removes the blob.
+
+Clients read the result per object through JTP `/health/{bucket}/{key}`
+(JTP §13, authorized like `GetObject`): `HealthPassport::build` combines
+the version's segment verdicts with `version_health`, which aggregates in
+the metadata store (three indexed queries in one read snapshot, whatever
+the number of segments) the oldest verification, the fewest good copies of
+any segment and the copies per location. Locations are reported by kind,
+zone and jurisdiction only, never by node id, URL, backend or path.
 
 ### Object graph
 
@@ -535,15 +662,19 @@ integration point for the Intent engine, the media workers and indexing.
 ## 10. Observability
 
 * `tracing` structured logs, pretty or JSON.
+* Optional OpenTelemetry tracing (`[telemetry]`, off by default; see below).
 * Prometheus metrics on the admin port: request counts and latency per S3
   operation and status, bytes in and out, GC, integrity failures, store and
   capacity gauges, and rejected connections.
-* `/health/live`, and `/health/ready` (metadata ping plus storage capacity).
+* `/health/live`, and `/health/ready` (metadata ping, storage capacity and,
+  with a key provider, its health — gating readiness while encryption is on).
 * Security counters: `jafari_auth_failures_total`, `jafari_rate_limited_total`
   (`reason` = `key` / `auth-failures`), `jafari_audit_events_total`,
   `jafari_audit_write_failures_total`.
 * Data at rest and transfer: `jafari_stored_bytes` (on disk, after
-  compression), `jafari_delta_chunks_total` (`outcome` = stored/existing),
+  compression), `jafari_keys_rewrapped_total`, `jafari_kms_requests_total`
+  (`provider` = vault/aws/gcp, `operation`, `outcome`),
+  `jafari_kms_request_duration_seconds`, `jafari_kms_retries_total`, `jafari_delta_chunks_total` (`outcome` = stored/existing),
   `jafari_delta_commits_total`.
 * Stage 5: `jafari_cache_requests_total` (`tier` = l1/l2, `outcome`),
   `jafari_remote_reads_total` / `jafari_remote_fetches_total` (`source` =
@@ -553,7 +684,54 @@ integration point for the Intent engine, the media workers and indexing.
   `jafari_cluster_nodes` (`state` = live/registered),
   `jafari_cluster_verified_total`, `jafari_cluster_auth_failures_total`,
   `jafari_migration_bytes_total`, `jafari_search_indexed_total`,
-  `jafari_search_queries_total` (`mode`).
+  `jafari_search_queries_total` (`mode`),
+  `jafari_search_vector_queries_total` (`path` = ann/exact), `jafari_search_ann_bytes`.
+* Storage-class tiers: `jafari_lifecycle_transitions_total`,
+  `jafari_tier_moves_total` (`outcome` = moved/retried),
+  `jafari_tier_bytes_total`, `jafari_tier_residency_skips_total`,
+  `jafari_tier_backlog`.
+
+### Tracing (OpenTelemetry)
+
+With `telemetry.enabled`, `storage-telemetry` exports spans over OTLP
+(HTTP/protobuf or gRPC, rustls) through a bounded batch processor: spans
+beyond `max_queue_size` are dropped, never queued without limit, and an
+unreachable collector delays neither start-up nor requests. Unset keys fall
+back to the standard `OTEL_*` variables (`OTEL_EXPORTER_OTLP_ENDPOINT`,
+`…_PROTOCOL`, `…_HEADERS`, `…_TIMEOUT`, `OTEL_SERVICE_NAME`,
+`OTEL_RESOURCE_ATTRIBUTES`, `OTEL_TRACES_SAMPLER[_ARG]`, `OTEL_BSP_*`);
+`OTEL_SDK_DISABLED=true` turns export off. Buffered spans are flushed on
+shutdown.
+
+* **Requests.** Every listener (data, admin, cluster) opens one `server`
+  span per request, named `METHOD /route/{template}`; S3 requests are named
+  after their operation (`S3 PutObject`). Attributes are a fixed set:
+  `http.request.method`, `http.route`, `http.response.status_code`,
+  `jafari.listener`, `jafari.request_id`, `s3.operation`, `aws.s3.bucket`.
+  Object keys are never recorded (they can hold personal data), nor raw
+  paths, query strings (presigned signatures), headers or credentials.
+  Health checks and `/metrics` are not traced. A span ends with the
+  response head; streamed bodies continue after it.
+* **Propagation.** An incoming W3C `traceparent` continues the caller's
+  trace (admin and cluster listeners always; S3/JTP clients unless
+  `trust_client_context = false`, which also stops clients from forcing
+  sampling). Calls to other nodes (internal API), external backends, Vault
+  and the embedding server carry `traceparent`; cluster and Vault calls
+  have `client` spans of their own, so a replicated write or remote read
+  shows up as one trace across nodes.
+* **Sampling.** Parent-based: a request follows its caller's decision,
+  new traces are sampled with `sample_ratio`.
+* **Background jobs.** Every run of a maintenance loop (GC, lifecycle,
+  scrubbing, replication, verification, sweeps, migrations, re-wrapping)
+  and every intent job is a span with `jafari.job` and its outcome;
+  frequent polling loops (jobs, outbox, audit flush, governor, heartbeat,
+  gauges) are not, the work they find is.
+* **Only spans.** Log events are not exported (they may name keys);
+  instead request and job spans carry a `trace_id` field, which JSON logs
+  include under `span`, so log lines and traces can be joined. Only spans
+  of Jafari's own crates are exported, so the exporter's own HTTP/gRPC
+  client can never trace itself. The log filter (`logging.level`) does not
+  affect export.
 
 ## 11. Scale-out (Stage 5)
 
@@ -620,6 +798,9 @@ cluster secret (5-minute window):
 | `GET /internal/v1/blobs/{id}?offset&length&verify` | plaintext of the local copy |
 | `PUT /internal/v1/blobs/{id}` | receive a copy: staged, verified, placed, recorded |
 | `DELETE /internal/v1/blobs/{id}` | drop the local copy (record first, then file) |
+| `GET /internal/v1/shards/{id}/{n}?from&count` | records (cell + tag) of a local shard, checked first; whole shard without a range |
+| `PUT /internal/v1/shards/{id}/{n}` | receive a shard: staged, every cell verified, placed, recorded |
+| `DELETE /internal/v1/shards/{id}/{n}` | drop a local shard (record first, then file) |
 
 * **Placement.** The nodes that should hold a blob are the top
   `cluster.replicas` of a weighted rendezvous hash over the eligible nodes
@@ -645,7 +826,7 @@ cluster secret (5-minute window):
   after a grace period; copies of live blobs that need them are adopted
   instead. Backend objects without a record are removed after they were
   seen in two consecutive sweeps.
-* **Singletons.** Work only one node may do (migrations, backend sweeps)
+* **Singletons.** Work only one node may do (migrations, tier moves, backend sweeps)
   takes a lease (`leases`). GC, jobs and outbox delivery were already
   safe with several workers (atomic claims, idempotent handlers); GC
   deletes every copy of a collected blob. Start-up recovery only rolls
@@ -654,6 +835,111 @@ cluster secret (5-minute window):
   (same jurisdiction first) before the write is acknowledged; with 1 the
   local copy is durable on acknowledgement and replicas follow within a
   pass.
+
+### Erasure coding
+
+Full replicas are the default. A storage class can instead be
+**erasure-coded** with Reed–Solomon (`ec:K+M`, codec `reed-solomon-simd`):
+
+```toml
+[cluster]
+durability = "replicas"          # classes not listed below
+erasure_min_bytes = 1048576      # smaller blobs stay replicated
+erasure_cell_kib = 256
+erasure_write_extra = 1          # write quorum = K + 1 shards
+
+[cluster.storage_classes]
+STANDARD_IA = "ec:4+2"           # chosen per object with x-amz-storage-class
+```
+
+The policy is chosen per **S3 storage class**, because the class travels
+with every write (PutObject, UploadPart; `WriteOptions.storage_class`) at
+no extra lookup, and it is how S3 clients already pick cost against
+durability. The layout is a property of the blob, fixed when it is first
+written: a deduplicated reference or a CopyObject to another class shares
+the existing blob as it is, and changing the configuration affects new
+blobs only (no transcoding of existing ones).
+
+**Layout.** Erasure coding works on the **stored bytes** — after
+compression and encryption — so compression, encryption and dedup are
+unchanged and no node ever holds plaintext of an encrypted blob. The
+stored bytes are cut into stripes of `K` cells of `erasure_cell_kib`
+(the last stripe zero-padded); each stripe gets `M` parity cells. Shard
+`i` holds cell `i` of every stripe, each cell followed by a 32-byte
+BLAKE3 tag (derive-key mode) over blob id, shard index, stripe and cell:
+
+```text
+stored bytes   │ stripe 0: c0 c1 c2 c3 │ stripe 1: c0 c1 c2 c3 │ …
+shard i file   │ cell(i,0) tag │ cell(i,1) tag │ …     shards/ab/cd/<id>.<i>
+               shards 0..K = data (read without decoding), K..K+M = parity
+```
+
+`blob_erasure` (migration 0014) records `K`, `M`, the cell size and the
+stored size; `blob_shards` records where each shard lives (node, state,
+last verification), like `blob_locations` does for copies. A coded blob
+has no `blob_locations` rows on nodes (a backend copy made by a
+migration is fine).
+
+**Failure tolerance.** Any `K` of the `K + M` shards rebuild the blob, so
+it survives the loss of any `M` shard holders, at a storage cost of
+`(K + M) / K` (4+2: 1.5×, 8+3: 1.375×) against `R`× for `R` replicas
+surviving `R − 1` losses. Shards always go to **distinct nodes**; zones
+take turns (ordered by their best node's rendezvous rank), so they hold
+`⌈(K+M)/Z⌉` or `⌊(K+M)/Z⌋` shards each over `Z` zones. Losing a whole
+zone is survivable when no zone holds more than `M` shards, i.e. when
+`⌈(K+M)/Z⌉ ≤ M` — 4+2 needs 3 zones, 8+3 needs 4. With fewer than `K + M`
+eligible nodes a write stores what it can (at least the quorum) and the
+blob counts as degraded until nodes join.
+
+**Write.** `place()` reads the staged file one stripe at a time, encodes
+it and streams each shard's records to its node concurrently (one
+bounded channel per shard; memory ≈ a few stripes whatever the blob
+size). Each receiver writes to staging, verifies every tag and the size,
+renames into place and records the shard. The write is acknowledged once
+`K + erasure_write_extra` shards are stored (capped at `K + M`); fewer
+fail the write with 503 and the stored shards are deleted. The staged
+file is never placed, so no full copy remains.
+
+**Read.** `open()` hands the engine a `Read + Seek` view of the stored
+bytes (`EcSource`), so framed blobs decode and decrypt block by block
+exactly as from a file. A stripe is fetched when the read reaches it:
+the `K` data cells first (no decoding when they are healthy), parity
+cells only for cells that are missing, unreachable or fail their tag —
+a corrupt cell is never decoded. Range reads fetch only the stripes they
+cover; whole reads are verified against the blob's BLAKE3 as usual. A
+holder that finds a bad cell on its disk answers 422, quarantines the
+shard and marks it damaged; the reader takes another shard.
+
+**Repair and rebalancing** (`erasure_pass`, in the replication loop and
+under its byte budget). For each coded blob the live shard holder ranked
+first coordinates. A shard without a healthy holder on an eligible node
+(lost with a dead node, damaged, or on a draining or disallowed node)
+gets a new node that holds no shard of the blob yet, in the least loaded
+zone (avoiding nodes that just damaged a shard): a healthy shard is
+copied as it is, a lost one is rebuilt from any `K` others and streamed
+to its node. Once every shard has its holder, the other records are
+dropped (draining, dead, damaged, doubles). Fewer than `K` healthy
+shards cannot be repaired and are reported as unavailable.
+
+**Self-healing** (`verify_shards_pass`, in the verify loop). Each node
+re-reads its own shards (least recently verified first); a damaged or
+missing shard is quarantined, marked damaged and rebuilt in place from
+the others. Only when fewer than `K` healthy shards remain does the blob
+itself become damaged.
+
+**Orphans and GC.** Deleting a blob deletes every shard (records go with
+the blob). The local orphan sweep removes shard files of blobs that are
+gone or not coded, and files of shards held elsewhere; an unrecorded
+shard nobody else holds is adopted if it verifies.
+
+**Trade-offs.** Coding saves space and tolerates more failures per byte
+than replicas, but a read touches `K` nodes instead of one, a degraded
+read decodes, and a repair reads `K` shards to rebuild one. Small blobs
+stay replicated (`erasure_min_bytes`): below a few stripes the padding
+and per-shard overhead outweigh the savings. Not done yet: transcoding
+existing blobs when a class's policy changes, and Portable Objects
+`move` keeps the shards of coded blobs (they are copied to the backend;
+recall leaves readable shards in place).
 
 ### Portable Objects
 
@@ -676,6 +962,10 @@ allow. Migrations to a disallowed backend are refused (and checked per
 blob), replication only places copies on allowed nodes and trims the
 others, and setting a rule reports the copies that violate it.
 
+Lifecycle **transitions** use the same machinery per object version
+instead of per bucket: storage classes mapped to a backend get their data
+moved there by the tiering worker (see Lifecycle above).
+
 ### Search
 
 `search_documents` holds one document per key (its latest version): key
@@ -683,16 +973,65 @@ words, metadata, tags and extracted text, with an FTS5 index (SQLite) or a
 weighted `tsvector` (PostgreSQL), plus an optional embedding. The outbox
 subscriber `SearchIndexer` re-reads what is latest for every object event,
 so delivery order and repetition do not matter. Semantic queries compare
-the query embedding with the tenant's vectors (brute force over the most
-recent `max_vector_candidates`); hybrid queries fuse both rankings by
-reciprocal rank. Authorization filters the buckets before the query.
+the query embedding with the tenant's vectors; hybrid queries fuse both
+rankings by reciprocal rank. Authorization filters the buckets before the
+query.
+Rankings are deterministic (ties broken by bucket and key; hybrid queries
+always fuse lists of the full depth), so JTP pages through them with an
+opaque cursor — position plus a fingerprint of the query — down to
+`SEARCH_MAX_RESULTS` (200).
+
+**Exact and approximate vector search.** Below `search.ann.threshold`
+vectors (default 10 000) in the queried buckets, every candidate is scored
+exactly (brute force over the most recent `max_vector_candidates`). Above
+it, `storage_core::ann::VectorIndexes` answers from an HNSW graph
+(`ann/hnsw.rs`; M = 16, 2M links on layer 0, `ef_construction` 200,
+`ef_search` 128, neighbour-selection heuristic, cosine on normalised
+vectors):
+
+* **One graph per (tenant, model)**, built in the background once the
+  tenant holds `threshold` vectors (queries stay exact meanwhile). The graph
+  filters by bucket during traversal (bucket ids are interned per node);
+  every proposed id is re-read by `(tenant, model, id)`, checked against the
+  whole filter (buckets, prefix, content type, intent) and re-scored from
+  the stored vector. A stale graph can therefore cost recall but never
+  return another tenant's document, a deleted one or one outside the
+  caller's buckets. Filters the graph cannot apply widen the candidate set
+  (×4 up to 2 000) and fall back to exact search when matches stay short.
+* **Incremental.** Every upsert of a search document takes a new
+  store-wide `vector_seq` (migration 0015: a one-row clock in SQLite, a
+  sequence behind a transaction-scoped advisory lock in PostgreSQL, so
+  sequences become visible in order). Before answering, a graph applies the
+  changes after the last sequence it has seen — a changed vector
+  tombstones the old node. Deleted documents are tombstoned when a query
+  finds them gone, and a count check (every minute) notices the rest.
+* **Rebuilds** run in the background when tombstones exceed a quarter of
+  the live nodes, when the store holds more than 10 % fewer vectors than
+  the graph, and every `rebuild_interval_secs` (6 h); the old graph serves
+  until the new one is installed. A graph whose tenant shrinks below half
+  the threshold is dropped.
+* **Memory.** Graphs are not persisted: they are rebuilt from the stored
+  vectors at start-up (`warm`; exact search until ready). All graphs
+  together, including one being rebuilt, stay within `search.ann.max_bytes`
+  (about 1.7 KiB per 384-dimension vector); a tenant that does not fit is
+  searched exactly. `/admin/v1/search` reports each graph's state, size and
+  tombstones.
+
+Why a small in-house HNSW rather than a crate: `hnsw_rs` brings ~100
+`unsafe` blocks, exported C symbols, `mmap-rs`, `rayon` and `env_logger`;
+`instant-distance` cannot insert incrementally; rust-cv `hnsw` is
+unmaintained (2021), uses integer distances and lacks the selection
+heuristic. Ours is ~400 lines of safe Rust with tombstones and filtered
+search, tested for recall@10 ≥ 0.95 against exact search.
 
 ### Console
 
 A React + TypeScript single-page app (`console/`, Vite, TanStack Router and
 Query) over the admin API, served by the admin listener under `/console/`
 from `admin.console_dir` (strict paths, SPA fallback, CSP). It only holds
-the admin token in session storage.
+the admin token or OIDC session token in session storage; with
+`[admin.oidc]` the sign-in screen offers the provider's button, and the
+Roles screen manages custom roles and bindings.
 
 ## 12. SDKs
 
@@ -704,9 +1043,9 @@ code) and speaks S3 for plain object access and JTP for the rest.
 | Rust | `jafari-sdk` (`sdks/rust`) | async, `reqwest`; writes `sdks/cdc-vectors.json` |
 | JavaScript | `@jafari/storage` (`sdks/js`) | browsers and Node 18+, `PrefetchScheduler` |
 | Python | `jafari-storage` (`sdks/python`) | Python 3.9+, sync, standard-library HTTP, `blake3` |
-| Go | `sdks/go` | standard library, `lukechampine.com/blake3` |
-| Kotlin | `sdks/kotlin` | JVM 21, `java.net.http`, Bouncy Castle BLAKE3 |
-| Swift | `sdks/swift` | Swift 5.9+, macOS/iOS/Linux, pure-Swift BLAKE3 |
+| Go | `github.com/startupjafari/jafari-storage/sdks/go` | standard library, `lukechampine.com/blake3` |
+| Kotlin | `io.github.startupjafari:jafari-storage` (`sdks/kotlin`) | JVM 21, `java.net.http`, Bouncy Castle BLAKE3 |
+| Swift | `JafariStorage` (`sdks/swift`, root `Package.swift` for SwiftPM) | Swift 5.9+, macOS/iOS/Linux, pure-Swift BLAKE3 |
 
 Every SDK implements JTP FastCDC v1 and is tested against the shared vectors
 (identical chunk boundaries everywhere, so content uploaded from one

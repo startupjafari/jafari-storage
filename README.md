@@ -21,9 +21,10 @@ delivery, delta transfer), within the limits of the hardware it runs on
 
 ## What works today
 
-* **S3 API (path-style):** buckets, objects, ranges, conditional reads and
-  writes, metadata, tagging, copy, batch delete, ListObjects V1/V2, multipart
-  uploads, versioning with delete markers, presigned URLs.
+* **S3 API (path-style and virtual-hosted-style):** buckets, objects,
+  ranges, conditional reads and writes, metadata, tagging, copy, batch
+  delete, ListObjects V1/V2, multipart uploads (including UploadPartCopy),
+  versioning with delete markers, presigned URLs.
 * **Security:** AWS SigV4 (header, presigned, signed and unsigned
   `aws-chunked` streaming with trailers), verified as the payload streams.
   Secrets are sealed with AES-256-GCM. Roles and per-key bucket scopes are
@@ -47,8 +48,8 @@ delivery, delta transfer), within the limits of the hardware it runs on
   budgets that follow the node's load, and deduplication of identical
   content within a tenant.
 * **Data at rest:** Zstandard compression for compressible types and
-  envelope encryption (AES-256-GCM, local keyring or HashiCorp Vault
-  Transit, KEK rotation without rewriting data) — both keep range reads
+  envelope encryption (AES-256-GCM; local keyring, HashiCorp Vault
+  Transit, AWS KMS or Google Cloud KMS; KEK rotation without rewriting data) — both keep range reads
   cheap.
 * **Scale-out:** SQLite for a single node or PostgreSQL for a cluster;
   nodes replicate blobs across zones, rebalance, drain, and heal damaged or
@@ -57,7 +58,8 @@ delivery, delta transfer), within the limits of the hardware it runs on
 * **Portable Objects:** move or copy a bucket's data to S3, Cloudflare R2,
   MinIO or another Jafari node and back, resumably and with rollback, under
   per-bucket residency rules — backends only ever see stored (encrypted)
-  bytes.
+  bytes. S3 lifecycle transitions move objects to storage classes mapped
+  to such backends, and they stay readable without a restore.
 * **Search:** full-text search over keys, metadata, tags and text content,
   plus semantic and hybrid search with local embeddings.
 * **Web console** for operators (buckets and objects, keys, intents and
@@ -66,9 +68,10 @@ delivery, delta transfer), within the limits of the hardware it runs on
 * **Adaptive governor:** cgroup-aware load sampling, operating modes with
   hysteresis and priority classes keep background work out of the way of
   clients.
-* **Operations:** Prometheus metrics, health probes, an admin API, GC with a
+* **Operations:** Prometheus metrics, OpenTelemetry tracing (OTLP, W3C
+  trace context across nodes), health probes, an admin API, GC with a
   grace period, expiry of abandoned uploads, online metadata backup, graceful
-  shutdown, a data-directory lock, Docker and systemd units.
+  shutdown, a data-directory lock, Docker and systemd units, a Helm chart.
 
 ## Quick start
 
@@ -114,7 +117,10 @@ s3 = boto3.client(
 ```
 
 AWS SDK for Rust / JavaScript: set the endpoint, the region and
-`forcePathStyle: true`.
+`forcePathStyle: true`. Virtual-hosted style (`bucket.s3.example.com`)
+works too once `server.virtual_host_domains = ["s3.example.com"]` is set
+and `*.s3.example.com` resolves to the node; then the SDK defaults (and
+boto3's `addressing_style: "virtual"`) need no path-style flag.
 
 Jafari extension: send `x-jafari-intent: social-feed` (or another intent name)
 on uploads. The intent's policy admits the write and schedules its media
@@ -140,6 +146,22 @@ See each SDK's README in [sdks/](sdks/).
 cp .env.example .env    # set real secrets
 docker compose -f deployments/compose/docker-compose.yml --env-file .env up -d
 ```
+
+### Kubernetes
+
+The Helm chart in [deployments/helm/jafari-storage](deployments/helm/jafari-storage/README.md)
+runs one standalone node by default, or a cluster of nodes sharing an
+external PostgreSQL (`cluster.enabled=true`), with optional TLS
+(cert-manager Secrets), Ingress, OpenTelemetry tracing, ServiceMonitor,
+NetworkPolicy and `helm test`:
+
+```bash
+helm install storage deployments/helm/jafari-storage --namespace storage --create-namespace
+helm test storage -n storage
+```
+
+A minimal kustomize base for a single node is in
+[deployments/kubernetes](deployments/kubernetes/README.md).
 
 ## CLI
 
@@ -172,7 +194,8 @@ and key. Every key is documented in [config/default.toml](config/default.toml).
 
 ```bash
 JAFARI_SERVER__LISTEN=0.0.0.0:9000
-JAFARI_ADMIN__TOKEN=…                      # enables /admin/v1
+JAFARI_ADMIN__TOKEN=…                      # enables /admin/v1 (break-glass once OIDC is set up)
+JAFARI_ADMIN__OIDC__ENABLED=true           # sign-in through OpenID Connect, roles from bindings ([admin.oidc])
 JAFARI_BOOTSTRAP__ROOT_ACCESS_KEY=…        # optional bootstrap owner key
 JAFARI_BOOTSTRAP__ROOT_SECRET_KEY=…
 JAFARI_SECURITY__MASTER_KEY=…              # base64, 32 bytes (else a key file is generated)
@@ -191,7 +214,9 @@ JAFARI_SERVER__TLS__KEY_FILE=/etc/letsencrypt/live/s3.example.com/privkey.pem
 
 ```bash
 JAFARI_ENCRYPTION__ENABLED=true
-JAFARI_ENCRYPTION__PROVIDER=local          # or vault (see [encryption.vault])
+JAFARI_ENCRYPTION__PROVIDER=local          # or vault, aws, gcp (see [encryption.*])
+JAFARI_ENCRYPTION__AWS__KEY_ID=alias/jafari-storage   # provider = aws: role credentials
+JAFARI_ENCRYPTION__GCP__KEY=projects/p/locations/l/keyRings/r/cryptoKeys/k   # provider = gcp
 ```
 
 **PostgreSQL and clusters.** One node can keep its metadata in SQLite
@@ -215,7 +240,8 @@ JAFARI_SECURITY__MASTER_KEY=…              # same on every node (seals shared 
 
 **Back up the master key.** It seals access-key secrets and, with the local
 key provider, the KEKs: encrypted objects are unreadable without it. With
-Vault, back up the Transit key instead.
+Vault, back up the Transit key instead; with AWS or Google Cloud KMS, never
+delete (or schedule deletion of) the key or its older versions.
 
 ## Repository layout
 
@@ -230,10 +256,11 @@ crates/
   storage-api        gateway: data/admin routers, connection handling, metrics
   storage-jtp        JTP resources (intents, manifests, delivery, graph, delta, uploads)
   storage-media      sandboxed Media Engine (libvips, FFmpeg)
-  storage-kms        key providers for encryption at rest (local keyring, Vault Transit)
+  storage-kms        key providers for encryption at rest (local keyring, Vault Transit, AWS KMS, GCP KMS)
   storage-cache      Smart Cache (L1 memory, L2 disk)
   storage-backends   S3-compatible client for external backends
   storage-cluster    placement, cluster, replication, self-healing, migrations
+  storage-telemetry  OpenTelemetry tracing (OTLP export, trace context propagation)
 services/
   storage-server     configuration, recovery, maintenance, `jafari-storage` binary
 tests/s3-compatibility  end-to-end tests with the official AWS SDK for Rust

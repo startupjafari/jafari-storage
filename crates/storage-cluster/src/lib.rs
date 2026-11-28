@@ -6,17 +6,25 @@
 //!   Smart Cache L1, the local disk, other nodes, external backends;
 //! * [`server`] / [`client`] — the authenticated internal API between nodes;
 //! * [`backends`] — the registry of external backends;
+//! * [`erasure`] / [`ec`] — erasure coding: durability policies, stripe
+//!   layout and codec; writing, reading and rebuilding shards;
+//! * [`tiering`] — moving data to the backends of storage classes
+//!   (lifecycle transitions);
 //! * [`workers`] — heartbeats, replication, rebalancing, self-healing,
 //!   orphan sweeps and migrations.
 
 pub mod auth;
 pub mod backends;
 pub mod client;
+pub mod ec;
+mod ec_workers;
+pub mod erasure;
 pub mod migrate;
 pub mod placement;
 pub mod residency;
 pub mod server;
 pub mod tiered;
+pub mod tiering;
 pub mod view;
 pub mod workers;
 

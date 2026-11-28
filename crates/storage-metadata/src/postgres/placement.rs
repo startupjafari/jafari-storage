@@ -10,9 +10,10 @@ use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, Row};
 use storage_core::errors::{Result, StorageError};
 use storage_core::ports::{
-    BackendRecord, BlobLocation, LocatedBlob, Location, LocationState, LocationUsage,
-    MigrationMode, MigrationProgress, MigrationRecord, MigrationState, NodeInfo, NodeState,
-    PlacementStore, VersionBlobs,
+    BackendRecord, BlobLocation, BlobTierRefs, ErasureBlob, ErasureLayout, LocatedBlob, Location,
+    LocationHealth, LocationState, LocationUsage, MAX_HEALTH_LOCATIONS, MigrationMode,
+    MigrationProgress, MigrationRecord, MigrationState, NodeInfo, NodeState, PlacementStore,
+    ShardCandidate, ShardLocation, TierMove, TransitionVersion, VersionBlobs, VersionHealthFacts,
 };
 use storage_core::types::{BlobId, BlobRecord, BucketId, TenantId};
 
@@ -297,6 +298,7 @@ impl PlacementStore for PgMetadataStore {
                  SELECT b.id, $1, 'ok', b.verified_at, $2 FROM blobs b
                  WHERE b.state IN ('pending', 'active')
                    AND NOT EXISTS (SELECT 1 FROM blob_locations l WHERE l.blob_id = b.id)
+                   AND NOT EXISTS (SELECT 1 FROM blob_erasure e WHERE e.blob_id = b.id)
                  ON CONFLICT DO NOTHING",
             )
             .bind(&location)
@@ -368,6 +370,78 @@ impl PlacementStore for PgMetadataStore {
             .collect()
     }
 
+    async fn version_health(&self, version_seq: i64) -> Result<VersionHealthFacts> {
+        // One snapshot for the three aggregates.
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        let blobs = sqlx::query(
+            "SELECT COUNT(*)::BIGINT AS blobs,
+                    COALESCE(SUM(CASE WHEN verified_at IS NULL THEN 1 ELSE 0 END), 0)::BIGINT
+                        AS never,
+                    MIN(verified_at)::BIGINT AS oldest
+             FROM blobs
+             WHERE id IN (SELECT blob_id FROM version_segments WHERE version_seq = $1)",
+        )
+        .bind(version_seq)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        let copies = sqlx::query(
+            "SELECT COALESCE(MIN(ok), 0)::BIGINT AS min_ok,
+                    COALESCE(MAX(total), 0)::BIGINT AS max_total
+             FROM (SELECT d.blob_id,
+                          COALESCE(SUM(CASE WHEN l.state = 'ok' THEN 1 ELSE 0 END), 0) AS ok,
+                          COUNT(l.location) AS total
+                   FROM (SELECT DISTINCT blob_id FROM version_segments WHERE version_seq = $1) d
+                   LEFT JOIN blob_locations l ON l.blob_id = d.blob_id
+                   GROUP BY d.blob_id) per_blob",
+        )
+        .bind(version_seq)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        let locations = sqlx::query(
+            "SELECT location, COUNT(*)::BIGINT AS blobs,
+                    COALESCE(SUM(CASE WHEN state = 'damaged' THEN 1 ELSE 0 END), 0)::BIGINT
+                        AS damaged,
+                    COALESCE(SUM(CASE WHEN verified_at IS NULL THEN 1 ELSE 0 END), 0)::BIGINT
+                        AS never,
+                    MIN(verified_at)::BIGINT AS oldest
+             FROM blob_locations
+             WHERE blob_id IN (SELECT blob_id FROM version_segments WHERE version_seq = $1)
+             GROUP BY location ORDER BY location LIMIT $2",
+        )
+        .bind(version_seq)
+        .bind(i64::from(MAX_HEALTH_LOCATIONS))
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(VersionHealthFacts {
+            blobs: col::<i64>(&blobs, "blobs")? as u64,
+            never_verified: col::<i64>(&blobs, "never")? as u64,
+            oldest_verified: col::<Option<i64>>(&blobs, "oldest")?.map(ts),
+            min_ok_copies: col::<i64>(&copies, "min_ok")? as u64,
+            max_copies: col::<i64>(&copies, "max_total")? as u64,
+            locations: locations
+                .iter()
+                .map(|row| {
+                    Ok(LocationHealth {
+                        location: Location::parse(&col::<String>(row, "location")?)
+                            .ok_or_else(|| corrupt("location"))?,
+                        blobs: col::<i64>(row, "blobs")? as u64,
+                        damaged: col::<i64>(row, "damaged")? as u64,
+                        never_verified: col::<i64>(row, "never")? as u64,
+                        oldest_verified: col::<Option<i64>>(row, "oldest")?.map(ts),
+                    })
+                })
+                .collect::<Result<_>>()?,
+        })
+    }
+
     async fn blob_buckets(&self, blob_id: &BlobId) -> Result<Vec<BucketId>> {
         let rows: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT bucket_id FROM (
@@ -387,6 +461,63 @@ impl PlacementStore for PgMetadataStore {
         .await
         .map_err(db)?;
         Ok(rows.into_iter().map(BucketId::from_raw).collect())
+    }
+
+    async fn put_erasure_layout(&self, blob_id: &BlobId, layout: &ErasureLayout) -> Result<()> {
+        self.ec_put_layout(blob_id, layout).await
+    }
+
+    async fn erasure_layout(&self, blob_id: &BlobId) -> Result<Option<ErasureLayout>> {
+        self.ec_layout(blob_id).await
+    }
+
+    async fn put_shard(
+        &self,
+        blob_id: &BlobId,
+        shard: u16,
+        location: &Location,
+        state: LocationState,
+    ) -> Result<()> {
+        self.ec_put_shard(blob_id, shard, location, state).await
+    }
+
+    async fn remove_shard(
+        &self,
+        blob_id: &BlobId,
+        shard: u16,
+        location: &Location,
+    ) -> Result<bool> {
+        self.ec_remove_shard(blob_id, shard, location).await
+    }
+
+    async fn mark_shard_verified(
+        &self,
+        blob_id: &BlobId,
+        shard: u16,
+        location: &Location,
+        state: LocationState,
+        at: DateTime<Utc>,
+    ) -> Result<()> {
+        self.ec_mark_shard_verified(blob_id, shard, location, state, at)
+            .await
+    }
+
+    async fn blob_shards(&self, blob_id: &BlobId) -> Result<Vec<ShardLocation>> {
+        self.ec_shards(blob_id).await
+    }
+
+    async fn erasure_blobs(&self, after: Option<&BlobId>, limit: u32) -> Result<Vec<ErasureBlob>> {
+        self.ec_blobs(after, limit).await
+    }
+
+    async fn shard_verify_candidates(
+        &self,
+        location: &Location,
+        verified_before: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<ShardCandidate>> {
+        self.ec_verify_candidates(location, verified_before, limit)
+            .await
     }
 
     async fn try_lease(&self, name: &str, holder: &str, ttl: std::time::Duration) -> Result<bool> {
@@ -667,4 +798,161 @@ impl PlacementStore for PgMetadataStore {
         }
         Ok(out)
     }
+
+    // ---- storage-class tiers ----------------------------------------------
+
+    async fn transition_version(&self, t: &TransitionVersion) -> Result<bool> {
+        write_tx!(self, |tx| {
+            let seq: Option<i64> = sqlx::query_scalar(
+                "UPDATE object_versions SET storage_class = $1
+                 WHERE bucket_id = $2 AND object_key = $3 AND version_id = $4
+                   AND is_delete_marker = 0 AND storage_class = $5
+                 RETURNING seq",
+            )
+            .bind(&t.to_class)
+            .bind(t.bucket_id.as_str())
+            .bind(&t.key)
+            .bind(&t.version_id)
+            .bind(&t.from_class)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some(seq) = seq else {
+                return Ok(false);
+            };
+            if t.tier_move {
+                queue_tier_move(&mut tx, seq, &t.to_class, now_ms()).await?;
+            } else {
+                // A move towards the previous class is obsolete.
+                sqlx::query("DELETE FROM tier_moves WHERE version_seq = $1")
+                    .bind(seq)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            Ok(true)
+        })
+    }
+
+    async fn due_tier_moves(&self, now: DateTime<Utc>, limit: u32) -> Result<Vec<TierMove>> {
+        let rows = sqlx::query(
+            "SELECT m.version_seq, m.storage_class, m.attempts, m.not_before, m.last_error,
+                    v.bucket_id, v.object_key, v.version_id
+             FROM tier_moves m JOIN object_versions v ON v.seq = m.version_seq
+             WHERE m.not_before <= $1
+             ORDER BY m.not_before, m.version_seq LIMIT $2",
+        )
+        .bind(now.timestamp_millis())
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.iter()
+            .map(|row| {
+                Ok(TierMove {
+                    version_seq: col(row, "version_seq")?,
+                    bucket_id: BucketId::from_raw(col::<String>(row, "bucket_id")?),
+                    key: col(row, "object_key")?,
+                    version_id: col(row, "version_id")?,
+                    storage_class: col(row, "storage_class")?,
+                    attempts: col::<i64>(row, "attempts")? as u32,
+                    last_error: col(row, "last_error")?,
+                    not_before: ts(col(row, "not_before")?),
+                })
+            })
+            .collect()
+    }
+
+    async fn finish_tier_move(&self, version_seq: i64, storage_class: &str) -> Result<bool> {
+        write_tx!(self, |tx| {
+            let done =
+                sqlx::query("DELETE FROM tier_moves WHERE version_seq = $1 AND storage_class = $2")
+                    .bind(version_seq)
+                    .bind(storage_class)
+                    .execute(&mut *tx)
+                    .await?;
+            Ok(done.rows_affected() > 0)
+        })
+    }
+
+    async fn retry_tier_move(
+        &self,
+        version_seq: i64,
+        storage_class: &str,
+        error: &str,
+        retry_at: DateTime<Utc>,
+    ) -> Result<()> {
+        let error = truncate_error(error);
+        write_tx!(self, |tx| {
+            sqlx::query(
+                "UPDATE tier_moves SET attempts = attempts + 1, last_error = $1, not_before = $2
+                 WHERE version_seq = $3 AND storage_class = $4",
+            )
+            .bind(error)
+            .bind(retry_at.timestamp_millis())
+            .bind(version_seq)
+            .bind(storage_class)
+            .execute(&mut *tx)
+            .await?;
+            Ok(())
+        })
+    }
+
+    async fn tier_backlog(&self) -> Result<u64> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tier_moves")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db)?;
+        Ok(count as u64)
+    }
+
+    async fn blob_tier_refs(&self, blob_id: &BlobId) -> Result<BlobTierRefs> {
+        let classes: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT v.storage_class FROM version_segments s
+               JOIN object_versions v ON v.seq = s.version_seq
+             WHERE s.blob_id = $1 ORDER BY v.storage_class",
+        )
+        .bind(blob_id.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        let other: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM object_variants WHERE blob_id = $1)
+                 OR EXISTS (SELECT 1 FROM multipart_parts WHERE blob_id = $1)",
+        )
+        .bind(blob_id.as_str())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(BlobTierRefs { classes, other })
+    }
+}
+
+/// Last errors are kept short.
+fn truncate_error(error: &str) -> &str {
+    match error.char_indices().nth(500) {
+        Some((at, _)) => &error[..at],
+        None => error,
+    }
+}
+
+/// Queue (or re-target) the tier move of a version, inside the caller's
+/// transaction.
+pub(super) async fn queue_tier_move(
+    tx: &mut super::PgTx,
+    version_seq: i64,
+    storage_class: &str,
+    now: i64,
+) -> PgResult<()> {
+    sqlx::query(
+        "INSERT INTO tier_moves (version_seq, storage_class, attempts, not_before, last_error,
+                                 created_at)
+         VALUES ($1, $2, 0, $3, NULL, $3)
+         ON CONFLICT (version_seq) DO UPDATE SET storage_class = EXCLUDED.storage_class,
+             attempts = 0, not_before = EXCLUDED.not_before, last_error = NULL",
+    )
+    .bind(version_seq)
+    .bind(storage_class)
+    .bind(now)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }

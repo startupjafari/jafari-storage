@@ -96,6 +96,7 @@ fn put_path(c: &mut Criterion) {
                             parts_count: None,
                             precondition: WritePrecondition::default(),
                             completes_upload: None,
+                            tier_move: false,
                         })
                         .await
                         .unwrap();

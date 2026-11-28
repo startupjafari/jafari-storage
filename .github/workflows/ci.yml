@@ -43,10 +43,17 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U postgres" --health-interval 2s
           --health-timeout 5s --health-retries 30
+      # AWS KMS provider tests against LocalStack (KMS only).
+      localstack:
+        image: localstack/localstack:4.9
+        env:
+          SERVICES: kms
+        ports: ["14566:4566"]
     env:
       JAFARI_TEST_VAULT_ADDR: http://127.0.0.1:18200
       JAFARI_TEST_VAULT_TOKEN: dev-root-token
       JAFARI_TEST_POSTGRES_URL: postgres://postgres:jafari@127.0.0.1:15432/postgres
+      JAFARI_TEST_AWS_KMS_ENDPOINT: http://127.0.0.1:14566
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned toolchain (rust-toolchain.toml)
@@ -59,6 +66,12 @@ jobs:
           for _ in $(seq 30); do curl -sf http://127.0.0.1:18200/v1/sys/health && break; sleep 1; done
           curl -sf -X POST -H "X-Vault-Token: dev-root-token" \
             -d '{"type":"transit"}' http://127.0.0.1:18200/v1/sys/mounts/transit
+      - name: Wait for LocalStack KMS
+        run: |
+          for _ in $(seq 60); do
+            curl -sf http://127.0.0.1:14566/_localstack/health | grep -Eq '"kms": "(available|running)"' && break
+            sleep 1
+          done
       - run: cargo test --workspace --locked
 
   sdks:
@@ -160,3 +173,33 @@ jobs:
           tags: jafari-storage:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  helm:
+    name: Helm chart (lint + template)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        helm: [v3.22.1, v4.3.2]
+    env:
+      KUBECONFORM_VERSION: v0.8.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ matrix.helm }}
+      - name: Install kubeconform (checksum verified)
+        working-directory: ${{ runner.temp }}
+        run: |
+          base="https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}"
+          curl -sSfLO "$base/kubeconform-linux-amd64.tar.gz"
+          curl -sSfLO "$base/CHECKSUMS"
+          grep ' kubeconform-linux-amd64.tar.gz$' CHECKSUMS | sha256sum -c -
+          mkdir -p bin && tar -xzf kubeconform-linux-amd64.tar.gz -C bin kubeconform
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+      # helm lint --strict + helm template for the defaults and every
+      # deployments/helm/jafari-storage/ci/*-values.yaml, kubeconform -strict
+      # (ServiceMonitor via the CRDs catalog), the intended render failures,
+      # and kubectl kustomize deployments/kubernetes.
+      - name: Lint, render and validate
+        run: scripts/helm-check.sh

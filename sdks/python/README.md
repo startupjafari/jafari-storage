@@ -1,5 +1,8 @@
 # jafari-storage (Python)
 
+Install: `pip install jafari-storage` (once published; see
+[Releasing](https://github.com/startupjafari/jafari-storage/blob/main/sdks/README.md#releasing)).
+
 Python 3.9+, synchronous, standard-library HTTP; dependency `blake3`.
 
 ```python
@@ -16,7 +19,10 @@ upload = client.resumable("media", "clip.mov", content_type="video/quicktime")
 upload.upload(video)          # later: client.resume(upload.id, upload.part_size).upload(video)
 
 hits = client.search("quarterly budget", mode="hybrid", bucket="docs")
+page = client.search_page("budget", limit=50)        # page["next"] -> after=...
+keys = [h["key"] for h in client.search_all("budget", mode="keyword")]
+passport = client.object_health("docs", "report.pdf")  # status, lastVerified, copies
 ```
 
 Tests: `python -m unittest discover -s tests` (end-to-end with `JAFARI_ENDPOINT`, see
-[../README.md](../README.md)).
+[sdks/README.md](https://github.com/startupjafari/jafari-storage/blob/main/sdks/README.md)).

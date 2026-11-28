@@ -18,6 +18,8 @@ import {
   Search,
   ShieldCheck,
   Sun,
+  UserCog,
+  UserRound,
   X,
   Zap,
   type LucideIcon,
@@ -54,6 +56,7 @@ const NAV: { group?: Key; items: NavItem[] }[] = [
     group: 'nav.groupAccess',
     items: [
       { to: '/access-keys', label: 'nav.accessKeys', icon: KeyRound },
+      { to: '/roles', label: 'nav.roles', icon: UserCog },
       { to: '/encryption', label: 'nav.encryption', icon: ShieldCheck },
       { to: '/audit', label: 'nav.audit', icon: ScrollText },
     ],
@@ -166,6 +169,38 @@ function NodeChip() {
   );
 }
 
+/** Who is signed in: a person (OIDC) by name, or the node's admin token. */
+function Identity() {
+  const { t, locale } = useI18n();
+  const me = useQuery({ queryKey: keys.whoami, queryFn: api.whoami, staleTime: 60_000, retry: false });
+  if (!me.data) return null;
+  const who = me.data;
+  const label = who.kind === 'oidc' ? (who.name ?? who.id ?? t('shell.signedIn')) : t('shell.adminToken');
+  const details = [
+    who.roles.length ? t('shell.roles', { roles: who.roles.join(t('common.listSeparator')) }) : null,
+    who.expiresAt ? t('shell.sessionUntil', { time: formatDateTime(who.expiresAt, locale) }) : null,
+  ].filter(Boolean);
+  return (
+    <div className="flex min-w-0 items-center gap-2 px-1 text-xs" title={details.join('\n') || undefined}>
+      {who.kind === 'oidc' ? (
+        <UserRound className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+      ) : (
+        <KeyRound className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+      )}
+      <span className="truncate">
+        <span className="sr-only">{t('shell.signedInAs')} </span>
+        {label}
+      </span>
+    </div>
+  );
+}
+
+/** Ends the server session (OIDC) without waiting for it, then forgets the token. */
+function signOutNow() {
+  void api.logout().catch(() => undefined);
+  signOut('manual');
+}
+
 function SidebarBody({ inSheet = false }: { inSheet?: boolean }) {
   const { t } = useI18n();
   return (
@@ -208,11 +243,12 @@ function SidebarBody({ inSheet = false }: { inSheet?: boolean }) {
       </nav>
       <div className="flex shrink-0 flex-col gap-3 border-t border-sidebar-border px-4 py-3">
         <NodeChip />
+        <Identity />
         <div className="grid grid-cols-1 gap-2">
           <LanguageSwitch className="w-full" />
           <ThemeSwitch className="w-full" />
         </div>
-        <Button variant="ghost" size="sm" className="justify-start self-start" onClick={() => signOut('manual')}>
+        <Button variant="ghost" size="sm" className="justify-start self-start" onClick={signOutNow}>
           <LogOut aria-hidden />
           {t('shell.signOut')}
         </Button>

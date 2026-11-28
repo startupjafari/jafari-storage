@@ -224,9 +224,29 @@ pub struct LifecycleRuleXml {
     #[serde(rename = "AbortIncompleteMultipartUpload")]
     pub abort: Option<AbortIncompleteXml>,
     #[serde(rename = "Transition", default)]
-    pub transitions: Vec<serde::de::IgnoredAny>,
+    pub transitions: Vec<TransitionXml>,
     #[serde(rename = "NoncurrentVersionTransition", default)]
-    pub noncurrent_transitions: Vec<serde::de::IgnoredAny>,
+    pub noncurrent_transitions: Vec<NoncurrentTransitionXml>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct TransitionXml {
+    #[serde(rename = "Days")]
+    pub days: Option<u32>,
+    #[serde(rename = "Date")]
+    pub date: Option<String>,
+    #[serde(rename = "StorageClass")]
+    pub storage_class: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct NoncurrentTransitionXml {
+    #[serde(rename = "NoncurrentDays")]
+    pub noncurrent_days: Option<u32>,
+    #[serde(rename = "NewerNoncurrentVersions")]
+    pub newer_noncurrent_versions: Option<u32>,
+    #[serde(rename = "StorageClass")]
+    pub storage_class: Option<String>,
 }
 
 #[derive(Debug, Default, serde::Deserialize)]

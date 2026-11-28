@@ -65,6 +65,7 @@ async fn node(meta: &Arc<dyn MetadataStore>, id: &str, zone: &str, quorum: usize
             replicas: 2,
             write_quorum: quorum,
             l2_max_item_bytes: 64 * 1024,
+            erasure: storage_cluster::erasure::ErasureSettings::default(),
         },
         ClusterView::new(Duration::from_secs(30)),
         Some(PeerClient::new(id, SECRET, tls(), Duration::from_secs(10)).unwrap()),
@@ -123,6 +124,7 @@ async fn write(meta: &Arc<dyn MetadataStore>, on: &Node, body: Vec<u8>) -> Segme
                 compute_sha256: false,
                 checksum: None,
                 compressible: false,
+                storage_class: None,
             },
         )
         .await
@@ -372,6 +374,7 @@ async fn quorum_writes_and_authentication() {
                 compute_sha256: false,
                 checksum: None,
                 compressible: false,
+                storage_class: None,
             },
         )
         .await

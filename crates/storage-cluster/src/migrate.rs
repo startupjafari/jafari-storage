@@ -192,7 +192,9 @@ async fn place_blob(
                 return Ok(None);
             }
             let mut moved = 0;
-            if node_copies.is_empty() {
+            // Erasure-coded blobs whose shards are readable are already
+            // on the nodes.
+            if node_copies.is_empty() && !shards_readable(store, &blob.id).await? {
                 if !store.heal_local(&segment).await? {
                     return Err(storage_core::errors::StorageError::Unavailable(format!(
                         "blob {} cannot be fetched from backend {}",
@@ -212,7 +214,27 @@ async fn place_blob(
     }
 }
 
-async fn drop_node_copy(
+/// The blob is erasure-coded and at least `K` of its shards are healthy.
+/// (`move` keeps such shards: dropping them would strand the layout.)
+async fn shards_readable(
+    store: &TieredBlobStore,
+    blob: &storage_core::types::BlobId,
+) -> Result<bool> {
+    let Some(layout) = store.meta().erasure_layout(blob).await? else {
+        return Ok(false);
+    };
+    let healthy: std::collections::HashSet<u16> = store
+        .meta()
+        .blob_shards(blob)
+        .await?
+        .iter()
+        .filter(|s| s.state == LocationState::Ok)
+        .map(|s| s.shard)
+        .collect();
+    Ok(healthy.len() >= usize::from(layout.data_shards))
+}
+
+pub(crate) async fn drop_node_copy(
     store: &TieredBlobStore,
     blob: &storage_core::types::BlobId,
     node: &Location,

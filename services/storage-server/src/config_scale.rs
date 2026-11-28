@@ -1,10 +1,12 @@
 //! Stage 5 configuration: cluster, Smart Cache, search, Portable Objects.
 
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
+use storage_cluster::erasure::{ErasureSettings, Policy};
 
 use super::{Secret, TlsConfig};
 
@@ -55,6 +57,48 @@ pub struct ClusterConfig {
     pub orphan_sweep_hours: u64,
     /// Files younger than this are never treated as orphans.
     pub orphan_grace_secs: u64,
+    /// Durability policy of storage classes not in `storage_classes`:
+    /// `replicas` or `ec:K+M`.
+    pub durability: String,
+    /// Durability policy per S3 storage class.
+    pub storage_classes: BTreeMap<String, String>,
+    /// Blobs smaller than this (stored bytes) stay replicated.
+    pub erasure_min_bytes: u64,
+    /// Bytes per erasure-coding cell, in KiB.
+    pub erasure_cell_kib: u32,
+    /// Shards beyond K written before an erasure-coded write is
+    /// acknowledged (capped at M).
+    pub erasure_write_extra: u16,
+}
+
+impl ClusterConfig {
+    /// The durability policies, validated.
+    pub fn erasure_settings(&self) -> anyhow::Result<ErasureSettings> {
+        let parse = |raw: &str| Policy::parse(raw, self.replicas).map_err(anyhow::Error::msg);
+        let mut classes = HashMap::new();
+        for (class, policy) in &self.storage_classes {
+            if class.is_empty()
+                || class.len() > 64
+                || !class.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+            {
+                bail!("cluster.storage_classes: invalid storage class {class:?}");
+            }
+            classes.insert(
+                class.clone(),
+                parse(policy).with_context(|| format!("cluster.storage_classes.{class}"))?,
+            );
+        }
+        if !(4..=4096).contains(&self.erasure_cell_kib) {
+            bail!("cluster.erasure_cell_kib must be between 4 and 4096");
+        }
+        Ok(ErasureSettings {
+            default: parse(&self.durability).context("cluster.durability")?,
+            classes,
+            min_bytes: self.erasure_min_bytes,
+            cell_size: self.erasure_cell_kib * 1024,
+            write_extra: self.erasure_write_extra,
+        })
+    }
 }
 
 impl Default for ClusterConfig {
@@ -82,6 +126,11 @@ impl Default for ClusterConfig {
             verify_max_age_hours: 168,
             orphan_sweep_hours: 6,
             orphan_grace_secs: 3600,
+            durability: "replicas".into(),
+            storage_classes: BTreeMap::new(),
+            erasure_min_bytes: 1024 * 1024,
+            erasure_cell_kib: 256,
+            erasure_write_extra: 1,
         }
     }
 }
@@ -134,6 +183,56 @@ pub struct SearchSection {
     pub max_content_bytes: u64,
     /// Index existing objects at start-up (skips unchanged entries).
     pub reindex_on_start: bool,
+    /// Approximate nearest-neighbour graphs for large vector sets.
+    pub ann: AnnSection,
+}
+
+/// HNSW graphs for semantic search (`[search.ann]`). They live in memory
+/// and are rebuilt from the stored vectors at start-up.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AnnSection {
+    pub enabled: bool,
+    /// A tenant's graph is built from this many vectors, and a query uses
+    /// it when its buckets hold at least this many (exact search below).
+    pub threshold: u64,
+    /// Memory for all graphs together (including one being rebuilt).
+    pub max_bytes: u64,
+    /// Links per node (layer 0 keeps twice as many).
+    pub m: usize,
+    pub ef_construction: usize,
+    pub ef_search: usize,
+    /// Full rebuild period (purges deletions no query has come across).
+    pub rebuild_interval_secs: u64,
+}
+
+impl Default for AnnSection {
+    fn default() -> Self {
+        let core = storage_core::ann::AnnConfig::default();
+        Self {
+            enabled: true,
+            threshold: core.threshold,
+            max_bytes: core.max_bytes,
+            m: core.m,
+            ef_construction: core.ef_construction,
+            ef_search: core.ef_search,
+            rebuild_interval_secs: core.rebuild_interval.as_secs(),
+        }
+    }
+}
+
+impl AnnSection {
+    pub fn to_core(&self) -> storage_core::ann::AnnConfig {
+        storage_core::ann::AnnConfig {
+            threshold: self.threshold,
+            max_bytes: self.max_bytes,
+            m: self.m,
+            ef_construction: self.ef_construction,
+            ef_search: self.ef_search,
+            rebuild_interval: std::time::Duration::from_secs(self.rebuild_interval_secs),
+            ..storage_core::ann::AnnConfig::default()
+        }
+    }
 }
 
 impl Default for SearchSection {
@@ -148,6 +247,7 @@ impl Default for SearchSection {
             http_timeout_secs: 30,
             max_content_bytes: 1024 * 1024,
             reindex_on_start: true,
+            ann: AnnSection::default(),
         }
     }
 }
@@ -161,6 +261,13 @@ pub struct PortableConfig {
     pub migration_budget_secs: u64,
     /// Remove backend objects no copy record accounts for (0 = never).
     pub backend_sweep_hours: u64,
+    /// How often queued tier moves (data of objects in storage classes
+    /// kept on a backend) are worked on (0 = never).
+    pub tiering_interval_secs: u64,
+    /// Queued tier moves looked at per pass.
+    pub tiering_batch: u32,
+    /// Bytes one tiering pass may copy before it yields.
+    pub tiering_bytes_per_pass: u64,
 }
 
 impl Default for PortableConfig {
@@ -169,12 +276,48 @@ impl Default for PortableConfig {
             migration_interval_secs: 10,
             migration_budget_secs: 30,
             backend_sweep_hours: 24,
+            tiering_interval_secs: 60,
+            tiering_batch: 200,
+            tiering_bytes_per_pass: 1024 * 1024 * 1024,
         }
     }
 }
 
+/// Every storage class Jafari knows, local: classes stay labels until an
+/// operator points them at a backend.
+pub(super) fn default_storage_classes() -> std::collections::BTreeMap<String, String> {
+    storage_core::storage_class::KNOWN
+        .iter()
+        .filter(|c| c.name != storage_core::storage_class::STANDARD)
+        .map(|c| (c.name.to_owned(), "local".to_owned()))
+        .collect()
+}
+
+impl super::Config {
+    /// The configured storage classes (validated by `Config::validate`).
+    pub fn storage_classes(&self) -> anyhow::Result<storage_core::storage_class::StorageClasses> {
+        storage_core::storage_class::StorageClasses::from_config(
+            self.storage_classes
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str())),
+        )
+        .map_err(|e| anyhow::anyhow!("storage_classes: {e}"))
+    }
+}
+
 pub(super) fn validate(config: &super::Config) -> anyhow::Result<()> {
+    let classes = config.storage_classes()?;
     let c = &config.cluster;
+    // A durability policy for a class nobody may write in would be dead
+    // configuration (usually a typo or a class turned "off" later).
+    for class in c.storage_classes.keys() {
+        if !classes.accepts(class) {
+            bail!(
+                "cluster.storage_classes.{class}: the class is not accepted by [storage_classes] \
+                 (unknown or \"off\")"
+            );
+        }
+    }
     if !storage_cluster::residency::valid_label(&c.jurisdiction) {
         bail!("cluster.jurisdiction must be 1-32 of [a-z0-9-]");
     }
@@ -209,9 +352,17 @@ pub(super) fn validate(config: &super::Config) -> anyhow::Result<()> {
         if config.encryption.enabled && config.encryption.provider == "local" {
             tracing::warn!(
                 "cluster with encryption.provider = local: every node needs the same master key \
-                 and keys/kek directory; prefer provider = vault"
+                 and keys/kek directory; prefer provider = vault, aws or gcp"
             );
         }
+    }
+    let erasure = c.erasure_settings()?;
+    if !c.enabled
+        && std::iter::once(&erasure.default)
+            .chain(erasure.classes.values())
+            .any(|p| *p != Policy::Replicas)
+    {
+        tracing::warn!("erasure-coding policies only apply in a cluster (cluster.enabled = true)");
     }
     let s = &config.search;
     match s.embedder.as_str() {
@@ -225,6 +376,21 @@ pub(super) fn validate(config: &super::Config) -> anyhow::Result<()> {
     }
     if !(16..=4096).contains(&s.dims) {
         bail!("search.dims must be between 16 and 4096");
+    }
+    let a = &s.ann;
+    if !(1..=100_000).contains(&a.threshold) {
+        // Below the threshold queries are scored exactly over every vector
+        // of their buckets, so it also bounds the work of an exact query.
+        bail!("search.ann.threshold must be between 1 and 100000");
+    }
+    if !(4..=64).contains(&a.m) {
+        bail!("search.ann.m must be between 4 and 64");
+    }
+    if !(a.m..=2000).contains(&a.ef_construction) || !(10..=2000).contains(&a.ef_search) {
+        bail!("search.ann: m <= ef_construction <= 2000 and 10 <= ef_search <= 2000");
+    }
+    if a.rebuild_interval_secs < 60 {
+        bail!("search.ann.rebuild_interval_secs must be at least 60");
     }
     Ok(())
 }

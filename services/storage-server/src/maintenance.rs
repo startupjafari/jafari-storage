@@ -17,6 +17,7 @@ use storage_core::integrity::{ScrubOptions, ScrubReport};
 use storage_core::ports::{BlobStore, MetadataStore};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
+use tracing::Instrument as _;
 
 use crate::runtime::Runtime;
 
@@ -119,12 +120,11 @@ pub async fn lifecycle_pass(runtime: &Runtime) -> anyhow::Result<Vec<LifecycleRe
                 continue;
             }
         };
-        let changed = report.expired
-            + report.noncurrent_deleted
-            + report.delete_markers_removed
-            + report.uploads_aborted;
+        let changed = report.changes();
         if changed > 0 {
             metrics::counter!("jafari_lifecycle_actions_total").increment(changed);
+            metrics::counter!("jafari_lifecycle_transitions_total")
+                .increment(report.transitioned + report.noncurrent_transitioned);
             runtime
                 .audit
                 .record(
@@ -137,6 +137,28 @@ pub async fn lifecycle_pass(runtime: &Runtime) -> anyhow::Result<Vec<LifecycleRe
         reports.push(report);
     }
     Ok(reports)
+}
+
+/// Move the data of objects in backend-tiered storage classes (lifecycle
+/// transitions, writes in such a class) to their backend.
+pub async fn tiering_pass(
+    runtime: &Runtime,
+) -> anyhow::Result<storage_cluster::tiering::TierReport> {
+    let portable = &runtime.config.portable;
+    let report = storage_cluster::tiering::tier_pass(
+        &runtime.placement,
+        runtime.core.storage_classes(),
+        storage_cluster::tiering::TierOptions {
+            max_moves: portable.tiering_batch.max(1),
+            max_bytes: portable.tiering_bytes_per_pass.max(1),
+        },
+        Utc::now(),
+    )
+    .await?;
+    if report.moved + report.retried > 0 {
+        tracing::info!(?report, "tiering pass");
+    }
+    Ok(report)
 }
 
 /// Deliver pending outbox events to subscribers (at-least-once).
@@ -198,6 +220,9 @@ pub async fn scrub_pass(
     Ok(report)
 }
 
+/// Loops that wake every few seconds, mostly to find nothing to do.
+const POLLING_LOOPS: &[&str] = &["jobs", "outbox", "audit", "governor", "heartbeat", "gauges"];
+
 async fn every(
     period: Duration,
     shutdown: CancellationToken,
@@ -206,12 +231,21 @@ async fn every(
 ) {
     let mut ticker = tokio::time::interval(period);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Frequent polling loops get no span of their own (the work they find
+    // does, e.g. each intent job); the others get one span per run.
+    let traced = !POLLING_LOOPS.contains(&name);
     loop {
         tokio::select! {
             _ = ticker.tick() => {}
             () = shutdown.cancelled() => return,
         }
-        if let Err(err) = task().await {
+        let span = if traced {
+            storage_telemetry::background_span(name)
+        } else {
+            tracing::Span::none()
+        };
+        if let Err(err) = task().instrument(span.clone()).await {
+            storage_telemetry::mark_error(&span);
             tracing::error!(task = name, error = %err, "background task failed");
         }
     }
@@ -485,6 +519,7 @@ fn spawn_placement(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cance
         let rt = runtime.clone();
         let stop = shutdown.clone();
         let mut cursor: Option<storage_core::types::BlobId> = None;
+        let mut ec_cursor: Option<storage_core::types::BlobId> = None;
         tracker.spawn(every(
             Duration::from_secs(cluster.replication_interval_secs.max(1)),
             shutdown.clone(),
@@ -523,6 +558,32 @@ fn spawn_placement(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cance
                         break;
                     }
                 }
+                // Erasure-coded blobs: rebuild lost shards, move shards
+                // off draining nodes, trim stale records (same budget).
+                loop {
+                    if budget == 0 || stop.is_cancelled() {
+                        break;
+                    }
+                    let report = workers::erasure_pass(
+                        &rt.placement,
+                        &residency,
+                        ec_cursor.as_ref(),
+                        c.replication_batch.max(1),
+                        budget,
+                    )
+                    .await?;
+                    budget = budget.saturating_sub(report.bytes);
+                    ec_cursor = report.next.clone();
+                    if report.rebuilt + report.moved + report.trimmed > 0
+                        || report.degraded + report.unavailable > 0
+                    {
+                        tracing::info!(?report, "erasure repair pass");
+                    }
+                    metrics::gauge!("jafari_erasure_degraded_blobs").set(report.degraded as f64);
+                    if ec_cursor.is_none() {
+                        break;
+                    }
+                }
                 Ok(())
             },
         ));
@@ -551,6 +612,15 @@ fn spawn_placement(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cance
                 .await?;
                 if report.healed + report.damaged > 0 {
                     tracing::warn!(?report, "verified local copies");
+                }
+                let report = workers::verify_shards_pass(
+                    &rt.placement,
+                    Duration::from_secs(c.verify_max_age_hours * 3600),
+                    c.verify_batch.max(1),
+                )
+                .await?;
+                if report.healed + report.damaged > 0 {
+                    tracing::warn!(?report, "verified local shards");
                 }
                 Ok(())
             },
@@ -602,7 +672,7 @@ fn spawn_placement(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cance
     }
 
     let rt = runtime.clone();
-    let holder = node;
+    let holder = node.clone();
     let period = Duration::from_secs(portable.migration_interval_secs.max(1));
     let budget = Duration::from_secs(portable.migration_budget_secs.max(1));
     tracker.spawn(every(
@@ -624,6 +694,56 @@ fn spawn_placement(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cance
             Ok(())
         },
     ));
+
+    // Storage-class tiers: one node at a time, as maintenance work.
+    if portable.tiering_interval_secs > 0 {
+        let rt = runtime.clone();
+        let holder = node.clone();
+        let stop = shutdown.clone();
+        let period = Duration::from_secs(portable.tiering_interval_secs);
+        tracker.spawn(every(
+            period,
+            shutdown.clone(),
+            "tiering",
+            async move || {
+                if !rt
+                    .metadata
+                    .try_lease("tiering", &holder, period * 5)
+                    .await?
+                {
+                    return Ok(());
+                }
+                let Some(_slot) = rt
+                    .governor
+                    .adaptive()
+                    .background(Priority::Maintenance, &stop)
+                    .await
+                else {
+                    return Ok(());
+                };
+                tiering_pass(&rt).await.map(|_| ())
+            },
+        ));
+    }
+
+    // Vector graphs are not persisted: build them from the stored vectors
+    // (queries use exact search until a tenant's graph is ready).
+    if let Some(settings) = runtime.core.search_settings()
+        && let (Some(ann), Some(embedder)) = (settings.ann.clone(), settings.embedder.clone())
+    {
+        let shutdown = shutdown.clone();
+        tracker.spawn(async move {
+            let model = embedder.model();
+            tokio::select! {
+                result = ann.warm(&model) => match result {
+                    Ok(built) if built > 0 => tracing::info!(built, "vector indexes ready"),
+                    Ok(_) => {}
+                    Err(err) => tracing::warn!(error = %err, "cannot build vector indexes"),
+                },
+                () = shutdown.cancelled() => {}
+            }
+        });
+    }
 
     if runtime.config.search.enabled && runtime.config.search.reindex_on_start {
         let rt = runtime;

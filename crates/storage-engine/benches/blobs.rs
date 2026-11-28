@@ -30,6 +30,7 @@ fn options(size: usize) -> WriteOptions {
         compute_sha256: false,
         checksum: None,
         compressible: false,
+        storage_class: None,
     }
 }
 

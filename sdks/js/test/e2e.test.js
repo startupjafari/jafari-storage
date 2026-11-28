@@ -53,4 +53,30 @@ test('delta transfer, resumable uploads, delivery, prefetch', { skip: !JAFARI_EN
   }
   assert.equal(hits[0].key, 'a b.txt');
   assert.equal(hits[0].bucket, bucket);
+
+  // Pages join up; the last one has no cursor.
+  for (const k of ['p1.txt', 'p2.txt', 'p3.txt']) await client.putObject(bucket, `pages/${k}`, new TextEncoder().encode('paged words'), 'text/plain');
+  let all = [];
+  for (let i = 0; i < 100 && all.length < 3; i++) {
+    all = [];
+    for await (const hit of client.searchAll('paged', { bucket, mode: 'keyword', limit: 2 })) all.push(hit.key);
+    if (all.length < 3) await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.deepEqual([...all].sort(), ['pages/p1.txt', 'pages/p2.txt', 'pages/p3.txt']);
+  const firstPage = await client.searchPage('paged', { bucket, mode: 'text', limit: 2 });
+  assert.equal(firstPage.results.length, 2);
+  assert.ok(firstPage.next);
+  const last = await client.searchPage('paged', { bucket, mode: 'text', limit: 2, after: firstPage.next });
+  assert.equal(last.results.length, 1);
+  assert.equal(last.next, null);
+
+  // Health passport of a fresh object.
+  assert.equal(caps.features.objectHealth, true);
+  const passport = await client.objectHealth(bucket, 'a b.txt');
+  assert.equal(passport.status, 'healthy');
+  assert.equal(passport.readable, true);
+  assert.equal(passport.checksum.algorithm, 'blake3');
+  assert.equal(passport.segments.total, 1);
+  assert.ok(passport.copies.minimum >= 1, JSON.stringify(passport));
+  await assert.rejects(client.objectHealth(bucket, 'missing.txt'), (err) => err.status === 404);
 });

@@ -1,5 +1,5 @@
-//! Data at rest: compression, envelope encryption (local keyring and Vault
-//! Transit), KEK rotation with re-wrapping, and deduplication.
+//! Data at rest: compression, envelope encryption (local keyring, Vault
+//! Transit, AWS KMS), KEK rotation with re-wrapping, and deduplication.
 
 mod common;
 
@@ -249,6 +249,95 @@ async fn vault_transit_encryption() {
     assert_ne!(report["currentKeyId"], first);
     assert_eq!(report["rewrapped"], 1);
     assert_eq!(get(&node, "vaulted", "a.jsonl").await, body);
+}
+
+/// `CreateKey` on an AWS KMS emulator (LocalStack), signed with its dummy
+/// credentials; returns the key ARN.
+async fn create_kms_key(endpoint: &str) -> String {
+    use aws_credential_types::Credentials;
+    use aws_sigv4::http_request::{SignableBody, SignableRequest, SigningSettings, sign};
+    use aws_sigv4::sign::v4;
+    let identity = Credentials::new("test", "test", None, None, "test").into();
+    let params = v4::SigningParams::builder()
+        .identity(&identity)
+        .region("us-east-1")
+        .name("kms")
+        .time(std::time::SystemTime::now())
+        .settings(SigningSettings::default())
+        .build()
+        .unwrap()
+        .into();
+    let url = format!("{}/", endpoint.trim_end_matches('/'));
+    let host = url.split("://").nth(1).unwrap().split('/').next().unwrap();
+    let body = br#"{"Description":"jafari-storage e2e"}"#;
+    let headers = [
+        ("host", host),
+        ("content-type", "application/x-amz-json-1.1"),
+        ("x-amz-target", "TrentService.CreateKey"),
+    ];
+    let signable =
+        SignableRequest::new("POST", &url, headers.into_iter(), SignableBody::Bytes(body)).unwrap();
+    let (instructions, _) = sign(signable, &params).unwrap().into_parts();
+    let mut request = reqwest::Client::new()
+        .post(&url)
+        .header("content-type", "application/x-amz-json-1.1")
+        .header("x-amz-target", "TrentService.CreateKey")
+        .body(body.to_vec());
+    for (name, value) in instructions.headers() {
+        request = request.header(name, value);
+    }
+    let created = json_of(request.send().await.unwrap()).await;
+    created["KeyMetadata"]["Arn"].as_str().unwrap().to_owned()
+}
+
+/// Runs against LocalStack when `JAFARI_TEST_AWS_KMS_ENDPOINT` is set (see
+/// DEVELOPMENT.md).
+#[tokio::test]
+async fn aws_kms_encryption() {
+    let Ok(endpoint) = std::env::var("JAFARI_TEST_AWS_KMS_ENDPOINT") else {
+        eprintln!("skipping: JAFARI_TEST_AWS_KMS_ENDPOINT not set");
+        return;
+    };
+    let key = create_kms_key(&endpoint).await;
+    let configured = key.clone();
+    let node = TestNode::start_with(tempfile::tempdir().unwrap(), move |c| {
+        c.encryption.enabled = true;
+        c.encryption.provider = "aws".into();
+        let aws = &mut c.encryption.aws;
+        aws.key_id = Some(configured);
+        aws.region = Some("us-east-1".into());
+        aws.endpoint = Some(endpoint);
+        aws.access_key_id = Some("test".into());
+        aws.secret_access_key = Some(storage_server::config::Secret::new("test"));
+    })
+    .await;
+    node.bucket("kms").await;
+    let body = text(5000);
+    put(&node, "kms", "a.jsonl", body.clone(), "application/json").await;
+    assert_eq!(get(&node, "kms", "a.jsonl").await, body);
+    assert_eq!(
+        range(&node, "kms", "a.jsonl", "bytes=100-199").await,
+        body[100..200]
+    );
+
+    let status = admin(&node, "GET", "/admin/v1/encryption").await;
+    assert_eq!(status["provider"], "aws");
+    assert_eq!(status["currentKeyId"], format!("aws:{key}"));
+    let ready = json_of(
+        reqwest::Client::new()
+            .get(format!("{}/health/ready", node.admin))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(ready["checks"]["kms"]["status"], "ok", "{ready}");
+
+    // AWS rotates key material behind the same key id: nothing to re-wrap.
+    let report = admin(&node, "POST", "/admin/v1/encryption/rotate").await;
+    assert_eq!(report["currentKeyId"], format!("aws:{key}"));
+    assert_eq!(report["rewrapped"], 0);
+    assert_eq!(get(&node, "kms", "a.jsonl").await, body);
 }
 
 #[tokio::test]

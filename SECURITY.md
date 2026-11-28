@@ -24,10 +24,61 @@ impact you observed. We aim to acknowledge reports within 3 working days.
 * Access-key secrets are sealed at rest with AES-256-GCM under a 256-bit
   master key; the key id is bound as associated data. Secrets are shown once
   at creation and never listed or logged.
-* Role-based authorization (`owner`, `read-write`, `read-only`) with optional
-  per-key bucket scope. Tenant isolation is enforced again in the core.
+* Role-based authorization: every access key has a role (`owner`,
+  `read-write`, `read-only`) and an optional bucket scope; further roles can
+  be bound to it (RBAC, below). Tenant isolation is enforced again in the
+  core.
 * The admin API runs on a separate listener (loopback by default) and needs a
-  bearer token of at least 16 characters, compared in constant time.
+  bearer token: the static admin token (at least 16 characters, compared in
+  constant time, every permission — the break-glass credential) or an admin
+  session opened through OpenID Connect, limited to the permissions of its
+  roles.
+* **RBAC** (migration 0013): roles are lists of permissions over a fixed
+  vocabulary — every S3 action (`s3:GetObject`, …) and admin-plane groups
+  (`admin:Read`, `admin:ReadAudit`, `admin:ManageAccessKeys`,
+  `admin:ManageRoles`, `admin:ManageQuotas`, `admin:ManageIntents`,
+  `admin:ManageEncryption`, `admin:ManageCluster`, `admin:RunMaintenance`),
+  as exact names or patterns ending in `*`. Data-plane permissions can be
+  limited to a bucket (or bucket-name prefix) and a key prefix (object keys,
+  and the `prefix` of listings). Built-in roles (`admin`, `operator`,
+  `viewer`, `auditor`, `owner`, `read-write`, `read-only`) are seeded and
+  immutable; custom roles are managed under `/admin/v1/roles`. Bindings
+  (`/admin/v1/bindings`) grant a role to an access key, an OIDC user or an
+  OIDC group. Permissions only add rights: a key's bucket scope and explicit
+  `Deny` statements in bucket policies still win. Admin routes that are not
+  mapped to a permission need `admin:*` (fail closed). Role and binding
+  changes are audited (`rbac.role.*`, `rbac.binding.*`) and apply at once on
+  the node that made them (other nodes: after the credential cache TTL).
+  `admin:ManageRoles` and `admin:ManageAccessKeys` amount to full control
+  (their holder can grant themselves anything): give them to administrators
+  only.
+* **OpenID Connect sign-in** (`[admin.oidc]`): the admin listener is a
+  confidential or public OIDC client using the authorization code flow
+  with PKCE (S256). `state` (bound to the browser by an `HttpOnly`,
+  `SameSite=Lax` cookie), `nonce` and the PKCE verifier stay on the server
+  for 10 minutes; the code is exchanged over the back channel, so ID and
+  access tokens never reach the browser. The ID token is validated with
+  `jsonwebtoken`: asymmetric algorithms only (never `none` or HMAC), a key
+  from the provider's JWKS (found through discovery, whose `issuer` must
+  match exactly; cached, refetched on an unknown `kid` at most every
+  `jwks_min_refresh_secs` and after `jwks_ttl_secs`, so rotation works and
+  random key ids cannot hammer the provider), `iss`, `aud` (one of
+  `audiences`, default the client id), `azp`, `exp` and `nbf` with
+  `clock_skew_secs` of leeway, and the login's `nonce`. Provider URLs must
+  use HTTPS (HTTP only on loopback), redirects are not followed and
+  responses are size-capped. The callback hands the console a one-time
+  code (60 s, single use) in the redirect URL, which the console trades for
+  a session token (256 random bits, stored as a SHA-256 hash, valid
+  `session_ttl_secs`, revocable with `POST /admin/v1/auth/logout`). The
+  session's permissions are resolved from bindings of the user
+  (`user_claim`, `sub` by default) and of its groups (`groups_claim`) plus
+  `group_roles` on every request; sign-ins without any role are refused.
+  Sign-ins, denials and failures are audited (`admin.session.create`,
+  `admin.access`, `admin.auth`); failed callbacks count towards the
+  per-address block. Sessions live in the memory of the node that issued
+  them: a restart signs everyone out, and behind a load balancer the admin
+  listener needs sticky sessions. The data plane does not accept OIDC
+  tokens (no STS).
 * Path traversal is impossible by construction: object keys never become
   file paths.
 * XML hardening: DTD and entity declarations are rejected and bodies are
@@ -74,8 +125,15 @@ impact you observed. We aim to acknowledge reports within 3 working days.
   block; the authenticated data binds the blob id, block index, last-block
   flag and compression flag, so blocks cannot be moved, reordered,
   truncated or altered. Data keys are wrapped by a key-encryption key from
-  the local keyring (sealed by the master key) or HashiCorp Vault Transit,
-  and never written in clear. KEK rotation re-wraps data keys without
+  the local keyring (sealed by the master key), HashiCorp Vault Transit,
+  AWS KMS or Google Cloud KMS, and never written in clear. With Vault and
+  the cloud KMSs the KEK never leaves the key service, and every wrapped key
+  is bound to its blob (Vault: a hash in the wrapped plaintext; AWS: the
+  encryption context; GCP: additional authenticated data), so a wrapped key
+  copied to another blob does not unwrap. Plaintext data keys and the
+  buffers that carry them to and from the key service are zeroized after
+  use; cloud credentials (session tokens, OAuth tokens, service-account
+  keys) live in zeroizing buffers and are never logged. KEK rotation re-wraps data keys without
   rewriting data (`POST /admin/v1/encryption/rotate`, audited as
   `encryption.kek.rotate`).
 * **Deduplication** is scoped to one tenant and never reveals whether
@@ -95,8 +153,8 @@ impact you observed. We aim to acknowledge reports within 3 working days.
   authenticated caller.
 * **Web console:** static files under `/console/` on the admin listener
   with a strict Content-Security-Policy (`default-src 'self'`,
-  `frame-ancestors 'none'`); the admin token is kept in session storage
-  only and sent as a bearer token.
+  `frame-ancestors 'none'`); the admin token or OIDC session token is kept
+  in session storage only and sent as a bearer token.
 
 **Not yet implemented — plan deployments accordingly**
 
@@ -106,7 +164,9 @@ impact you observed. We aim to acknowledge reports within 3 working days.
   encryption can leak information through stored sizes for
   attacker-influenced content; set `compression.enabled = false` where that
   matters. Blobs written before encryption was enabled stay unencrypted.
-* No OIDC yet. Rate limits and the policy cache are per node (in memory).
+* No STS (`AssumeRoleWithWebIdentity`): the data plane authenticates with
+  access keys only. Rate limits, the policy cache and admin sessions are per
+  node (in memory).
 
 ## Operational guidance
 
@@ -119,6 +179,31 @@ impact you observed. We aim to acknowledge reports within 3 working days.
   Vault, give the server a token limited to `encrypt`, `decrypt` and (for
   rotation) `rotate` on its Transit key, and back up the Transit key — data
   is unreadable without it.
+* With AWS KMS, use a customer-managed symmetric key and give the node's
+  role only `kms:Encrypt`, `kms:Decrypt` and `kms:DescribeKey` on it (plus
+  `kms:RotateKeyOnDemand` if it should rotate); a key-policy condition on
+  `kms:EncryptionContextKeys` = `jafari:blob` keeps the key from being used
+  without a blob binding. Prefer roles (IRSA, Pod Identity, instance
+  profile) over static keys; never put a secret key in a config file —
+  use `JAFARI_ENCRYPTION__AWS__SECRET_ACCESS_KEY` if you must. Never
+  schedule deletion of a key that wrapped data keys: their blobs are
+  unreadable without it. Re-pointing `key_id` or its alias moves data keys
+  to the new key by re-wrapping; keep the old key enabled until
+  `jafari-storage encryption status` shows no blob uses it.
+* With Google Cloud KMS, grant the service account
+  `roles/cloudkms.cryptoKeyEncrypterDecrypter` and `cloudkms.cryptoKeys.get`
+  on the key (plus `cloudkms.cryptoKeyVersions.create` and
+  `cloudkms.cryptoKeys.update` and `cloudkms.cryptoKeyVersions.get` if the
+  node should rotate). Prefer the
+  metadata server / Workload Identity to key files; a key file must be
+  readable by the server user only, and an inline key belongs in
+  `JAFARI_ENCRYPTION__GCP__CREDENTIALS_JSON`. Do not disable or destroy an
+  older key version until no blob uses it (`encryption status`).
+* Every node of a cluster must reach the same KEK provider and key: a
+  wrapped data key is only usable through it. A node has one provider, and
+  switching `provider` does not convert existing data keys: blobs wrapped
+  by the previous provider become unreadable, so do not switch providers
+  on a node that holds encrypted data.
 * In a cluster every node needs the same master key (it seals access-key
   and backend secrets in the shared metadata); nodes refuse to start in
   cluster mode rather than generate one of their own.
@@ -135,7 +220,15 @@ impact you observed. We aim to acknowledge reports within 3 working days.
   `jafari-storage encryption status` until no blob uses an old key.
 * Never commit `.env`. The repository ignores it.
 * Prefer `read-only` or bucket-scoped keys for applications; reserve
-  `owner` keys for administration.
+  `owner` keys for administration. To give a key a little more (uploads
+  under one prefix, say), bind a narrow custom role to it rather than
+  raising its role.
+* With OIDC in place, keep the static admin token as break-glass only: store
+  it offline, or unset `JAFARI_ADMIN__TOKEN` and set it again when needed.
+  Map provider groups to the narrowest built-in role (`viewer`, `auditor`,
+  `operator`), and review bindings (`/admin/v1/bindings`) like any other
+  grant. Serve the admin listener over TLS when browsers reach it from
+  other machines (the session token is a bearer token).
 * Keep public buckets narrow: grant `s3:GetObject` on a key prefix rather
   than `s3:*`, and remember that a policy `Allow` adds rights to keys whose
   role would not have them.

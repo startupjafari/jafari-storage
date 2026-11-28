@@ -1,0 +1,56 @@
+{{- if .Values.tests.enabled }}
+{{- $insecureAdmin := ternary "--insecure " "" .Values.tls.admin.enabled }}
+{{- $insecureS3 := ternary "--insecure " "" .Values.tls.server.enabled }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "jafari-storage.fullname" . }}-test
+  namespace: {{ .Release.Namespace }}
+  labels:
+    helm.sh/chart: {{ include "jafari-storage.chart" . }}
+    app.kubernetes.io/name: {{ include "jafari-storage.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/component: test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext:
+    runAsNonRoot: true
+    # curl_user in curlimages/curl
+    runAsUser: 100
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: health
+      image: "{{ .Values.tests.image.repository }}:{{ .Values.tests.image.tag }}"
+      imagePullPolicy: {{ .Values.tests.image.pullPolicy }}
+      command: ["/bin/sh", "-ec"]
+      args:
+        - |
+          retry="--retry 12 --retry-delay 5 --retry-all-errors --connect-timeout 5 --max-time 20"
+          echo "admin: /health/ready"
+          curl -fsS $retry {{ $insecureAdmin }}{{ include "jafari-storage.adminScheme" . }}://{{ include "jafari-storage.adminName" . }}.{{ .Release.Namespace }}.svc:{{ .Values.adminService.port }}/health/ready
+          echo
+          echo "data: /jtp/v1/health"
+          curl -fsS $retry {{ $insecureS3 }}{{ include "jafari-storage.s3Scheme" . }}://{{ include "jafari-storage.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}/jtp/v1/health
+          echo
+      {{- with .Values.tests.resources }}
+      resources:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop:
+            - ALL
+{{- end }}

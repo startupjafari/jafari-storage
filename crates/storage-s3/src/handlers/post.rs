@@ -210,18 +210,28 @@ impl Stream for SizeLimited {
     }
 }
 
-/// `http(s)://host/bucket/key` for the `Location` of the new object.
-fn object_location(headers: &HeaderMap, bucket: &str, key: &str) -> Option<String> {
+/// The `Location` of the new object, in the addressing style of the
+/// request: `http(s)://host/bucket/key` or `http(s)://bucket.domain/key`.
+fn object_location(
+    headers: &HeaderMap,
+    bucket: &str,
+    key: &str,
+    virtual_hosted: bool,
+) -> Option<String> {
     let host = header_str(headers, "host")?;
     let scheme = match header_str(headers, "x-forwarded-proto") {
         Some(proto) if proto.eq_ignore_ascii_case("https") => "https",
         _ => "http",
     };
-    Some(format!(
-        "{scheme}://{host}/{}/{}",
-        sigv4::uri_encode(bucket.as_bytes(), true),
-        sigv4::uri_encode(key.as_bytes(), false)
-    ))
+    let key = sigv4::uri_encode(key.as_bytes(), false);
+    Some(if virtual_hosted {
+        format!("{scheme}://{host}/{key}")
+    } else {
+        format!(
+            "{scheme}://{host}/{}/{key}",
+            sigv4::uri_encode(bucket.as_bytes(), true)
+        )
+    })
 }
 
 pub async fn post_object(ctx: Ctx<'_>, body: Body) -> Result<Response, S3Error> {
@@ -373,7 +383,7 @@ pub async fn post_object(ctx: Ctx<'_>, body: Body) -> Result<Response, S3Error> 
     metrics::counter!("jafari_post_uploads_total").increment(1);
 
     let etag = quoted_etag(&output.etag);
-    let location = object_location(ctx.headers(), &bucket, &key);
+    let location = object_location(ctx.headers(), &bucket, &key, ctx.target.virtual_hosted);
     let mut response = Response::builder();
     if let Some(version) = &output.version_id {
         response = response.header("x-amz-version-id", version);

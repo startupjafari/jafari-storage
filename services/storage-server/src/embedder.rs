@@ -78,6 +78,7 @@ impl Embedder for HttpEmbedder {
             request = request.bearer_auth(key);
         }
         let response = request
+            .headers(storage_telemetry::current_headers())
             .send()
             .await
             .map_err(|e| StorageError::Unavailable(format!("embedder: {e}")))?;

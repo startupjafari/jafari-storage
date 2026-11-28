@@ -131,6 +131,9 @@ pub struct CopyObjectInput {
     pub metadata: MetadataDirective,
     pub tagging: TaggingDirective,
     pub precondition: WritePrecondition,
+    /// `x-amz-storage-class` of the copy; like S3, `STANDARD` when absent
+    /// (whatever the metadata directive).
+    pub storage_class: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -161,8 +164,10 @@ impl StorageCore {
     ) -> Result<PutObjectOutput> {
         validate_object_key(&input.key)?;
         validate_attributes(&input.attributes)?;
+        self.check_storage_class(&input.attributes)?;
         validate_tags(&input.tags)?;
         let bucket = self.bucket_for(ctx, &input.bucket).await?;
+        let tier_move = self.needs_tier_move(&input.attributes);
         let intent_max = self
             .admit_intent(&ctx.tenant_id, &input.attributes, input.content_length)
             .await?;
@@ -185,6 +190,7 @@ impl StorageCore {
                 crate::service::IngestHints {
                     content_type: input.attributes.content_type.as_deref(),
                     dedup: true,
+                    storage_class: input.attributes.storage_class.as_deref(),
                 },
             )
             .await?;
@@ -205,6 +211,7 @@ impl StorageCore {
                 parts_count: None,
                 precondition: input.precondition.clone(),
                 completes_upload: None,
+                tier_move,
             })
             .await?;
         Ok(PutObjectOutput {
@@ -415,6 +422,26 @@ impl StorageCore {
     // Copy (zero-copy: the new version references the source blobs)
     // -----------------------------------------------------------------------
 
+    /// Resolve the source of a copy (CopyObject, UploadPartCopy) and apply
+    /// the `x-amz-copy-source-if-*` conditions: for copies every failed
+    /// condition is a 412, never a 304.
+    pub(crate) async fn copy_source(
+        &self,
+        bucket: &Bucket,
+        key: &str,
+        version_id: Option<&str>,
+        conditions: &ReadConditions,
+    ) -> Result<ObjectVersion> {
+        let source = self.resolve_version(bucket, key, version_id).await?;
+        conditions
+            .evaluate(&source.etag, source.last_modified)
+            .map_err(|err| match err {
+                StorageError::NotModified { .. } => StorageError::PreconditionFailed,
+                other => other,
+            })?;
+        Ok(source)
+    }
+
     pub async fn copy_object(
         &self,
         ctx: &RequestContext,
@@ -428,23 +455,23 @@ impl StorageCore {
             self.bucket_for(ctx, &input.bucket).await?
         };
         let source = self
-            .resolve_version(
+            .copy_source(
                 &source_bucket,
                 &input.source_key,
                 input.source_version_id.as_deref(),
+                &input.source_conditions,
             )
             .await?;
-        // For copies, every failed source condition is a 412 (never 304).
-        input
-            .source_conditions
-            .evaluate(&source.etag, source.last_modified)
-            .map_err(|err| match err {
-                StorageError::NotModified { .. } => StorageError::PreconditionFailed,
-                other => other,
-            })?;
 
+        let storage_class = input
+            .storage_class
+            .filter(|c| c != ObjectAttributes::DEFAULT_STORAGE_CLASS);
         let same_object = source_bucket.id == bucket.id && source.key == input.key;
         if same_object
+            && storage_class
+                .as_deref()
+                .unwrap_or(ObjectAttributes::DEFAULT_STORAGE_CLASS)
+                == source.attributes.storage_class()
             && matches!(input.metadata, MetadataDirective::Copy)
             && matches!(input.tagging, TaggingDirective::Copy)
             && !bucket.versioning.exposes_version_ids()
@@ -456,13 +483,16 @@ impl StorageCore {
                     .into(),
             ));
         }
-        let attributes = match input.metadata {
+        let mut attributes = match input.metadata {
             MetadataDirective::Copy => source.attributes.clone(),
             MetadataDirective::Replace(attrs) => {
                 validate_attributes(&attrs)?;
                 *attrs
             }
         };
+        attributes.storage_class = storage_class;
+        self.check_storage_class(&attributes)?;
+        let tier_move = self.needs_tier_move(&attributes);
         let tags = match input.tagging {
             TaggingDirective::Copy => source.tags.clone(),
             TaggingDirective::Replace(tags) => {
@@ -497,6 +527,7 @@ impl StorageCore {
                 parts_count: source.parts_count,
                 precondition: input.precondition,
                 completes_upload: None,
+                tier_move,
             })
             .await?;
         Ok(CopyObjectOutput {

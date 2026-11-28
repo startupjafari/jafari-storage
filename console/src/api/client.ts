@@ -21,6 +21,11 @@ export function isNotConfigured(error: unknown): boolean {
   return error instanceof ApiError && error.status === 501;
 }
 
+/** Signed in, but the identity's roles do not grant this (never signs out). */
+export function isForbidden(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 403;
+}
+
 export function isNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404;
 }

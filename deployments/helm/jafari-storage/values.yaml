@@ -1,0 +1,517 @@
+# Jafari Storage Helm chart — default values.
+#
+# Two modes:
+#   * standalone (default): one pod, SQLite metadata on the data volume.
+#     replicaCount must stay 1.
+#   * cluster (cluster.enabled=true): N pods sharing an external PostgreSQL
+#     metadata store (config.metadata.backend=postgres + postgresql.url or
+#     secrets.existingSecret), each keeping blobs on its own volume.
+#
+# Secrets never go into the ConfigMap: they live in a Secret (chart-managed
+# or secrets.existingSecret) and reach the server as JAFARI_* environment
+# variables.
+
+nameOverride: ""
+# Truncated to 52 characters (StatefulSet pod labels must fit in 63).
+fullnameOverride: ""
+
+image:
+  repository: ghcr.io/startupjafari/jafari-storage
+  # Defaults to the chart's appVersion.
+  tag: ""
+  # Pin an image digest (sha256:...); takes precedence over the tag.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+#  - name: ghcr-pull-secret
+
+# Number of pods. Must be 1 unless cluster.enabled is true (SQLite metadata
+# is single-node).
+replicaCount: 1
+
+# DNS suffix of the cluster, used in the cluster advertise URL.
+clusterDomain: cluster.local
+
+# -----------------------------------------------------------------------------
+# Server configuration (rendered into /etc/jafari/config.toml)
+# -----------------------------------------------------------------------------
+# Keys mirror the server's TOML sections and key names exactly
+# (config/default.toml documents every key and its default). Anything from
+# that file can be added here, e.g. config.limits.per_key_requests_per_second
+# or config.governor.transfer.max_concurrent_uploads; unknown keys make the
+# server refuse to start (deny_unknown_fields). Set a key to null to drop it
+# from the rendered file (server default applies).
+#
+# Managed by the chart (setting them here fails the render):
+#   server.listen, server.tls, admin.enabled, admin.listen, admin.tls,
+#   storage.data_dir, cluster.enabled, cluster.node_id, cluster.listen,
+#   cluster.advertise_url, cluster.tls, cluster.ca_file, telemetry (see
+#   tracing), and every secret (admin.token, security.master_key,
+#   metadata.postgres_url, cluster.secret, bootstrap.*,
+#   encryption.vault.token, search.http_api_key — see secrets).
+config:
+  server:
+    # Region S3 clients sign requests for (SigV4 scope).
+    region: us-east-1
+    max_connections: 4096
+    header_read_timeout_secs: 30
+    # In-flight requests may finish for this long after SIGTERM. The pod's
+    # terminationGracePeriodSeconds is derived from it (see below).
+    shutdown_grace_secs: 30
+    # Take the client address from X-Forwarded-For. Enable only when every
+    # request arrives through a proxy/Ingress that sets it.
+    trust_forwarded_for: false
+  admin:
+    # Built web console shipped in the image, served at /console/ on the
+    # admin port.
+    console_dir: /usr/share/jafari-storage/console
+  storage:
+    # strict (fsync before acknowledging) or relaxed.
+    durability: strict
+    verify_on_read: true
+    # Refuse new writes when free space would drop below this (bytes).
+    min_free_bytes: 2147483648
+    dedup: true
+  metadata:
+    # sqlite (standalone) or postgres (required for cluster.enabled).
+    backend: sqlite
+    # Connection pool size per pod (backend postgres).
+    postgres_max_connections: 16
+  logging:
+    # tracing filter directive, e.g. "info,jafari::access=warn".
+    level: info
+    # json or pretty.
+    format: json
+  media:
+    # Media Engine (libvips, FFmpeg in the image).
+    enabled: true
+  encryption:
+    # Envelope encryption at rest for new blobs. provider: local or vault
+    # (set config.encryption.vault.address and secrets.vaultToken).
+    enabled: false
+    provider: local
+  cluster:
+    # Tuning only; enabled, node_id, listen and advertise_url are set by the
+    # chart (node_id = pod name). zone/jurisdiction/weight apply to every pod.
+    zone: default
+    jurisdiction: local
+    weight: 100
+    # Copies of every blob across nodes and copies made before a write is
+    # acknowledged (cluster mode).
+    replicas: 2
+    write_quorum: 1
+  cache:
+    # L1 (memory) and L2 (disk, under the data volume) Smart Cache budgets.
+    l1_bytes: 67108864
+    l2_bytes: 10737418240
+  search:
+    enabled: true
+    # hashing (built in), http (OpenAI-compatible embeddings server) or none.
+    embedder: hashing
+  # Free-form TOML appended verbatim to config.toml. Only for tables the
+  # chart does not render (a table may appear only once in TOML); prefer
+  # the structured keys above.
+  extra: ""
+  # extra: |
+  #   [limits]
+  #   per_key_requests_per_second = 200
+
+# -----------------------------------------------------------------------------
+# Secrets
+# -----------------------------------------------------------------------------
+secrets:
+  # Use an existing Secret instead of the chart-managed one. The chart then
+  # creates no Secret and reads the keys named in secrets.keys from it.
+  # Keys that are optional for the current settings are referenced with
+  # optional: true.
+  existingSecret: ""
+  # Key names (in the chart-managed Secret and in an existing one).
+  keys:
+    adminToken: admin-token
+    rootAccessKey: root-access-key
+    rootSecretKey: root-secret-key
+    masterKey: master-key
+    clusterSecret: cluster-secret
+    postgresUrl: postgres-url
+    vaultToken: vault-token
+    otlpHeaders: otlp-headers
+    searchApiKey: search-http-api-key
+  # Generate missing values once (admin token, bootstrap credentials, and in
+  # cluster mode the master key and cluster secret). Generated values are
+  # read back with `lookup` on every upgrade, so they never change. `lookup`
+  # does not work in `helm template` and GitOps tools that render with it
+  # (Argo CD): set the values explicitly or use existingSecret there.
+  generate: true
+  # Keep the chart-managed Secret on `helm uninstall`
+  # (helm.sh/resource-policy: keep). Losing the master key makes every
+  # sealed secret and locally encrypted blob unreadable.
+  keep: true
+  # Bearer token for /admin/v1 and the console (>= 16 characters).
+  adminToken: ""
+  bootstrap:
+    # Provision an owner access key on start if it does not exist yet.
+    enabled: true
+    # 3-128 ASCII letters/digits; generated (JS + 18 characters) when empty.
+    accessKey: ""
+    # 8-128 printable characters; generated (40 characters) when empty.
+    secretKey: ""
+  # security.master_key: base64 of exactly 32 bytes (openssl rand -base64 32).
+  # Standalone: optional; when empty the server creates
+  # <data volume>/keys/master.key on first start (back it up).
+  # Cluster: required and identical on every pod; generated when empty.
+  masterKey: ""
+  # cluster.secret (32+ characters); generated in cluster mode when empty.
+  clusterSecret: ""
+  # encryption.vault.token (config.encryption.provider=vault).
+  vaultToken: ""
+  # search.http_api_key (config.search.embedder=http).
+  searchApiKey: ""
+  annotations: {}
+
+# -----------------------------------------------------------------------------
+# External PostgreSQL (metadata.backend=postgres; required for clustering)
+# -----------------------------------------------------------------------------
+postgresql:
+  # postgres://user:password@host:5432/database — stored in the Secret
+  # (key secrets.keys.postgresUrl) and injected as
+  # JAFARI_METADATA__POSTGRES_URL. Leave empty with secrets.existingSecret.
+  url: ""
+
+# -----------------------------------------------------------------------------
+# Cluster mode
+# -----------------------------------------------------------------------------
+cluster:
+  # Every pod joins one cluster; needs config.metadata.backend=postgres.
+  # Node id = pod name, advertise URL = the pod's DNS name in the headless
+  # Service. Do not rename the release afterwards (node ids must not change).
+  enabled: false
+  # Take each pod's zone from one of its labels, e.g.
+  # topology.kubernetes.io/zone (needs a cluster that copies node topology
+  # labels onto pods, KEP-4742 PodTopologyLabelsAdmission). Empty: every pod
+  # uses config.cluster.zone.
+  zoneFromPodLabel: ""
+
+# -----------------------------------------------------------------------------
+# OpenTelemetry tracing (rendered as the [telemetry] section)
+# -----------------------------------------------------------------------------
+tracing:
+  enabled: false
+  # OTLP collector base URL, e.g. http://otel-collector.observability:4318
+  # (http/protobuf) or http://otel-collector.observability:4317 (grpc).
+  endpoint: ""
+  # grpc or http/protobuf.
+  protocol: http/protobuf
+  serviceName: jafari-storage
+  # Parent-based ratio sampler (0..1).
+  sampleRatio: 0.1
+  timeoutSecs: 10
+  # CA certificate (PEM) for an https endpoint, e.g. a file mounted with
+  # extraVolumes/extraVolumeMounts.
+  caFile: ""
+  # Continue traces from incoming traceparent headers.
+  trustClientContext: true
+  # Batch exporter tuning; null = server default.
+  maxQueueSize: null
+  maxExportBatchSize: null
+  scheduledDelayMs: null
+  # OTLP headers (e.g. authentication). Stored in the Secret and injected
+  # as OTEL_EXPORTER_OTLP_HEADERS; with secrets.existingSecret put
+  # "name=value,name2=value2" under secrets.keys.otlpHeaders instead.
+  headers: {}
+  #  authorization: "Bearer xyz"
+  # Extra resource attributes ([telemetry.resource_attributes]).
+  resourceAttributes: {}
+  #  deployment.environment.name: production
+  # Add k8s.pod.name, k8s.pod.uid, k8s.namespace.name, k8s.node.name and
+  # k8s.statefulset.name through OTEL_RESOURCE_ATTRIBUTES (downward API).
+  kubernetesAttributes: true
+
+# -----------------------------------------------------------------------------
+# TLS (mount kubernetes.io/tls Secrets, e.g. from cert-manager)
+# -----------------------------------------------------------------------------
+# Each Secret is mounted at /etc/jafari-storage/tls/<plane>/ and the server
+# reloads renewed files (reload_interval_secs). The Secret must hold tls.crt
+# and tls.key (and ca.crt for tls.cluster.useCa).
+tls:
+  # Data plane (S3 + JTP, port 9000).
+  server:
+    enabled: false
+    secretName: ""
+    minVersion: "1.2"
+    reloadIntervalSecs: 300
+  # Control plane (port 9001). Probes and the ServiceMonitor switch to HTTPS.
+  admin:
+    enabled: false
+    secretName: ""
+    minVersion: "1.2"
+    reloadIntervalSecs: 300
+  # Internal cluster API (port 9100). The certificate must cover
+  # *.<fullname>-headless.<namespace>.svc.<clusterDomain>.
+  cluster:
+    enabled: false
+    secretName: ""
+    minVersion: "1.3"
+    reloadIntervalSecs: 300
+    # Trust the Secret's ca.crt for other nodes (cluster.ca_file).
+    useCa: true
+
+# -----------------------------------------------------------------------------
+# Services and exposure
+# -----------------------------------------------------------------------------
+# Data plane: S3 + JTP.
+service:
+  type: ClusterIP
+  port: 9000
+  nodePort: null
+  annotations: {}
+  labels: {}
+  loadBalancerIP: ""
+  loadBalancerSourceRanges: []
+  externalTrafficPolicy: ""
+  sessionAffinity: ""
+
+# Control plane: /health, /metrics, /admin/v1, /console. Keep it private.
+adminService:
+  type: ClusterIP
+  port: 9001
+  nodePort: null
+  annotations: {}
+  labels: {}
+  loadBalancerSourceRanges: []
+
+# Headless Service giving every pod a stable DNS name (always created;
+# publishes not-ready pods so cluster peers can reach each other while
+# starting).
+headlessService:
+  annotations: {}
+
+# Ingress for the S3 API. S3 clients must use path-style addressing
+# (virtual-hosted buckets would need a wildcard host). Raise the proxy body
+# limit and timeouts, e.g. for ingress-nginx:
+#   nginx.ingress.kubernetes.io/proxy-body-size: "0"
+#   nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+#   nginx.ingress.kubernetes.io/proxy-buffering: "off"
+#   nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+#   nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+# With tls.server.enabled also set
+#   nginx.ingress.kubernetes.io/backend-protocol: HTTPS
+# Behind an Ingress, consider config.server.trust_forwarded_for=true.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  labels: {}
+  hosts:
+    - host: s3.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  #  - secretName: s3-example-com-tls
+  #    hosts: [s3.example.com]
+
+# Ingress for the admin port (console and admin API). Off by default and
+# risky: it publishes /metrics, /health and the bearer-token protected admin
+# API. Restrict it (allow-lists, authentication at the proxy) if enabled.
+adminIngress:
+  enabled: false
+  className: ""
+  annotations: {}
+  labels: {}
+  hosts:
+    - host: storage-admin.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+# -----------------------------------------------------------------------------
+# Persistence
+# -----------------------------------------------------------------------------
+persistence:
+  # false: data lives in an emptyDir and is lost with the pod (testing only).
+  enabled: true
+  # "" = default StorageClass; "-" = no class (static provisioning).
+  storageClass: ""
+  accessModes:
+    - ReadWriteOnce
+  # volumeClaimTemplates are immutable: grow volumes by editing the PVCs.
+  size: 50Gi
+  annotations: {}
+  labels: {}
+  # StatefulSet persistentVolumeClaimRetentionPolicy, e.g.
+  # {whenDeleted: Retain, whenScaled: Retain}. Empty = Kubernetes default
+  # (Retain).
+  retentionPolicy: {}
+  # emptyDir settings when persistence.enabled=false.
+  emptyDir:
+    medium: ""
+    sizeLimit: ""
+
+# emptyDir mounted at /tmp (the root file system is read-only).
+tmpVolume:
+  medium: ""
+  sizeLimit: 1Gi
+
+# -----------------------------------------------------------------------------
+# Pod
+# -----------------------------------------------------------------------------
+podManagementPolicy: Parallel
+updateStrategy:
+  type: RollingUpdate
+
+# null: config.server.shutdown_grace_secs + preStopSleepSeconds + 10.
+# Must exceed shutdown_grace_secs.
+terminationGracePeriodSeconds: null
+# Sleep before SIGTERM so endpoints and load balancers stop sending new
+# requests first (0 disables the preStop hook).
+preStopSleepSeconds: 5
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  # limits:
+  #   memory: 4Gi   # leave room for Media Engine tools (media.memory_limit_mb each)
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  capabilities:
+    drop:
+      - ALL
+
+# Probes against the admin port (admin.enabled must stay true). They use
+# HTTPS when tls.admin.enabled. Start-up recovery runs before the listeners
+# bind, so the startup probe allows failureThreshold x periodSeconds.
+startupProbe:
+  enabled: true
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 90
+livenessProbe:
+  enabled: true
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 6
+readinessProbe:
+  enabled: true
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 3
+  successThreshold: 1
+
+serviceAccount:
+  create: true
+  # Defaults to the full name when create is true, "default" otherwise.
+  name: ""
+  annotations: {}
+  automountServiceAccountToken: false
+
+podAnnotations: {}
+podLabels: {}
+priorityClassName: ""
+nodeSelector: {}
+tolerations: []
+affinity: {}
+# Example: spread cluster pods across zones.
+# topologySpreadConstraints:
+#   - maxSkew: 1
+#     topologyKey: topology.kubernetes.io/zone
+#     whenUnsatisfiable: ScheduleAnyway
+#     labelSelector:
+#       matchLabels:
+#         app.kubernetes.io/name: jafari-storage
+#         app.kubernetes.io/instance: my-release
+topologySpreadConstraints: []
+runtimeClassName: ""
+hostAliases: []
+dnsConfig: {}
+
+# Extra environment (JAFARI_* overrides any config.toml key).
+extraEnv: []
+#  - name: JAFARI_LIMITS__PER_KEY_REQUESTS_PER_SECOND
+#    value: "200"
+extraEnvFrom: []
+extraVolumes: []
+extraVolumeMounts: []
+initContainers: []
+sidecars: []
+
+# -----------------------------------------------------------------------------
+# Operations
+# -----------------------------------------------------------------------------
+podDisruptionBudget:
+  # null: create one when replicaCount > 1.
+  enabled: null
+  maxUnavailable: 1
+  # Set minAvailable instead of maxUnavailable if preferred.
+  minAvailable: null
+
+metrics:
+  serviceMonitor:
+    # Prometheus Operator ServiceMonitor scraping /metrics on the admin
+    # Service.
+    enabled: false
+    # Namespace of the ServiceMonitor (default: the release namespace).
+    namespace: ""
+    labels: {}
+    annotations: {}
+    interval: 30s
+    scrapeTimeout: 10s
+    honorLabels: false
+    relabelings: []
+    metricRelabelings: []
+    # TLS settings for the scrape when tls.admin.enabled
+    # (default: insecureSkipVerify true).
+    tlsConfig: {}
+
+networkPolicy:
+  enabled: false
+  s3:
+    # Peers allowed to reach port 9000 (NetworkPolicyPeer list). Empty:
+    # anyone.
+    from: []
+  admin:
+    # Peers allowed to reach port 9001, e.g. the monitoring namespace:
+    #  - namespaceSelector:
+    #      matchLabels:
+    #        kubernetes.io/metadata.name: monitoring
+    # The chart's own pods and its helm test pod are always allowed. Kubelet
+    # probes are not subject to NetworkPolicy on most CNIs.
+    from: []
+  egress:
+    # true: no egress restrictions (PostgreSQL, Vault, OTLP collector,
+    # external backends, embedding server).
+    allowAll: true
+    # With allowAll=false: DNS and the chart's own pods (cluster port) are
+    # allowed, plus these NetworkPolicyEgressRule entries.
+    extra: []
+
+# `helm test`: checks /health/ready on the admin Service and /jtp/v1/health
+# on the S3 Service.
+tests:
+  enabled: true
+  image:
+    repository: curlimages/curl
+    tag: "8.23.0"
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 10m
+      memory: 16Mi
+    limits:
+      memory: 64Mi

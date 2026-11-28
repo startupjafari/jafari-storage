@@ -24,6 +24,8 @@ pub struct ServeOptions {
     pub header_read_timeout: Duration,
     /// How long in-flight requests may run after shutdown was requested.
     pub shutdown_grace: Duration,
+    /// Request spans for OpenTelemetry tracing (`None` = no spans).
+    pub tracing: Option<crate::RequestTracing>,
 }
 
 impl Default for ServeOptions {
@@ -33,6 +35,7 @@ impl Default for ServeOptions {
             max_connections: 4096,
             header_read_timeout: Duration::from_secs(30),
             shutdown_grace: Duration::from_secs(30),
+            tracing: None,
         }
     }
 }
@@ -47,6 +50,14 @@ pub async fn serve(
     tls: Option<tokio_rustls::TlsAcceptor>,
     shutdown: CancellationToken,
 ) {
+    // Added here, after routing, so the span sees the route template.
+    let router = match options.tracing {
+        Some(tracing) => router.layer(axum::middleware::from_fn_with_state(
+            (options.name, tracing),
+            crate::trace::trace_request,
+        )),
+        None => router,
+    };
     let connections = Arc::new(Semaphore::new(options.max_connections.max(1)));
     let tracker = TaskTracker::new();
     let local = listener.local_addr().ok();

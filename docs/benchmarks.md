@@ -72,6 +72,39 @@ between runs because WSL2 flushes the page cache in bursts.
 Group commit makes concurrent upload journaling **12.5× faster** in strict
 mode: one fsync acknowledges the whole batch.
 
+### Semantic search: exact versus HNSW (`search.ann`)
+
+```bash
+cargo bench -p storage-metadata --bench ann -- ann-memory --warm-up-time 1 --measurement-time 3
+cargo bench -p storage-metadata --bench ann -- ann-sqlite --warm-up-time 1 --measurement-time 5
+```
+
+384-dimension vectors from the built-in hashing embedder over synthetic
+documents on 200 topics, queried with a few topic words; 40 candidates per
+query (what a 20-result query asks for), default graph parameters (M 16,
+`ef_construction` 200, `ef_search` 128). Measured while seven other build
+jobs shared the 4 vCPUs (2026-11-28), so absolute times are inflated and
+noisy; compare within a row.
+
+| Vectors | Exact, in memory | HNSW, in memory | Exact via SQLite | HNSW via SQLite (`VectorIndexes`) |
+|---|---|---|---|---|
+| 10 000 | 1.48 ms | 0.48 ms | 105 ms | 2.9 ms |
+| 100 000 | 41 ms | 1.14 ms | 1.86 s | 18.6 ms |
+
+| Vectors | recall@10, ef 64 | ef 128 (default) | ef 256 | Graph build | Graph memory |
+|---|---|---|---|---|---|
+| 10 000 | 0.954 | 0.983 | 0.996 | 5 s | 16 MiB |
+| 100 000 | 0.904 | 0.962 | 0.994 | 162 s (single thread, contended) | 162 MiB |
+
+"Via SQLite" is the whole semantic step: exact search reads every
+candidate vector from the metadata store and scores it (by default it
+stops at the 20 000 most recent, so above that it is also lossy); the graph
+reads and re-scores only the ~40 rows it proposes. At 100 000 vectors the
+graph answers **~100× faster** with recall@10 of 0.96 (raise
+`search.ann.ef_search` to 256 for 0.99 at about twice the graph time).
+Graphs are built in the background at start-up and when a tenant crosses
+the threshold; queries stay exact meanwhile.
+
 ## Load tests (k6, 20 s each, strict durability)
 
 | Scenario | Load | Rate | Throughput | p50 | p95 | Errors |
@@ -85,3 +118,109 @@ Reads stay fast under load (BLAKE3 verification included). Write latency is
 dominated by fsync on this virtual disk; the `mixed` p95 is the PUT share of
 the mix. On server hardware with a power-loss-protected NVMe drive, expect
 strict-mode write latencies an order of magnitude lower.
+
+## Delta transfer: tuning the CDC profile (JTP FastCDC v1)
+
+There is no production traffic yet, so the profile was checked on
+**representative corpora generated locally** — pairs of files a client
+uploads twice, the second time with delta transfer:
+
+```bash
+benchmarks/cdc/make-corpora.sh /tmp/corpora            # python3, git, ffmpeg
+cargo run --release -p jafari-sdk --example cdc_profiles -- /tmp/corpora
+```
+
+| Corpus | Size | Second version |
+|---|---|---|
+| `text-edits` | 16 MiB Markdown-like text | 20 insertions, deletions and overwrites (1 B–2 KiB) at random offsets |
+| `log-append` | 32 MiB log | 2 MiB of lines appended |
+| `random-edits` | 64 MiB random | 10 insertions/deletions/overwrites |
+| `sqlite-pages` | 66 MiB SQLite database (4 KiB pages) | 100 rows updated, 100 inserted, 50 deleted |
+| `source-tar` | 2.4 MiB tar of this repository (`git archive 94ff684`) | tar of `fe7fad4` |
+| `video-metadata` | 54 MiB H.264/AAC MP4 (FFmpeg) | title/comment changed, stream copy |
+| `video-faststart` | same | same edit, `moov` moved to the front (`+faststart`) |
+| `photo-exif` | 10.5 MiB 24-megapixel JPEG | 2 KB header segment inserted (as metadata editors do) |
+
+For every profile the harness chunks both versions; v2 chunks whose BLAKE3
+occurs in v1 are reused, the rest is uploaded. **Transfer** counts the
+uploaded bytes plus 180 B of manifest per chunk (`chunks/query` and
+`delta/commit`) and 1 KiB of HTTP/SigV4 overhead per uploaded chunk. v1 is
+computed with the SDK's chunker; the other profiles use the same algorithm
+with other sizes and FastCDC normalization levels (`nl`; v1 is nl 1).
+
+### Transfer for the second version (% of a full upload; lower is better)
+
+| Corpus | fixed 1 MiB | 64K/256K/1M | 128K/512K/2M | **v1 256K/1M/4M** | 256K/1M/4M nl 0 | 256K/1M/4M nl 2 | 512K/2M/8M |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `text-edits` | 100.1 | 37.5 | 63.2 | **79.9** | 84.8 | 85.6 | 93.9 |
+| `log-append` | 5.9 | 6.2 | 6.4 | **6.4** | 6.4 | 8.1 | 10.5 |
+| `random-edits` | 97.0 | 4.8 | 10.0 | **18.6** | 16.1 | 17.9 | 24.1 |
+| `sqlite-pages` | 100.1 | 81.1 | 95.4 | **99.6** | 99.6 | 100.1 | 100.0 |
+| `source-tar` | 100.1 | 100.4 | 100.2 | **100.1** | 100.1 | 100.1 | 100.1 |
+| `video-metadata` | 0.8 | 0.5 | 1.0 | **1.0** | 1.0 | 1.7 | 1.0 |
+| `video-faststart` | 100.1 | 1.0 | 1.5 | **1.5** | 1.5 | 2.2 | 5.9 |
+| `photo-exif` | 100.1 | 0.8 | 3.9 | **8.1** | 3.9 | 8.2 | 8.1 |
+
+### All corpora together (360 MiB of second versions)
+
+| Profile | Chunks | Mean chunk | Reused | Transfer | Chunking (boundaries only) |
+|---|---:|---:|---:|---:|---:|
+| fixed 1 MiB | 307 | 1010 KiB | 29.1 % | 71.0 % | — |
+| 64K/256K/1M | 984 | 315 KiB | 77.3 % | 22.8 % | 1.7 GiB/s |
+| 128K/512K/2M | 496 | 625 KiB | 71.4 % | 28.7 % | 1.7 GiB/s |
+| **v1 256K/1M/4M** | **248** | **1250 KiB** | **67.6 %** | **32.4 %** | **1.3 GiB/s** |
+| 256K/1M/4M nl 0 | 276 | 1123 KiB | 68.0 % | 32.0 % | 1.5 GiB/s |
+| 256K/1M/4M nl 2 | 267 | 1161 KiB | 66.9 % | 33.1 % | 1.8 GiB/s |
+| 128K/1M/4M nl 2 | 274 | 1131 KiB | 66.9 % | 33.1 % | 1.7 GiB/s |
+| 512K/2M/8M | 141 | 2199 KiB | 64.3 % | 35.7 % | 1.8 GiB/s |
+
+Chunking speeds were measured single-threaded on the 64 MiB file while
+other builds shared the CPU; they vary by ±30 % between runs and all are
+far above network speeds (BLAKE3 hashing of the chunks runs at ~3 GiB/s).
+
+### Findings
+
+* **Content-defined chunking is what matters.** Fixed blocks lose
+  everything after the first insertion (`video-faststart`, `photo-exif`,
+  `random-edits`); every CDC profile keeps 92–99 % of those files.
+* **Media and append-only files are insensitive to the profile**: metadata
+  edits, `moov` relocation, header segments and appended logs reuse 92–99 %
+  with v1 — the remaining cost is one or two chunks around the edit.
+* **Scattered small edits favour smaller chunks.** Each edit costs about
+  one mean chunk, so 64K/256K/1M sends 2–4× less for edited text and
+  random data, and is the only profile that reuses anything of a SQLite
+  file with a few hundred page updates (19 %; v1 0.5 %). Database files
+  with scattered page writes are a poor fit for 1 MiB-scale CDC at any of
+  these sizes.
+* **Regenerated archives do not deduplicate** with any profile: `git
+  archive` stamps every 512-byte tar header with the commit time, so every
+  chunk of a changed tree differs (compressed archives behave the same).
+* **Normalization level 1 is the right choice**: level 0 is within noise
+  (more chunk-size variance), level 2 is slightly worse everywhere; a
+  smaller minimum (128K with nl 2) changes nothing because the strict mask
+  rarely cuts before 256 KiB anyway.
+* **Costs of smaller chunks**: 4× the chunks for 64K/256K/1M — 4× the
+  `chunks/query`/`delta/commit` entries, PUT requests, blob and segment
+  rows per version — and, with the 10 000-chunk limit per commit, a
+  largest delta-transferable object of ~3 GiB instead of ~12 GiB.
+
+### Decision
+
+**JTP FastCDC v1 (256 KiB / 1 MiB / 4 MiB, normalization level 1) stays
+as is.** It is confirmed for the workloads delta transfer mostly serves —
+media with metadata changes, re-muxed video, appended logs, large binaries
+with local edits (82–99 % reused) — and its normalization level is the
+best of those tried. Changing v1 would break chunk compatibility with the
+six SDKs and the conformance vectors, and no profile wins everywhere.
+
+The one substantial gain is for frequently edited documents and databases:
+a profile of **64 KiB / 256 KiB / 1 MiB (nl 1)** would cut their transfer
+by 2–4×, at 4× the chunk count. That is a candidate for a future
+*negotiated* profile (`chunking.profiles: ["jtp-fastcdc-v1",
+"jtp-fastcdc-v2-small"]` in capabilities, chosen per upload by content
+type or size), not a replacement. It was not implemented now: the gain is
+concentrated in workloads not yet measured in production, every SDK and
+the vectors would need a second profile, chunks of the two profiles never
+deduplicate against each other, and the 10 000-chunk limit would have to
+grow for large objects. Revisit with production upload statistics
+(content types, sizes, edit patterns).

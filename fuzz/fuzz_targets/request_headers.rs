@@ -1,4 +1,5 @@
-//! Request routing and header parsing: ranges, conditional headers,
+//! Request routing and header parsing: path-style and virtual-hosted-style
+//! targets (`Host`), ranges, copy-source ranges, conditional headers,
 //! preconditions, user metadata, tagging, and operation identification.
 //!
 //! Input: first line `METHOD URI`, the remaining lines are headers.

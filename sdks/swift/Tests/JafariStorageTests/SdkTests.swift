@@ -81,5 +81,33 @@ final class SdkTests: XCTestCase {
             try await Task.sleep(nanoseconds: 100_000_000)
         }
         XCTAssertEqual(hits.first?["key"] as? String, "a b.txt")
+
+        for k in ["p1.txt", "p2.txt", "p3.txt"] {
+            try await c.putObject(bucket, "pages/\(k)", Array("paged words".utf8), contentType: "text/plain")
+        }
+        var all: [[String: Any]] = []
+        for _ in 0..<100 {
+            all = try await c.searchAll("paged", bucket: bucket, mode: "keyword", limit: 2)
+            if all.count == 3 { break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        XCTAssertEqual(all.compactMap { $0["key"] as? String }.sorted(), ["pages/p1.txt", "pages/p2.txt", "pages/p3.txt"])
+        let firstPage = try await c.searchPage("paged", bucket: bucket, mode: "text", limit: 2)
+        XCTAssertEqual(firstPage.results.count, 2)
+        let lastPage = try await c.searchPage("paged", bucket: bucket, mode: "text", limit: 2, after: firstPage.next)
+        XCTAssertEqual(lastPage.results.count, 1)
+        XCTAssertNil(lastPage.next)
+
+        XCTAssertEqual(features["objectHealth"] as? Bool, true)
+        let passport = try await c.objectHealth(bucket, "a b.txt")
+        XCTAssertEqual(passport["status"] as? String, "healthy")
+        XCTAssertEqual(passport["readable"] as? Bool, true)
+        XCTAssertGreaterThanOrEqual((passport["copies"] as? [String: Any])?["minimum"] as? Int ?? 0, 1)
+        do {
+            _ = try await c.objectHealth(bucket, "missing.txt")
+            XCTFail("a missing object has no passport")
+        } catch let e as JafariError {
+            XCTAssertEqual(e.status, 404)
+        }
     }
 }

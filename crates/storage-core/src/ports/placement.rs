@@ -137,6 +137,99 @@ pub struct LocatedBlob {
     pub locations: Vec<BlobLocation>,
 }
 
+/// How an erasure-coded blob is cut into shards: its stored bytes are
+/// split into stripes of `data_shards × cell_size` bytes (the last one
+/// zero-padded); every stripe adds `parity_shards` Reed–Solomon parity
+/// cells. Shard `i` holds cell `i` of every stripe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ErasureLayout {
+    pub data_shards: u16,
+    pub parity_shards: u16,
+    /// Bytes per cell (even).
+    pub cell_size: u32,
+    /// Length of the stored (framed or raw) bytes that were encoded.
+    pub stored_size: u64,
+}
+
+impl ErasureLayout {
+    pub fn total_shards(&self) -> u16 {
+        self.data_shards + self.parity_shards
+    }
+    /// Stored bytes covered by one stripe.
+    pub fn stripe_bytes(&self) -> u64 {
+        u64::from(self.data_shards) * u64::from(self.cell_size)
+    }
+    pub fn stripes(&self) -> u64 {
+        self.stored_size.div_ceil(self.stripe_bytes()).max(1)
+    }
+}
+
+/// Where one shard of an erasure-coded blob lives (a shard can briefly
+/// live on two nodes while it moves).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShardLocation {
+    pub blob_id: BlobId,
+    pub shard: u16,
+    pub location: Location,
+    pub state: LocationState,
+    pub verified_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// An erasure-coded blob with its layout and every recorded shard.
+#[derive(Debug, Clone)]
+pub struct ErasureBlob {
+    pub blob: BlobRecord,
+    pub layout: ErasureLayout,
+    pub shards: Vec<ShardLocation>,
+}
+
+/// A shard due for verification at a location.
+#[derive(Debug, Clone)]
+pub struct ShardCandidate {
+    pub blob: BlobRecord,
+    pub layout: ErasureLayout,
+    pub shard: u16,
+}
+
+/// Integrity facts of one object version's segments, aggregated in the
+/// store so that a health passport costs a constant number of queries
+/// however many segments the version has.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VersionHealthFacts {
+    /// Distinct blobs the version's segments use.
+    pub blobs: u64,
+    /// Blobs the scrubber has not re-read since they were written.
+    pub never_verified: u64,
+    /// Oldest scrubber verification among the blobs that have one.
+    pub oldest_verified: Option<DateTime<Utc>>,
+    /// Fewest `ok` copies any of the blobs has (0 when no copy is recorded).
+    pub min_ok_copies: u64,
+    /// Most copies (in any state) any of the blobs has.
+    pub max_copies: u64,
+    /// Where the copies live, by location (bounded; ordered by location).
+    pub locations: Vec<LocationHealth>,
+}
+
+/// The copies of one version's blobs at one location.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocationHealth {
+    pub location: Location,
+    /// Blobs of the version with a copy here.
+    pub blobs: u64,
+    /// Of those, copies marked damaged.
+    pub damaged: u64,
+    /// Copies here never verified in place.
+    pub never_verified: u64,
+    /// Oldest in-place verification among the copies that have one.
+    pub oldest_verified: Option<DateTime<Utc>>,
+}
+
+/// Locations reported per version health query.
+pub const MAX_HEALTH_LOCATIONS: u32 = 64;
+
 /// Copies per location (for dashboards and draining).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -282,6 +375,46 @@ pub struct VersionBlobs {
     pub blobs: Vec<LocatedBlob>,
 }
 
+/// A lifecycle transition of one object version to a colder storage
+/// class, decided by a lifecycle pass.
+#[derive(Debug, Clone)]
+pub struct TransitionVersion {
+    pub bucket_id: BucketId,
+    pub key: String,
+    pub version_id: String,
+    /// The class the decision was based on; the change is refused when
+    /// the version is no longer in it.
+    pub from_class: String,
+    pub to_class: String,
+    /// The new class keeps its data on an external tier: queue a tier move
+    /// in the same transaction.
+    pub tier_move: bool,
+}
+
+/// A queued move of an object version's data to the tier of its storage
+/// class. Rows go with their version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TierMove {
+    pub version_seq: i64,
+    pub bucket_id: BucketId,
+    pub key: String,
+    pub version_id: String,
+    /// The class whose tier the data goes to.
+    pub storage_class: String,
+    pub attempts: u32,
+    pub last_error: Option<String>,
+    pub not_before: DateTime<Utc>,
+}
+
+/// What uses a blob, for deciding whether its node copies may go.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BlobTierRefs {
+    /// Distinct storage classes of the object versions using the blob.
+    pub classes: Vec<String>,
+    /// Renditions or multipart parts use it too.
+    pub other: bool,
+}
+
 #[async_trait]
 pub trait PlacementStore: Send + Sync + 'static {
     // ---- nodes ----------------------------------------------------------
@@ -324,8 +457,49 @@ pub trait PlacementStore: Send + Sync + 'static {
         limit: u32,
     ) -> Result<Vec<LocatedBlob>>;
     async fn location_usage(&self) -> Result<Vec<LocationUsage>>;
+    /// Integrity facts of a version's segments: blob verification and the
+    /// copies at each location (at most [`MAX_HEALTH_LOCATIONS`]).
+    async fn version_health(&self, version_seq: i64) -> Result<VersionHealthFacts>;
     /// Buckets whose versions, parts or renditions reference the blob.
     async fn blob_buckets(&self, blob_id: &BlobId) -> Result<Vec<BucketId>>;
+
+    // ---- erasure-coded blobs ------------------------------------------------
+    /// Record that the blob is erasure-coded with `layout` (before any of
+    /// its shards). Idempotent for the same layout; a different layout for
+    /// the same blob is refused. The blob must exist.
+    async fn put_erasure_layout(&self, blob_id: &BlobId, layout: &ErasureLayout) -> Result<()>;
+    async fn erasure_layout(&self, blob_id: &BlobId) -> Result<Option<ErasureLayout>>;
+    /// Record (or refresh) shard `shard` at `location`. The layout must exist.
+    async fn put_shard(
+        &self,
+        blob_id: &BlobId,
+        shard: u16,
+        location: &Location,
+        state: LocationState,
+    ) -> Result<()>;
+    async fn remove_shard(&self, blob_id: &BlobId, shard: u16, location: &Location)
+    -> Result<bool>;
+    async fn mark_shard_verified(
+        &self,
+        blob_id: &BlobId,
+        shard: u16,
+        location: &Location,
+        state: LocationState,
+        at: DateTime<Utc>,
+    ) -> Result<()>;
+    /// Every recorded shard of the blob, by shard index then location.
+    async fn blob_shards(&self, blob_id: &BlobId) -> Result<Vec<ShardLocation>>;
+    /// Active erasure-coded blobs (with layout and shards), ordered by id,
+    /// after `after`.
+    async fn erasure_blobs(&self, after: Option<&BlobId>, limit: u32) -> Result<Vec<ErasureBlob>>;
+    /// Shards of active blobs at `location` last verified before
+    /// `verified_before`, never verified first.
+    async fn shard_verify_candidates(
+        &self,
+        location: &Location,
+        verified_before: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<ShardCandidate>>;
 
     // ---- leases -----------------------------------------------------------
     /// Take or renew the named lease for `ttl`. True when `holder` holds it.
@@ -370,4 +544,25 @@ pub trait PlacementStore: Send + Sync + 'static {
         after_seq: i64,
         limit: u32,
     ) -> Result<Vec<VersionBlobs>>;
+
+    // ---- storage-class tiers ----------------------------------------------
+    /// Apply a lifecycle transition atomically. False (and nothing changes)
+    /// when the version is gone, is a delete marker, or is no longer in
+    /// `from_class`.
+    async fn transition_version(&self, transition: &TransitionVersion) -> Result<bool>;
+    /// Queued tier moves due at `now`, oldest first.
+    async fn due_tier_moves(&self, now: DateTime<Utc>, limit: u32) -> Result<Vec<TierMove>>;
+    /// Remove a finished move, unless it meanwhile asks for another class.
+    async fn finish_tier_move(&self, version_seq: i64, storage_class: &str) -> Result<bool>;
+    /// Record a failed attempt; the move is due again at `retry_at`.
+    async fn retry_tier_move(
+        &self,
+        version_seq: i64,
+        storage_class: &str,
+        error: &str,
+        retry_at: DateTime<Utc>,
+    ) -> Result<()>;
+    /// Queued tier moves (due or waiting for a retry).
+    async fn tier_backlog(&self) -> Result<u64>;
+    async fn blob_tier_refs(&self, blob_id: &BlobId) -> Result<BlobTierRefs>;
 }

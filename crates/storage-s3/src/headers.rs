@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use http::response::Builder;
 use http::{HeaderMap, HeaderValue};
 use percent_encoding::percent_decode_str;
-use storage_core::object::{RangeRequest, ReadConditions};
+use storage_core::object::{ByteRange, RangeRequest, ReadConditions};
 use storage_core::ports::WritePrecondition;
 use storage_core::types::{Bucket, ObjectAttributes, ObjectVersion, Tag};
 
@@ -14,24 +14,15 @@ use crate::error::S3Error;
 use crate::request::Query;
 use crate::xml::{http_date, quoted_etag};
 
-const STORAGE_CLASSES: &[&str] = &[
-    "STANDARD",
-    "REDUCED_REDUNDANCY",
-    "STANDARD_IA",
-    "ONEZONE_IA",
-    "INTELLIGENT_TIERING",
-    "GLACIER",
-    "DEEP_ARCHIVE",
-    "GLACIER_IR",
-    "OUTPOSTS",
-    "EXPRESS_ONEZONE",
-];
-
 /// Request headers that would make us promise something we do not do yet.
 /// Refusing them is safer than silently ignoring them.
 const UNSUPPORTED_WRITE_HEADERS: &[(&str, &str)] = &[
     ("x-amz-server-side-encryption", "server-side encryption"),
     ("x-amz-server-side-encryption-customer-algorithm", "SSE-C"),
+    (
+        "x-amz-copy-source-server-side-encryption-customer-algorithm",
+        "SSE-C",
+    ),
     ("x-amz-object-lock-mode", "object lock"),
     ("x-amz-object-lock-retain-until-date", "object lock"),
     ("x-amz-object-lock-legal-hold", "legal hold"),
@@ -70,6 +61,20 @@ fn validate_intent(intent: &str) -> Result<(), S3Error> {
     }
 }
 
+/// `x-amz-storage-class`, when it names a storage class Jafari knows
+/// (whether this node accepts it is the core's decision).
+pub fn storage_class(headers: &HeaderMap) -> Result<Option<String>, S3Error> {
+    match header_str(headers, "x-amz-storage-class") {
+        Some(class) if storage_core::storage_class::is_known(class) => Ok(Some(class.to_owned())),
+        Some(_) => Err(S3Error::new(
+            http::StatusCode::BAD_REQUEST,
+            "InvalidStorageClass",
+            "The storage class you specified is not valid",
+        )),
+        None => Ok(None),
+    }
+}
+
 /// Collect the attributes persisted with an object from request headers.
 pub fn object_attributes(headers: &HeaderMap) -> Result<ObjectAttributes, S3Error> {
     let mut user_metadata = BTreeMap::new();
@@ -87,17 +92,7 @@ pub fn object_attributes(headers: &HeaderMap) -> Result<ObjectAttributes, S3Erro
             .collect();
         (!kept.is_empty()).then(|| kept.join(", "))
     });
-    let storage_class = match header_str(headers, "x-amz-storage-class") {
-        Some(class) if STORAGE_CLASSES.contains(&class) => Some(class.to_owned()),
-        Some(_) => {
-            return Err(S3Error::new(
-                http::StatusCode::BAD_REQUEST,
-                "InvalidStorageClass",
-                "The storage class you specified is not valid",
-            ));
-        }
-        None => None,
-    };
+    let storage_class = storage_class(headers)?;
     let intent = header_str(headers, "x-jafari-intent").map(str::to_owned);
     if let Some(intent) = &intent {
         validate_intent(intent)?;
@@ -198,6 +193,36 @@ pub fn range(headers: &HeaderMap) -> Option<RangeRequest> {
     header_str(headers, "range").and_then(RangeRequest::parse)
 }
 
+/// `x-amz-copy-source-range: bytes=first-last` (UploadPartCopy). Unlike
+/// `Range`, S3 accepts only this one absolute form and refuses anything
+/// else instead of ignoring it.
+pub fn copy_source_range(headers: &HeaderMap) -> Result<Option<ByteRange>, S3Error> {
+    let Some(raw) = headers.get("x-amz-copy-source-range") else {
+        return Ok(None);
+    };
+    let invalid = || {
+        S3Error::invalid_argument(
+            "The x-amz-copy-source-range value must be of the form bytes=first-last where \
+             first and last are the zero-based offsets of the first and last bytes to copy",
+        )
+    };
+    let spec = raw
+        .to_str()
+        .ok()
+        .and_then(|v| v.trim().strip_prefix("bytes="))
+        .ok_or_else(invalid)?;
+    let (first, last) = spec.split_once('-').ok_or_else(invalid)?;
+    let number = |v: &str| {
+        (!v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| v.parse::<u64>().ok())
+            .flatten()
+    };
+    match (number(first), number(last)) {
+        (Some(start), Some(end)) if start <= end => Ok(Some(ByteRange { start, end })),
+        _ => Err(invalid()),
+    }
+}
+
 pub fn version_id(query: &Query) -> Option<String> {
     query.get("versionId").map(str::to_owned)
 }
@@ -287,6 +312,41 @@ pub fn object_headers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_copy_source_ranges_strictly() {
+        let parse = |value: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-amz-copy-source-range", value.parse().unwrap());
+            copy_source_range(&headers)
+        };
+        assert_eq!(copy_source_range(&HeaderMap::new()).unwrap(), None);
+        assert_eq!(
+            parse("bytes=0-9").unwrap(),
+            Some(ByteRange { start: 0, end: 9 })
+        );
+        assert_eq!(
+            parse("bytes=5-5").unwrap(),
+            Some(ByteRange { start: 5, end: 5 })
+        );
+        // The forms Ceph s3-tests expects to be refused with InvalidArgument.
+        for bad in [
+            "0-2",
+            "bytes=0",
+            "bytes=hello-world",
+            "bytes=0-bar",
+            "bytes=hello-",
+            "bytes=0-2,3-5",
+            "bytes=-5",
+            "bytes=5-",
+            "bytes=9-1",
+            "bytes=+1-2",
+            "bytes=0-99999999999999999999999",
+        ] {
+            let err = parse(bad).unwrap_err();
+            assert_eq!(err.code, "InvalidArgument", "{bad}");
+        }
+    }
 
     #[test]
     fn strips_aws_chunked_encoding() {

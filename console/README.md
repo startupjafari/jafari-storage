@@ -61,10 +61,11 @@ and API codes (audit actions, `NotImplemented`…) are never translated.
 
 | Screen | What it does |
 | --- | --- |
-| Sign in | Admin token (`JAFARI_ADMIN__TOKEN`), checked against `/admin/v1/info`, kept in `sessionStorage` only. A 401 anywhere returns here. |
+| Sign in | Admin token (`JAFARI_ADMIN__TOKEN`, break-glass), checked against `/admin/v1/info`; and, when the node has `[admin.oidc]`, a "Sign in with …" button for the organisation's OpenID Connect provider (`/admin/v1/auth/config`). The provider sends the browser back to `/console/?login=<one-time code>`, which the console exchanges for a short-lived session token (`POST /admin/v1/auth/session`) and removes from the address; `?loginError=` is explained. Either token is kept in `sessionStorage` only. A 401 anywhere returns here; a 403 (the identity's roles do not allow it) is shown as a permission error. The sidebar shows who is signed in (`/admin/v1/auth/whoami`); signing out ends an OIDC session on the node. |
 | Overview | Dashboard: metric tiles (objects, storage used vs on disk after compression, buckets, data health), "needs attention" list with links (damaged blobs, down nodes, failed jobs and migrations, full quotas, disk, governor pressure), governor mode and signals, node facts and disk, integrity (with "reconcile now"), cache hit rates, cluster summary. Refreshes every 10 s. |
 | Buckets | Buckets with usage and quotas; tenant quotas. Bucket page: object browser (folders with `/`, paging, object detail with attributes, tags, segments with format/encryption/health/locations, renditions), quota, residency rule (with the violations count and hint), lifecycle preview (dry run) and apply. |
 | Access keys | List, create (role, bucket scope, description; the secret is shown once), enable/disable, delete. |
+| Roles & bindings | Roles: built-in ones (view only) and custom ones (create, edit, delete) with permissions from `/admin/v1/rbac/actions`, optionally limited to a bucket and key prefix for data-plane actions. Bindings: give a role to an access key, an OIDC user or an OIDC group; filter by role, paging, remove. |
 | Intents & jobs | Intent registry, policy versions (JSON), new versions with server-side validation feedback; jobs with state filter, paging and retry. |
 | Audit log | Filters (action or area prefix, actor, outcome, time window), paging. |
 | Encryption | Provider, current key, key usage, compression savings; rotate and re-wrap. |
@@ -118,7 +119,10 @@ under the node's CSP (`default-src 'self'; img-src 'self' data:; style-src
 'self' 'unsafe-inline'`); inline styles are only set by React and Radix.
 
 The static files themselves need no authentication; every API call carries
-the admin token as `Authorization: Bearer …`.
+the admin token or the OIDC session token as `Authorization: Bearer …`. OIDC
+sign-in is a plain navigation to `/admin/v1/auth/oidc/login` (same origin);
+the authorization code flow with PKCE runs between the node and the identity
+provider, so no provider token ever reaches the browser.
 
 ## Layout
 
@@ -126,7 +130,8 @@ the admin token as `Authorization: Bearer …`.
 src/
   api/        client.ts (fetch, auth header, error envelope), auth.ts (token),
               endpoints.ts (one typed function per endpoint, query keys), types.ts
-  app/        App (providers), router (TanStack Router, code-based), Shell, SignIn
+  app/        App (providers), router (TanStack Router, code-based), Shell, SignIn,
+              login-redirect (the end of an OIDC sign-in)
   components/ ui/ (StudentHub controls: button, input, textarea, select,
               checkbox, label, field + field-error, segmented-tabs, tabs,
               toggle-switch, flag, control-size; and card, badge, table, dialog,

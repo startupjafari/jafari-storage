@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use http::StatusCode;
 use storage_core::bucket::lifecycle::{
     Expiration, LifecycleConfiguration, LifecycleFilter, LifecycleRule, NoncurrentExpiration,
+    NoncurrentTransition, Transition, TransitionTime,
 };
 use storage_core::types::Tag;
 
@@ -23,12 +24,66 @@ fn tag(t: xml::TagXml) -> Tag {
     }
 }
 
-pub(crate) fn convert_rule(rule: LifecycleRuleXml) -> Result<LifecycleRule, S3Error> {
-    if !rule.transitions.is_empty() || !rule.noncurrent_transitions.is_empty() {
-        return Err(S3Error::not_implemented(
-            "lifecycle transitions between storage classes",
-        ));
+fn parse_date(raw: &str) -> Result<DateTime<Utc>, S3Error> {
+    DateTime::parse_from_rfc3339(raw.trim())
+        .map(|d| d.with_timezone(&Utc))
+        .map_err(|_| S3Error::invalid_argument("'Date' must be in ISO 8601 format"))
+}
+
+/// Lifecycle documents may name only storage classes Jafari knows.
+fn storage_class(raw: Option<String>, action: &str) -> Result<String, S3Error> {
+    let class = raw
+        .map(|c| c.trim().to_owned())
+        .filter(|c| !c.is_empty())
+        .ok_or_else(|| S3Error::malformed_xml(format!("{action} needs a StorageClass")))?;
+    if !storage_core::storage_class::is_known(&class) {
+        return Err(S3Error::malformed_xml(format!(
+            "{action} names an unknown StorageClass"
+        )));
     }
+    Ok(class)
+}
+
+fn convert_transitions(
+    transitions: Vec<xml::TransitionXml>,
+    noncurrent: Vec<xml::NoncurrentTransitionXml>,
+) -> Result<(Vec<Transition>, Vec<NoncurrentTransition>), S3Error> {
+    let current = transitions
+        .into_iter()
+        .map(|t| {
+            let when = match (t.days, t.date) {
+                (Some(days), None) => TransitionTime::Days(days),
+                (None, Some(date)) => TransitionTime::Date(parse_date(&date)?),
+                _ => {
+                    return Err(S3Error::malformed_xml(
+                        "Transition needs exactly one of Days or Date",
+                    ));
+                }
+            };
+            Ok(Transition {
+                when,
+                storage_class: storage_class(t.storage_class, "Transition")?,
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    let noncurrent = noncurrent
+        .into_iter()
+        .map(|t| {
+            Ok::<_, S3Error>(NoncurrentTransition {
+                days: t.noncurrent_days.ok_or_else(|| {
+                    S3Error::malformed_xml("NoncurrentVersionTransition needs NoncurrentDays")
+                })?,
+                newer_noncurrent_versions: t.newer_noncurrent_versions,
+                storage_class: storage_class(t.storage_class, "NoncurrentVersionTransition")?,
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((current, noncurrent))
+}
+
+pub(crate) fn convert_rule(rule: LifecycleRuleXml) -> Result<LifecycleRule, S3Error> {
+    let (transitions, noncurrent_transitions) =
+        convert_transitions(rule.transitions, rule.noncurrent_transitions)?;
     let enabled = match rule.status.as_str() {
         "Enabled" => true,
         "Disabled" => false,
@@ -62,11 +117,7 @@ pub(crate) fn convert_rule(rule: LifecycleRuleXml) -> Result<LifecycleRule, S3Er
         None => None,
         Some(e) => Some(match (e.days, e.date, e.expired_object_delete_marker) {
             (Some(days), None, None | Some(false)) => Expiration::Days(days),
-            (None, Some(date), None | Some(false)) => Expiration::Date(
-                DateTime::parse_from_rfc3339(date.trim())
-                    .map_err(|_| S3Error::invalid_argument("'Date' must be in ISO 8601 format"))?
-                    .with_timezone(&Utc),
-            ),
+            (None, Some(date), None | Some(false)) => Expiration::Date(parse_date(&date)?),
             (None, None, Some(true)) => Expiration::ExpiredObjectDeleteMarker,
             _ => {
                 return Err(S3Error::malformed_xml(
@@ -91,6 +142,8 @@ pub(crate) fn convert_rule(rule: LifecycleRuleXml) -> Result<LifecycleRule, S3Er
             newer_noncurrent_versions: n.newer_noncurrent_versions,
         }),
         abort_incomplete_multipart_days: rule.abort.map(|a| a.days_after_initiation),
+        transitions,
+        noncurrent_transitions,
     })
 }
 
@@ -187,6 +240,24 @@ pub async fn get_bucket_lifecycle(call: Call<'_>) -> Result<Response, S3Error> {
                 out.close("Expiration");
             }
             None => {}
+        }
+        for t in &rule.transitions {
+            out.open("Transition");
+            match t.when {
+                TransitionTime::Days(days) => out.element("Days", &days.to_string()),
+                TransitionTime::Date(date) => out.element("Date", &xml::iso8601(date)),
+            }
+            out.element("StorageClass", &t.storage_class);
+            out.close("Transition");
+        }
+        for t in &rule.noncurrent_transitions {
+            out.open("NoncurrentVersionTransition");
+            out.element("NoncurrentDays", &t.days.to_string());
+            if let Some(keep) = t.newer_noncurrent_versions {
+                out.element("NewerNoncurrentVersions", &keep.to_string());
+            }
+            out.element("StorageClass", &t.storage_class);
+            out.close("NoncurrentVersionTransition");
         }
         if let Some(n) = &rule.noncurrent_expiration {
             out.open("NoncurrentVersionExpiration");
@@ -288,12 +359,68 @@ mod tests {
     }
 
     #[test]
+    fn parses_transitions() {
+        let config = parse(
+            "<LifecycleConfiguration><Rule><ID>tiers</ID><Filter><Prefix>logs/</Prefix></Filter>\
+             <Status>Enabled</Status>\
+             <Transition><Days>30</Days><StorageClass>STANDARD_IA</StorageClass></Transition>\
+             <Transition><Days>90</Days><StorageClass>GLACIER</StorageClass></Transition>\
+             <NoncurrentVersionTransition><NoncurrentDays>30</NoncurrentDays>\
+               <NewerNoncurrentVersions>2</NewerNoncurrentVersions>\
+               <StorageClass>DEEP_ARCHIVE</StorageClass></NoncurrentVersionTransition>\
+             <Expiration><Days>365</Days></Expiration></Rule>\
+             <Rule><Filter/><Status>Enabled</Status>\
+             <Transition><Date>2027-01-01T00:00:00.000Z</Date><StorageClass>GLACIER_IR</StorageClass></Transition>\
+             </Rule></LifecycleConfiguration>",
+        )
+        .unwrap();
+        config.validate().unwrap();
+        let rule = &config.rules[0];
+        assert_eq!(
+            rule.transitions,
+            [
+                Transition {
+                    when: TransitionTime::Days(30),
+                    storage_class: "STANDARD_IA".into()
+                },
+                Transition {
+                    when: TransitionTime::Days(90),
+                    storage_class: "GLACIER".into()
+                },
+            ]
+        );
+        assert_eq!(
+            rule.noncurrent_transitions,
+            [NoncurrentTransition {
+                days: 30,
+                newer_noncurrent_versions: Some(2),
+                storage_class: "DEEP_ARCHIVE".into()
+            }]
+        );
+        assert!(matches!(
+            config.rules[1].transitions[0].when,
+            TransitionTime::Date(_)
+        ));
+    }
+
+    #[test]
     fn rejects_what_it_cannot_do() {
         for (doc, code) in [
             (
                 "<LifecycleConfiguration><Rule><Status>Enabled</Status><Filter/>\
-                 <Transition><Days>30</Days><StorageClass>GLACIER</StorageClass></Transition></Rule></LifecycleConfiguration>",
-                "NotImplemented",
+                 <Transition><Days>30</Days><StorageClass>COLD</StorageClass></Transition></Rule></LifecycleConfiguration>",
+                "MalformedXML",
+            ),
+            (
+                "<LifecycleConfiguration><Rule><Status>Enabled</Status><Filter/>\
+                 <Transition><Days>30</Days></Transition></Rule></LifecycleConfiguration>",
+                "MalformedXML",
+            ),
+            (
+                "<LifecycleConfiguration><Rule><Status>Enabled</Status><Filter/>\
+                 <Transition><Days>30</Days><Date>2027-01-01T00:00:00Z</Date>\
+                 <StorageClass>GLACIER</StorageClass></Transition></Rule></LifecycleConfiguration>",
+                "MalformedXML",
             ),
             (
                 "<LifecycleConfiguration><Rule><Status>On</Status><Filter/>\

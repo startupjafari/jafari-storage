@@ -15,6 +15,7 @@ const ALLOWED_LATIN = [
   'access-key', 'quota', 'put', 'create', 'enable', 'disable', 'delete', 'node', 'backend',
   'description', 'accept', 'image', 'video', 'expireAfterDays', 'cacheControl', 'noDerivatives',
   'ID', 'Path-style', 'b', 'code', 'em', 'link',
+  'OIDC', 'subject', 'claim', 'sub', 'JSAK', 'admin', 'ManageRoles', 'ManageAccessKeys', 'media-uploader',
 ];
 
 /** Every leaf of a catalogue as [dotted key, value]. */

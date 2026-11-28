@@ -15,6 +15,7 @@ import { Page, PageHeader } from '../components/ui/page-header';
 import { EmptyState } from '../components/ui/empty-state';
 import { buttonVariants } from '../components/ui/button';
 import { SignIn } from './SignIn';
+import { useLoginRedirect } from './login-redirect';
 import { useI18n } from '../i18n';
 import { OverviewPage } from '../pages/Overview';
 import { BucketsPage } from '../pages/Buckets';
@@ -28,6 +29,7 @@ import { BackendsPage } from '../pages/Backends';
 import { MigrationsPage } from '../pages/Migrations';
 import { SearchPage } from '../pages/Search';
 import { CachePage } from '../pages/Cache';
+import { RolesPage } from '../pages/Roles';
 
 function useToken(): string | null {
   return useSyncExternalStore(subscribe, currentToken, currentToken);
@@ -36,11 +38,12 @@ function useToken(): string | null {
 function Root() {
   const token = useToken();
   const queryClient = useQueryClient();
+  const login = useLoginRedirect();
   useEffect(() => {
     // Nothing cached under one token may be shown after signing out.
     if (!token) queryClient.clear();
   }, [token, queryClient]);
-  if (!token) return <SignIn />;
+  if (!token) return <SignIn login={login} />;
   return (
     <Shell>
       <Outlet />
@@ -92,6 +95,7 @@ const accessKeysRoute = createRoute({
   path: '/access-keys',
   component: AccessKeysPage,
 });
+const rolesRoute = createRoute({ getParentRoute: () => rootRoute, path: '/roles', component: RolesPage });
 const intentsRoute = createRoute({ getParentRoute: () => rootRoute, path: '/intents', component: IntentsPage });
 const auditRoute = createRoute({ getParentRoute: () => rootRoute, path: '/audit', component: AuditPage });
 const encryptionRoute = createRoute({
@@ -114,6 +118,7 @@ const routeTree = rootRoute.addChildren([
   bucketsRoute,
   bucketRoute,
   accessKeysRoute,
+  rolesRoute,
   intentsRoute,
   auditRoute,
   encryptionRoute,

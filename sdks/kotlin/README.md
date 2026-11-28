@@ -1,5 +1,9 @@
 # Jafari Storage SDK for Kotlin (JVM)
 
+Install: `implementation("io.github.startupjafari:jafari-storage:X.Y.Z")` from
+Maven Central (once published; see
+[Releasing](https://github.com/startupjafari/jafari-storage/blob/main/sdks/README.md#releasing)).
+
 JVM 21, `java.net.http`; dependencies Bouncy Castle (BLAKE3) and `org.json`.
 Calls are blocking — run them on `Dispatchers.IO` from coroutines.
 
@@ -17,7 +21,10 @@ val upload = client.resumable("media", "clip.mov", WriteOptions(contentType = "v
 upload.upload(video)   // later: client.resume(upload.id, upload.partSize).upload(video)
 
 val hits = client.search("quarterly budget", bucket = "docs", mode = "hybrid")
+val page = client.searchPage("budget", limit = 50)       // page.next -> after = ...
+val all = client.searchAll("budget", mode = "keyword")
+val passport = client.objectHealth("docs", "report.pdf") // status, lastVerified, copies
 ```
 
 Tests: `gradle test` (end-to-end with `JAFARI_ENDPOINT`, see
-[../README.md](../README.md)).
+[sdks/README.md](https://github.com/startupjafari/jafari-storage/blob/main/sdks/README.md)).
