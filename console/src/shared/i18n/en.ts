@@ -1365,6 +1365,7 @@ export const en = {
       '<b>Text</b> finds the words you type. <b>Semantic</b> finds objects with a similar meaning even when the words differ. <b>Hybrid</b> combines both and is usually best.',
     noEmbedder: 'No embedder is configured, so only text search is available.',
     results: 'Results',
+    resultsIdle: 'Best matches first.',
     resultsFor: 'For “{query}” · {mode}. Best matches first.',
     resultsForIn: 'For “{query}” · {mode} · in {bucket}. Best matches first.',
     feature: 'Search',
