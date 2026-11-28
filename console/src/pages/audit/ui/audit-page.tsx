@@ -116,6 +116,8 @@ const OUTCOME_TONE: Record<AuditOutcome, BadgeProps['variant']> = {
   denied: 'warning',
 }
 const PAGE_SIZES = [20, 50, 100] as const
+/** A filter select: as wide as its value (never cut), from the width StudentHub gives one. */
+const FILTER = 'w-auto min-w-40 max-w-full'
 const DEBOUNCE_MS = 250
 const DEFAULT_WINDOW: Window = '24h'
 
@@ -190,137 +192,140 @@ export function AuditPage() {
 
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col gap-4">
-      <PageHeader
-        title={t('audit.title')}
-        subtitle={t('audit.subtitle')}
-        actions={
-          <>
-            <div className="relative w-full sm:w-56">
-              <Search
-                className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
-                aria-hidden
-              />
-              <Input
-                size="md"
-                list={listId}
-                value={action}
-                onChange={(ev) => setAction(ev.target.value)}
-                placeholder={t('audit.actionPlaceholder')}
-                aria-label={t('audit.action')}
-                className="pl-9"
-              />
-              <datalist id={listId}>
-                {AUDIT_ACTIONS.map((a) => (
-                  <option key={a} value={a} />
-                ))}
-              </datalist>
-            </div>
+      <PageHeader title={t('audit.title')} subtitle={t('audit.subtitle')} />
+      {/* The filters are the toolbar of the table, not the header's actions: four of them
+          wrapped the header onto a second row and cut their own labels. The toolbar stays
+          when the filters leave nothing to show, so they can be changed back. */}
+      <Card className="flex min-h-0 flex-1 flex-col gap-0 py-0">
+        <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2">
+          <div className="relative w-full sm:w-64">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+              aria-hidden
+            />
             <Input
               size="md"
-              value={actorId}
-              onChange={(ev) => setActorId(ev.target.value)}
-              placeholder={t('audit.actorPlaceholder')}
-              aria-label={t('audit.actorId')}
-              className="w-full sm:w-48"
+              list={listId}
+              value={action}
+              onChange={(ev) => setAction(ev.target.value)}
+              placeholder={t('audit.actionPlaceholder')}
+              aria-label={t('audit.action')}
+              className="pl-9"
             />
-            <Select
-              value={outcome || ANY}
-              onValueChange={(v) => {
-                setOutcome(v === ANY ? '' : (v as AuditOutcome))
-                setAt(Date.now())
-                restart()
-              }}
-            >
-              <SelectTrigger size="md" className="w-40" aria-label={t('audit.outcome')}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={ANY}>{t('audit.anyOutcome')}</SelectItem>
-                {OUTCOMES.map((o) => (
-                  <SelectItem key={o} value={o}>
-                    {e('outcome', o)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Select
-              value={timeWindow}
-              onValueChange={(v) => {
-                setTimeWindow(v as Window)
-                setAt(Date.now())
-                restart()
-              }}
-            >
-              <SelectTrigger size="md" className="w-44" aria-label={t('audit.time')}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {WINDOWS.map((w) => (
-                  <SelectItem key={w.value} value={w.value}>
-                    {t(`audit.windows.${w.value}`)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {filtered && (
-              <Button variant="ghost" size="md" onClick={reset}>
-                <RotateCcw aria-hidden />
-                {t('common.reset')}
-              </Button>
-            )}
-          </>
-        }
-      />
-      {audit.isError ? (
-        <ErrorState error={audit.error} onRetry={() => void audit.refetch()} />
-      ) : !audit.isPending && events.length === 0 && pages.page === 1 ? (
-        <EmptyState
-          icon={<ScrollText className="size-6" aria-hidden />}
-          title={t('audit.emptyTitle')}
-          description={filtered ? t('audit.emptyFiltered') : t('audit.emptyAll')}
-          action={
-            filtered ? (
-              <Button variant="outline" onClick={reset}>
-                <RotateCcw aria-hidden />
-                {t('audit.resetFilters')}
-              </Button>
-            ) : undefined
-          }
-        />
-      ) : (
-        <Card className="flex min-h-0 flex-1 flex-col gap-0 py-0">
-          <Table fixed scrollBody fill cols={COLS} colsNarrow={COLS_NARROW}>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{t('audit.when')}</TableHead>
-                <TableHead>{t('audit.action')}</TableHead>
-                <TableHead>{t('audit.outcome')}</TableHead>
-                <TableHead className={HIDE.actor}>{t('audit.actor')}</TableHead>
-                <TableHead className={HIDE.resource}>{t('audit.resource')}</TableHead>
-                <TableHead>
-                  <span className="sr-only">{t('audit.detail')}</span>
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {audit.isPending && <TableSkeletonRows columns={SKELETON_COLS} />}
-              {events.map((ev) => (
-                <AuditRow key={ev.id} event={ev} onOpen={() => setOpen(ev)} />
+            <datalist id={listId}>
+              {AUDIT_ACTIONS.map((a) => (
+                <option key={a} value={a} />
               ))}
-            </TableBody>
-          </Table>
-          <TableCursorPagination
-            page={pages.page}
-            rows={events.length}
-            nextCursor={nextBefore === null || nextBefore === undefined ? null : String(nextBefore)}
-            onPrev={pages.prev}
-            onNext={pages.next}
-            limit={pages.limit}
-            limitOptions={PAGE_SIZES}
-            onLimitChange={pages.setLimit}
+            </datalist>
+          </div>
+          <Input
+            size="md"
+            value={actorId}
+            onChange={(ev) => setActorId(ev.target.value)}
+            placeholder={t('audit.actorPlaceholder')}
+            aria-label={t('audit.actorId')}
+            className="w-full sm:w-56"
           />
-        </Card>
-      )}
+          <Select
+            value={outcome || ANY}
+            onValueChange={(v) => {
+              setOutcome(v === ANY ? '' : (v as AuditOutcome))
+              setAt(Date.now())
+              restart()
+            }}
+          >
+            <SelectTrigger size="md" className={FILTER} aria-label={t('audit.outcome')}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ANY}>{t('audit.anyOutcome')}</SelectItem>
+              {OUTCOMES.map((o) => (
+                <SelectItem key={o} value={o}>
+                  {e('outcome', o)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select
+            value={timeWindow}
+            onValueChange={(v) => {
+              setTimeWindow(v as Window)
+              setAt(Date.now())
+              restart()
+            }}
+          >
+            <SelectTrigger size="md" className={FILTER} aria-label={t('audit.time')}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {WINDOWS.map((w) => (
+                <SelectItem key={w.value} value={w.value}>
+                  {t(`audit.windows.${w.value}`)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {filtered && (
+            <Button variant="ghost" size="md" onClick={reset}>
+              <RotateCcw aria-hidden />
+              {t('common.reset')}
+            </Button>
+          )}
+        </div>
+        {audit.isError ? (
+          <ErrorState className="p-4" error={audit.error} onRetry={() => void audit.refetch()} />
+        ) : !audit.isPending && events.length === 0 && pages.page === 1 ? (
+          <EmptyState
+            className="m-4"
+            icon={<ScrollText className="size-6" aria-hidden />}
+            title={t('audit.emptyTitle')}
+            description={filtered ? t('audit.emptyFiltered') : t('audit.emptyAll')}
+            action={
+              filtered ? (
+                <Button variant="outline" onClick={reset}>
+                  <RotateCcw aria-hidden />
+                  {t('audit.resetFilters')}
+                </Button>
+              ) : undefined
+            }
+          />
+        ) : (
+          <>
+            <Table fixed scrollBody fill cols={COLS} colsNarrow={COLS_NARROW}>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t('audit.when')}</TableHead>
+                  <TableHead>{t('audit.action')}</TableHead>
+                  <TableHead>{t('audit.outcome')}</TableHead>
+                  <TableHead className={HIDE.actor}>{t('audit.actor')}</TableHead>
+                  <TableHead className={HIDE.resource}>{t('audit.resource')}</TableHead>
+                  <TableHead>
+                    <span className="sr-only">{t('audit.detail')}</span>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {audit.isPending && <TableSkeletonRows columns={SKELETON_COLS} />}
+                {events.map((ev) => (
+                  <AuditRow key={ev.id} event={ev} onOpen={() => setOpen(ev)} />
+                ))}
+              </TableBody>
+            </Table>
+            <TableCursorPagination
+              page={pages.page}
+              rows={events.length}
+              nextCursor={
+                nextBefore === null || nextBefore === undefined ? null : String(nextBefore)
+              }
+              onPrev={pages.prev}
+              onNext={pages.next}
+              limit={pages.limit}
+              limitOptions={PAGE_SIZES}
+              onLimitChange={pages.setLimit}
+            />
+          </>
+        )}
+      </Card>
       <Hint>{rich('audit.filtersSubtitle', { code: (chunks) => <Code>{chunks}</Code> })}</Hint>
       {open && <EventModal event={open} onClose={() => setOpen(null)} />}
     </div>
