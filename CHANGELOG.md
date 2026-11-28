@@ -6,6 +6,115 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Added (roadmap follow-ups)
+
+- S3 UploadPartCopy: `x-amz-copy-source` with `versionId`,
+  `x-amz-copy-source-range`, `x-amz-copy-source-if-*`, per-key source
+  authorization. A whole single-part source is shared zero-copy; ranges
+  and multipart sources stream into a new part blob with compression,
+  encryption and part checksums.
+- S3 virtual-hosted-style addressing (`bucket.<domain>`) for the base
+  domains in `server.virtual_host_domains`, alongside path style; SigV4,
+  presigned URLs, POST policies and CORS work in both styles; an invalid
+  bucket name in the host answers `InvalidBucketName`.
+- S3 lifecycle transitions (migration `0012`): `Transition` (Days/Date) and
+  `NoncurrentVersionTransition` (NoncurrentDays, NewerNoncurrentVersions)
+  with AWS validation, dry runs and XML round-trip; objects move down the
+  storage-class waterfall (STANDARD_IA → … → DEEP_ARCHIVE).
+- Configurable storage classes (`[storage_classes]`: `local`, `off` or a
+  Portable Objects backend); `x-amz-storage-class` on PutObject,
+  CopyObject, multipart and POST is accepted only for configured classes
+  (`InvalidStorageClass` otherwise). A tiering worker moves the data of
+  backend-mapped classes (resumable queue, back-off, residency rules,
+  shared blobs kept local); it stays readable without a restore.
+  `[portable] tiering_*` settings, `jafari_tier_*` metrics.
+- RBAC (migration `0013`): built-in immutable roles (`admin`, `operator`,
+  `viewer`, `auditor`, `owner`, `read-write`, `read-only`) and custom roles
+  over a documented action vocabulary (`s3:*`, `admin:*`), with bucket and
+  key-prefix scoping for data-plane actions, bound to access keys, OIDC
+  users or OIDC groups (`/admin/v1/roles`, `/admin/v1/bindings`,
+  `/admin/v1/rbac/actions`). Every admin route requires a permission;
+  access keys keep their role and bound roles add to it; changes are
+  audited.
+- OpenID Connect sign-in to the admin API and console (`[admin.oidc]`):
+  authorization code flow with PKCE, ID tokens validated against the
+  provider's JWKS (discovery, caching, key rotation, iss/aud/exp/nbf/nonce,
+  clock skew), group → role mapping, short-lived admin sessions. The static
+  admin token remains as a break-glass credential and can be unset.
+  Console: "Sign in with …" and a Roles & bindings screen (EN/RU/KK).
+- OpenTelemetry tracing export (`[telemetry]`, off by default): OTLP over
+  HTTP/protobuf or gRPC, parent-based sampling, standard `OTEL_*`
+  variables, a span per S3/JTP/admin/cluster request (route template or S3
+  operation and bucket; never object keys, query strings or credentials)
+  and per background job run; W3C `traceparent` continued from callers and
+  passed to other nodes, backends, key providers and the embedder;
+  `trace_id` in log lines; spans flushed on shutdown. New crate
+  `storage-telemetry`.
+- Helm chart (`deployments/helm/jafari-storage`) and plain Kubernetes
+  manifests (`deployments/kubernetes`): StatefulSet with persistent data,
+  separate S3/admin/cluster Services, Secrets or existing secrets, optional
+  Ingress, ServiceMonitor, NetworkPolicy, PodDisruptionBudget, restricted
+  securityContext, TLS mounts, OTLP wiring, `helm test`; CI lints, renders
+  and validates it.
+- JTP object health passports: `GET /jtp/v1/health/{bucket}/{key}` (status,
+  readability, quarantine, last verification, checksum verdict, copies by
+  kind, zone and jurisdiction only), authorized like `GetObject`;
+  `objectHealth` is advertised.
+- JTP search pagination: an opaque `after`/`next` cursor over a
+  deterministic ranking (up to 200 results, at most 100 per page);
+  `keyword` is an alias of `text`; capabilities report `search.maxLimit`
+  and `search.maxResults`. SDKs (Rust, JavaScript, Python, Go, Kotlin,
+  Swift): `objectHealth`, `searchPage`, `searchAll`.
+- SDK packages ready for crates.io, npm, PyPI, Maven Central
+  (`io.github.startupjafari:jafari-storage`), the Go module proxy and
+  SwiftPM (root `Package.swift`); the `SDK release` workflow publishes one
+  SDK per tag (`sdk-<lang>-vX.Y.Z`, `sdks/go/vX.Y.Z`).
+- AWS KMS key provider (`[encryption] provider = "aws"`): data keys wrapped
+  under a key id, ARN or alias, bound to their blob by the encryption
+  context; credentials from the standard AWS chain (environment, profile,
+  web identity/IRSA, ECS/EKS Pod Identity, IMDSv2); custom endpoints.
+- Google Cloud KMS key provider (`provider = "gcp"`): the blob id as AAD,
+  CRC32C integrity checks; service-account key, gcloud user credentials or
+  the metadata server / Workload Identity; rotation creates a new primary
+  version and re-wraps older data keys.
+- Remote key providers (Vault, AWS, GCP) retry throttling and server errors
+  with bounded jittered backoff, export `jafari_kms_requests_total`,
+  `jafari_kms_request_duration_seconds` and `jafari_kms_retries_total`, and
+  report their health in `/health/ready`.
+- Erasure coding for the cluster (migration `0014`): durability policies
+  per storage class (`cluster.durability`, `[cluster.storage_classes]`,
+  e.g. `STANDARD_IA = "ec:4+2"`). Reed–Solomon shards on distinct nodes
+  spread over zones, per-cell BLAKE3 tags (corruption is detected, never
+  decoded), streaming stripe writes with a K+extra write quorum, reads that
+  decode only on missing or corrupt cells, ranges that touch only their
+  stripes; repair after node loss, shard moves on draining, self-healing,
+  orphan sweeps and GC understand shards. Small blobs stay replicated.
+- Approximate nearest-neighbour (HNSW) index for semantic search above
+  `search.ann.threshold` vectors per tenant (exact search below it); graphs
+  in memory, rebuilt at start-up, kept current incrementally and bounded
+  by `search.ann.max_bytes`. Results are re-checked against the store, so
+  tenant and bucket isolation hold and deleted documents never return.
+  Recall@10 ≈ 0.96 at 100k vectors. Migration `0015`
+  (`search_documents.vector_seq`).
+- CDC profile benchmark harness (`benchmarks/cdc`, `cdc_profiles` example):
+  JTP FastCDC v1 (256 KiB / 1 MiB / 4 MiB) is confirmed on representative
+  corpora; a smaller negotiated profile is documented as a future option
+  in `docs/benchmarks.md`.
+
+### Fixed (roadmap follow-ups)
+
+- Releasing an upload or a version dropped one blob reference per distinct
+  blob instead of one per part or segment, leaking references until the
+  hourly reconciliation when a blob was used twice.
+
+### Changed (roadmap follow-ups)
+
+- CopyObject without `x-amz-storage-class` stores the copy as `STANDARD`,
+  as S3 does (it used to keep the source's class). `OUTPOSTS` and
+  `EXPRESS_ONEZONE` are no longer accepted.
+- `/health/ready` reports `checks.kms` and is not ready while encryption is
+  enabled and the key provider is unreachable.
+
 ### Added (Stage 5)
 
 - PostgreSQL metadata store (`metadata.backend = "postgres"`,
