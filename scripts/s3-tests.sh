@@ -17,12 +17,17 @@ ref=${S3TESTS_REF:-5b3987116eca0b4b8fa57d6b10f3db57bab196b6}
 port=${PORT:-8000}
 out=$PWD/target/s3-tests
 mkdir -p "$out"
-dir=${S3TESTS_DIR:-$out/s3-tests}
-if [ ! -d "$dir/.git" ]; then
-  git clone -q https://github.com/ceph/s3-tests.git "$dir"
+if [ -n "${S3TESTS_DIR:-}" ]; then
+  dir=$S3TESTS_DIR # an existing checkout, used as it is
+else
+  # Fresh every run: target/ may be restored from a CI cache with a stale or
+  # partial clone ("unable to read tree"). One commit, no history.
+  dir=$out/s3-tests
+  rm -rf "$dir"
+  git init -q "$dir"
+  git -C "$dir" fetch -q --depth 1 https://github.com/ceph/s3-tests.git "$ref"
+  git -C "$dir" checkout -q --detach FETCH_HEAD
 fi
-git -C "$dir" fetch -q --depth 1 origin "$ref" 2>/dev/null || true
-git -C "$dir" checkout -q "$ref"
 
 cargo build --release -q -p storage-server
 data=$(mktemp -d)
