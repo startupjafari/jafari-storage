@@ -74,8 +74,15 @@ impact you observed. We aim to acknowledge reports within 3 working days.
   block; the authenticated data binds the blob id, block index, last-block
   flag and compression flag, so blocks cannot be moved, reordered,
   truncated or altered. Data keys are wrapped by a key-encryption key from
-  the local keyring (sealed by the master key) or HashiCorp Vault Transit,
-  and never written in clear. KEK rotation re-wraps data keys without
+  the local keyring (sealed by the master key), HashiCorp Vault Transit,
+  AWS KMS or Google Cloud KMS, and never written in clear. With Vault and
+  the cloud KMSs the KEK never leaves the key service, and every wrapped key
+  is bound to its blob (Vault: a hash in the wrapped plaintext; AWS: the
+  encryption context; GCP: additional authenticated data), so a wrapped key
+  copied to another blob does not unwrap. Plaintext data keys and the
+  buffers that carry them to and from the key service are zeroized after
+  use; cloud credentials (session tokens, OAuth tokens, service-account
+  keys) live in zeroizing buffers and are never logged. KEK rotation re-wraps data keys without
   rewriting data (`POST /admin/v1/encryption/rotate`, audited as
   `encryption.kek.rotate`).
 * **Deduplication** is scoped to one tenant and never reveals whether
@@ -119,6 +126,31 @@ impact you observed. We aim to acknowledge reports within 3 working days.
   Vault, give the server a token limited to `encrypt`, `decrypt` and (for
   rotation) `rotate` on its Transit key, and back up the Transit key — data
   is unreadable without it.
+* With AWS KMS, use a customer-managed symmetric key and give the node's
+  role only `kms:Encrypt`, `kms:Decrypt` and `kms:DescribeKey` on it (plus
+  `kms:RotateKeyOnDemand` if it should rotate); a key-policy condition on
+  `kms:EncryptionContextKeys` = `jafari:blob` keeps the key from being used
+  without a blob binding. Prefer roles (IRSA, Pod Identity, instance
+  profile) over static keys; never put a secret key in a config file —
+  use `JAFARI_ENCRYPTION__AWS__SECRET_ACCESS_KEY` if you must. Never
+  schedule deletion of a key that wrapped data keys: their blobs are
+  unreadable without it. Re-pointing `key_id` or its alias moves data keys
+  to the new key by re-wrapping; keep the old key enabled until
+  `jafari-storage encryption status` shows no blob uses it.
+* With Google Cloud KMS, grant the service account
+  `roles/cloudkms.cryptoKeyEncrypterDecrypter` and `cloudkms.cryptoKeys.get`
+  on the key (plus `cloudkms.cryptoKeyVersions.create` and
+  `cloudkms.cryptoKeys.update` and `cloudkms.cryptoKeyVersions.get` if the
+  node should rotate). Prefer the
+  metadata server / Workload Identity to key files; a key file must be
+  readable by the server user only, and an inline key belongs in
+  `JAFARI_ENCRYPTION__GCP__CREDENTIALS_JSON`. Do not disable or destroy an
+  older key version until no blob uses it (`encryption status`).
+* Every node of a cluster must reach the same KEK provider and key: a
+  wrapped data key is only usable through it. A node has one provider, and
+  switching `provider` does not convert existing data keys: blobs wrapped
+  by the previous provider become unreadable, so do not switch providers
+  on a node that holds encrypted data.
 * In a cluster every node needs the same master key (it seals access-key
   and backend secrets in the shared metadata); nodes refuse to start in
   cluster mode rather than generate one of their own.

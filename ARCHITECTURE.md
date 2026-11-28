@@ -38,7 +38,7 @@ processes later without changing the core.
 | `storage-core` | Domain model, invariants, **ports** (`MetadataStore`, `BlobStore`), services (`StorageCore`), listing algorithm, governor, events, intents, object graph, delivery selection | media (profile types) |
 | `storage-checksum` | S3 checksums (CRC32/CRC32C/CRC64NVME/SHA1/SHA256), BLAKE3/MD5/SHA-256 helpers | core |
 | `storage-engine` | `FsBlobStore`: streaming staged writes, atomic placement, verified reads, recovery; the framed blob format (block compression, chunked AEAD) | core, checksum |
-| `storage-kms` | Key providers for envelope encryption: local keyring (KEKs sealed by the master key), HashiCorp Vault Transit | core |
+| `storage-kms` | Key providers for envelope encryption: local keyring (KEKs sealed by the master key), HashiCorp Vault Transit, AWS KMS, Google Cloud KMS | core |
 | `storage-cache` | Smart Cache: L1 (memory, frequency admission) and L2 (disk copies of remote blobs, single-flight, pinned LRU) | core, engine |
 | `storage-backends` | S3-compatible client for external backends (AWS S3, R2, MinIO, another Jafari node) | core |
 | `storage-cluster` | Placement: rendezvous placement across zones, the signed internal API, `TieredBlobStore`, replication, rebalancing, self-healing, orphan sweeps, residency, migrations | core, engine, cache, backends, auth |
@@ -150,9 +150,42 @@ footer (32 B)  plaintext size · block count · index offset · block size · "J
 * **Key providers**: `local` keeps KEKs in `keys/kek/<n>.kek`, sealed by the
   master key (key id `local:<n>`); `vault` uses HashiCorp Vault Transit
   (`vault:<key>:v<N>`; the blob binding is part of the wrapped plaintext,
-  since Transit has no AAD for non-derived keys).
+  since Transit has no AAD for non-derived keys); `aws` uses AWS KMS
+  `Encrypt`/`Decrypt` (`aws:<key ARN>`; the blob id is the encryption
+  context `{"jafari:blob": <id>}`, so it also appears in CloudTrail, and
+  `Decrypt` pins the key ARN); `gcp` uses Cloud KMS `encrypt`/`decrypt`
+  (`gcp:<cryptoKey name>:v<N>`; the blob id is the additional authenticated
+  data, and CRC32C checksums of every request and response are verified).
+  The KEK never leaves Vault or the cloud KMS.
+* **Remote providers** (`vault`, `aws`, `gcp`) share one HTTP layer: a
+  timeout per request, bounded retries with full-jitter exponential backoff
+  on throttling, 5xx and lost connections (non-idempotent calls such as
+  rotation only when the service throttled them), errors mapped to
+  `Unavailable` (retryable, 503) or internal errors, response bodies held in
+  zeroizing buffers, and the metrics `jafari_kms_requests_total{provider,
+  operation, outcome}`, `jafari_kms_request_duration_seconds` and
+  `jafari_kms_retries_total`. `/health/ready` reports the provider (a
+  DescribeKey / getCryptoKey / key read with a 3-second deadline) and fails
+  on it only while encryption is enabled. Unwrapped data keys are not
+  cached: every read of an encrypted blob unwraps its key once.
+* **Cloud credentials.** AWS: static keys from the configuration (secrets
+  through the environment), `AWS_ACCESS_KEY_ID`/…, static keys of the shared
+  profile, web identity (`AWS_WEB_IDENTITY_TOKEN_FILE` + `AWS_ROLE_ARN`, EKS
+  IRSA) through STS, the container endpoint (ECS, EKS Pod Identity), then
+  IMDSv2; temporary credentials are refreshed five minutes before expiry.
+  Requests are signed with `aws-sigv4`. GCP: a service-account key (JWT
+  bearer grant, RS256 by `ring`) or gcloud user credentials from the
+  configuration, `GOOGLE_APPLICATION_CREDENTIALS` or the well-known file,
+  else the metadata server (GCE, GKE Workload Identity); tokens are cached
+  until five minutes before expiry and dropped on a 401.
 * **Rotation** creates a new KEK and **re-wraps** older data keys in
   metadata only (compare-and-set per blob); data files are never rewritten.
+  Cloud KMS rotation (`POST /admin/v1/encryption/rotate`, or the key's own
+  rotation schedule) makes a new primary version, which changes the key id
+  and triggers re-wrapping. AWS KMS rotates key material behind the same
+  key ARN (`RotateKeyOnDemand` or yearly automatic rotation) and decrypts
+  old data keys transparently, so its key id only changes — and data keys
+  are only re-wrapped — when `key_id` or the key an alias points to changes.
   A background loop re-wraps continuously (`rewrap_interval_secs`), and
   `jafari-storage encryption rotate|rewrap|status` does it offline.
 * Turning encryption off keeps old blobs readable (their key ids stay
@@ -538,12 +571,15 @@ integration point for the Intent engine, the media workers and indexing.
 * Prometheus metrics on the admin port: request counts and latency per S3
   operation and status, bytes in and out, GC, integrity failures, store and
   capacity gauges, and rejected connections.
-* `/health/live`, and `/health/ready` (metadata ping plus storage capacity).
+* `/health/live`, and `/health/ready` (metadata ping, storage capacity and,
+  with a key provider, its health — gating readiness while encryption is on).
 * Security counters: `jafari_auth_failures_total`, `jafari_rate_limited_total`
   (`reason` = `key` / `auth-failures`), `jafari_audit_events_total`,
   `jafari_audit_write_failures_total`.
 * Data at rest and transfer: `jafari_stored_bytes` (on disk, after
-  compression), `jafari_delta_chunks_total` (`outcome` = stored/existing),
+  compression), `jafari_keys_rewrapped_total`, `jafari_kms_requests_total`
+  (`provider` = vault/aws/gcp, `operation`, `outcome`),
+  `jafari_kms_request_duration_seconds`, `jafari_kms_retries_total`, `jafari_delta_chunks_total` (`outcome` = stored/existing),
   `jafari_delta_commits_total`.
 * Stage 5: `jafari_cache_requests_total` (`tier` = l1/l2, `outcome`),
   `jafari_remote_reads_total` / `jafari_remote_fetches_total` (`source` =
