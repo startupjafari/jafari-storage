@@ -55,7 +55,10 @@ STAND_ROOT=$(cd "${JAFARI_STAND_ROOT:-$SOURCE_ROOT}" && pwd)
 STAND_DIR="$STAND_ROOT/.dev-stand"
 TARGET_DIR="${CARGO_TARGET_DIR:-$STAND_ROOT/target}"
 BIN="$TARGET_DIR/release/jafari-storage"
-CONFIG="$SOURCE_ROOT/config/development.toml"
+# The stand root's profile when it has one: running nodes then depend on no file
+# of a worktree that may go away.
+CONFIG="$STAND_ROOT/config/development.toml"
+[[ -f "$CONFIG" ]] || CONFIG="$SOURCE_ROOT/config/development.toml"
 CONSOLE_DIST="$STAND_ROOT/console/dist"
 
 # ---- fixed development credentials (local only) --------------------------------
