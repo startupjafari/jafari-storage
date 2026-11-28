@@ -123,6 +123,7 @@ async fn write(meta: &Arc<dyn MetadataStore>, on: &Node, body: Vec<u8>) -> Segme
                 compute_sha256: false,
                 checksum: None,
                 compressible: false,
+                storage_class: None,
             },
         )
         .await
@@ -372,6 +373,7 @@ async fn quorum_writes_and_authentication() {
                 compute_sha256: false,
                 checksum: None,
                 compressible: false,
+                storage_class: None,
             },
         )
         .await

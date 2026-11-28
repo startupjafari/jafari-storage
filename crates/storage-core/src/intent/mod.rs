@@ -413,6 +413,7 @@ impl StorageCore {
                 crate::service::IngestHints {
                     content_type: Some(rendition.content_type),
                     dedup: false,
+                    storage_class: None,
                 },
             )
             .await?;

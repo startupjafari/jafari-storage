@@ -23,6 +23,10 @@ pub struct WriteOptions {
     /// The content is likely compressible (decided from its type); the
     /// engine still keeps a block uncompressed when compression does not pay.
     pub compressible: bool,
+    /// S3 storage class of the object the blob belongs to. Placement maps
+    /// it to a durability policy (full replicas or erasure coding); the
+    /// engine only carries it through to [`StagedBlob`].
+    pub storage_class: Option<String>,
 }
 
 /// A blob whose bytes are durable in the staging area but not yet placed.
@@ -39,6 +43,8 @@ pub struct StagedBlob {
     pub key: Option<WrappedKey>,
     /// Bytes on disk (after compression and encryption).
     pub stored_size: u64,
+    /// Carried over from [`WriteOptions::storage_class`].
+    pub storage_class: Option<String>,
 }
 
 /// A byte range inside a single blob.

@@ -185,6 +185,7 @@ impl StorageCore {
                 crate::service::IngestHints {
                     content_type: input.attributes.content_type.as_deref(),
                     dedup: true,
+                    storage_class: input.attributes.storage_class.as_deref(),
                 },
             )
             .await?;
