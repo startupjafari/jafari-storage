@@ -18,6 +18,9 @@ const upload = await jafari.resumable('media', 'clip.mov', { contentType: 'video
 await upload.upload(video);   // later: jafari.resume(upload.id, upload.partSize).upload(video)
 
 const hits = await jafari.search('quarterly budget', { mode: 'hybrid', bucket: 'docs' });
+const page = await jafari.searchPage('budget', { limit: 50 });   // page.next → { after: page.next }
+for await (const hit of jafari.searchAll('budget', { mode: 'keyword' })) console.log(hit.key);
+const passport = await jafari.objectHealth('docs', 'report.pdf');  // status, lastVerified, copies
 ```
 
 **Prefetching.** `PrefetchScheduler` warms caches with likely-next media

@@ -54,6 +54,9 @@ export class JafariClient {
   deliveryUrl(bucket: string, key: string, options?: DeliveryOptions): string;
   prefetchBudget(): Promise<PrefetchBudget>;
   search(q: string, options?: SearchOptions): Promise<SearchResult[]>;
+  searchPage(q: string, options?: SearchOptions): Promise<SearchPage>;
+  searchAll(q: string, options?: SearchOptions): AsyncGenerator<SearchResult>;
+  objectHealth(bucket: string, key: string, versionId?: string): Promise<HealthPassport>;
   uploadDelta(bucket: string, key: string, data: Uint8Array, options?: WriteOptions): Promise<{
     etag: string; versionId?: string; size: number; chunks: number; uploadedChunks: number; uploadedBytes: number;
   }>;
@@ -88,9 +91,48 @@ export class PrefetchScheduler {
 export interface SearchOptions {
   bucket?: string;
   prefix?: string;
-  mode?: 'text' | 'semantic' | 'hybrid';
+  /** `keyword` is an alias of `text`. */
+  mode?: 'text' | 'keyword' | 'semantic' | 'hybrid';
+  /** Content-type prefix, e.g. `image/`. */
   type?: string;
+  intent?: string;
+  /** Results per page, 1–100 (default 20). */
   limit?: number;
+  /** The `next` cursor of the previous page. */
+  after?: string;
+}
+
+export interface SearchPage {
+  query: string;
+  mode: 'text' | 'semantic' | 'hybrid';
+  results: SearchResult[];
+  /** Cursor of the next page; `null` on the last one. */
+  next: string | null;
+}
+
+export interface PlacementHealth {
+  kind: 'node' | 'backend';
+  zone: string | null;
+  jurisdiction: string | null;
+  segments: number;
+  damaged: number;
+  lastVerified: string | null;
+}
+
+export interface HealthPassport {
+  bucket: string;
+  key: string;
+  versionId: string;
+  etag: string;
+  size: number;
+  lastModified: string;
+  status: 'healthy' | 'unverified' | 'degraded' | 'damaged';
+  readable: boolean;
+  quarantined: boolean;
+  lastVerified: string | null;
+  checksum: { algorithm: string; status: 'ok' | 'unverified' | 'mismatch' | 'missing' };
+  segments: { total: number; healthy: number; unverified: number; corrupted: number; missing: number };
+  copies: { minimum: number; maximum: number; damaged: number; placements: PlacementHealth[] };
 }
 
 export interface SearchResult {
