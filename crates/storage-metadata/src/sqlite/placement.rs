@@ -8,9 +8,9 @@ use sqlx::sqlite::SqliteRow;
 use sqlx::{AssertSqlSafe, Row};
 use storage_core::errors::{Result, StorageError};
 use storage_core::ports::{
-    BackendRecord, BlobLocation, LocatedBlob, Location, LocationState, LocationUsage,
-    MigrationMode, MigrationProgress, MigrationRecord, MigrationState, NodeInfo, NodeState,
-    PlacementStore, VersionBlobs,
+    BackendRecord, BlobLocation, ErasureBlob, ErasureLayout, LocatedBlob, Location, LocationState,
+    LocationUsage, MigrationMode, MigrationProgress, MigrationRecord, MigrationState, NodeInfo,
+    NodeState, PlacementStore, ShardCandidate, ShardLocation, VersionBlobs,
 };
 use storage_core::types::{BlobId, BlobRecord, BucketId, TenantId};
 
@@ -281,7 +281,8 @@ impl PlacementStore for SqliteMetadataStore {
             "INSERT INTO blob_locations (blob_id, location, state, verified_at, created_at)
              SELECT b.id, ?, 'ok', b.verified_at, ? FROM blobs b
              WHERE b.state IN ('pending', 'active')
-               AND NOT EXISTS (SELECT 1 FROM blob_locations l WHERE l.blob_id = b.id)",
+               AND NOT EXISTS (SELECT 1 FROM blob_locations l WHERE l.blob_id = b.id)
+               AND NOT EXISTS (SELECT 1 FROM blob_erasure e WHERE e.blob_id = b.id)",
         )
         .bind(location.to_string())
         .bind(now_ms())
@@ -369,6 +370,63 @@ impl PlacementStore for SqliteMetadataStore {
         .await
         .map_err(db)?;
         Ok(rows.into_iter().map(BucketId::from_raw).collect())
+    }
+
+    async fn put_erasure_layout(&self, blob_id: &BlobId, layout: &ErasureLayout) -> Result<()> {
+        self.ec_put_layout(blob_id, layout).await
+    }
+
+    async fn erasure_layout(&self, blob_id: &BlobId) -> Result<Option<ErasureLayout>> {
+        self.ec_layout(blob_id).await
+    }
+
+    async fn put_shard(
+        &self,
+        blob_id: &BlobId,
+        shard: u16,
+        location: &Location,
+        state: LocationState,
+    ) -> Result<()> {
+        self.ec_put_shard(blob_id, shard, location, state).await
+    }
+
+    async fn remove_shard(
+        &self,
+        blob_id: &BlobId,
+        shard: u16,
+        location: &Location,
+    ) -> Result<bool> {
+        self.ec_remove_shard(blob_id, shard, location).await
+    }
+
+    async fn mark_shard_verified(
+        &self,
+        blob_id: &BlobId,
+        shard: u16,
+        location: &Location,
+        state: LocationState,
+        at: DateTime<Utc>,
+    ) -> Result<()> {
+        self.ec_mark_shard_verified(blob_id, shard, location, state, at)
+            .await
+    }
+
+    async fn blob_shards(&self, blob_id: &BlobId) -> Result<Vec<ShardLocation>> {
+        self.ec_shards(blob_id).await
+    }
+
+    async fn erasure_blobs(&self, after: Option<&BlobId>, limit: u32) -> Result<Vec<ErasureBlob>> {
+        self.ec_blobs(after, limit).await
+    }
+
+    async fn shard_verify_candidates(
+        &self,
+        location: &Location,
+        verified_before: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<ShardCandidate>> {
+        self.ec_verify_candidates(location, verified_before, limit)
+            .await
     }
 
     async fn try_lease(&self, name: &str, holder: &str, ttl: std::time::Duration) -> Result<bool> {

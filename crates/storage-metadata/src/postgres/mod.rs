@@ -163,6 +163,7 @@ macro_rules! write_tx {
     }};
 }
 
+mod erasure;
 mod placement;
 mod search;
 
