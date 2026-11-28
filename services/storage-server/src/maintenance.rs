@@ -588,6 +588,63 @@ fn spawn_placement(runtime: Arc<Runtime>, tracker: &TaskTracker, shutdown: Cance
             },
         ));
 
+        // Transcoding: existing blobs follow durability policy changes.
+        // Every node sweeps every blob (the counts feed the status) and
+        // works on the blobs it coordinates.
+        runtime.placement.transcoding().configure(
+            cluster.transcode_interval_secs > 0,
+            cluster.transcode_paused,
+        );
+        if cluster.transcode_interval_secs > 0 {
+            let rt = runtime.clone();
+            let stop = shutdown.clone();
+            let mut cursor: Option<storage_core::types::BlobId> = None;
+            tracker.spawn(every(
+                Duration::from_secs(cluster.transcode_interval_secs),
+                shutdown.clone(),
+                "transcode",
+                async move || {
+                    let Some(_slot) = rt
+                        .governor
+                        .adaptive()
+                        .background(Priority::Maintenance, &stop)
+                        .await
+                    else {
+                        return Ok(());
+                    };
+                    let residency = ResidencyIndex::load(rt.core.metadata()).await?;
+                    let c = &rt.config.cluster;
+                    let mut options = storage_cluster::transcode::TranscodeOptions {
+                        limit: c.transcode_batch.max(1),
+                        max_bytes: c.transcode_bytes_per_pass,
+                        paused: c.transcode_paused,
+                        stop_before_switch: false,
+                    };
+                    // One full sweep per pass at most; a spent byte budget
+                    // only stops the work, the counting goes on.
+                    loop {
+                        let report = storage_cluster::transcode::transcode_pass(
+                            &rt.placement,
+                            &residency,
+                            cursor.as_ref(),
+                            &options,
+                        )
+                        .await?;
+                        options.max_bytes = options.max_bytes.saturating_sub(report.bytes);
+                        cursor = report.next.clone();
+                        if report.to_shards + report.to_copies + report.errors + report.blocked > 0
+                        {
+                            tracing::info!(?report, "transcoding pass");
+                        }
+                        if cursor.is_none() || stop.is_cancelled() {
+                            break;
+                        }
+                    }
+                    Ok(())
+                },
+            ));
+        }
+
         let rt = runtime.clone();
         let stop = shutdown.clone();
         tracker.spawn(every(

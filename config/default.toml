@@ -369,6 +369,15 @@ durability = "replicas"
 erasure_min_bytes = 1048576   # smaller blobs stay replicated
 erasure_cell_kib = 256        # stripe = K cells; memory per write ≈ 2·(K+M) cells
 erasure_write_extra = 1       # shards beyond K stored before a write is acknowledged
+# Transcoding: when a policy changes, existing blobs follow it in the
+# background (replicas <-> ec:K+M, ec:K+M -> ec:K'+M' through replicas).
+# A blob shared by several classes takes the most durable of their
+# policies. The old layout is dropped only after the new one is complete
+# and verified. Progress and pending counts: GET /admin/v1/cluster/transcoding.
+transcode_interval_secs = 300 # 0 = never
+transcode_paused = false      # true: only count what would change (dry run)
+transcode_batch = 500         # blobs examined per pass
+transcode_bytes_per_pass = 1073741824
 
 [cluster.storage_classes]
 # Per S3 storage class (x-amz-storage-class): HOW the class is stored in
