@@ -10,6 +10,7 @@ import java.time.ZonedDateTime
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import org.json.JSONObject
 
@@ -77,5 +78,26 @@ class SdkTest {
             Thread.sleep(100)
         }
         assertEquals("a b.txt", hits.first().getString("key"))
+
+        for (k in listOf("p1.txt", "p2.txt", "p3.txt")) c.putObject(bucket, "pages/$k", "paged words".toByteArray(), "text/plain")
+        var all = emptyList<JSONObject>()
+        for (i in 0 until 100) {
+            all = c.searchAll("paged", bucket = bucket, mode = "keyword", limit = 2)
+            if (all.size == 3) break
+            Thread.sleep(100)
+        }
+        assertEquals(listOf("pages/p1.txt", "pages/p2.txt", "pages/p3.txt"), all.map { it.getString("key") }.sorted())
+        val firstPage = c.searchPage("paged", bucket = bucket, mode = "text", limit = 2)
+        assertEquals(2, firstPage.results.size)
+        val lastPage = c.searchPage("paged", bucket = bucket, mode = "text", limit = 2, after = firstPage.next)
+        assertEquals(1, lastPage.results.size)
+        assertEquals(null, lastPage.next)
+
+        assertTrue(c.capabilities().getJSONObject("features").getBoolean("objectHealth"))
+        val passport = c.objectHealth(bucket, "a b.txt")
+        assertEquals("healthy", passport.getString("status"))
+        assertTrue(passport.getBoolean("readable"))
+        assertTrue(passport.getJSONObject("copies").getInt("minimum") >= 1)
+        assertEquals(404, assertFailsWith<JafariException> { c.objectHealth(bucket, "missing.txt") }.status)
     }
 }

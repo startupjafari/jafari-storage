@@ -17,6 +17,9 @@ val upload = client.resumable("media", "clip.mov", WriteOptions(contentType = "v
 upload.upload(video)   // later: client.resume(upload.id, upload.partSize).upload(video)
 
 val hits = client.search("quarterly budget", bucket = "docs", mode = "hybrid")
+val page = client.searchPage("budget", limit = 50)       // page.next -> after = ...
+val all = client.searchAll("budget", mode = "keyword")
+val passport = client.objectHealth("docs", "report.pdf") // status, lastVerified, copies
 ```
 
 Tests: `gradle test` (end-to-end with `JAFARI_ENDPOINT`, see

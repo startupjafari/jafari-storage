@@ -34,6 +34,9 @@ data class DeltaUpload(val etag: String, val versionId: String?, val size: Long,
 data class DeltaDownload(val data: ByteArray, val versionId: String, val fetchedBytes: Long, val reusedBytes: Long)
 data class PrefetchBudget(val mode: String, val bytesPerMinute: Long, val concurrency: Int, val ttlSeconds: Int)
 
+/** One page of search results; [next] is the cursor of the following page (`null` on the last one). */
+data class SearchPage(val results: List<JSONObject>, val next: String?)
+
 /** Jafari Storage SDK for Kotlin/JVM: JTP delta transfer, resumable uploads, media, delivery. */
 class JafariClient(
     endpoint: String,
@@ -105,16 +108,46 @@ class JafariClient(
         PrefetchBudget(it.getString("mode"), it.getLong("bytesPerMinute"), it.getInt("concurrency"), it.getInt("ttlSeconds"))
     }
 
-    /** Full-text, semantic or hybrid search over the buckets the caller may list. */
-    fun search(q: String, bucket: String? = null, prefix: String? = null, mode: String? = null, limit: Int? = null): List<JSONObject> {
+    /** Full-text, semantic or hybrid search over the buckets the caller may list: one page of results. */
+    fun search(q: String, bucket: String? = null, prefix: String? = null, mode: String? = null, limit: Int? = null,
+               type: String? = null, intent: String? = null, after: String? = null): List<JSONObject> =
+        searchPage(q, bucket, prefix, mode, limit, type, intent, after).results
+
+    /**
+     * One page of a search. [mode] is `text` (alias `keyword`), `semantic` or `hybrid`; [type] a content-type
+     * prefix; pass [SearchPage.next] as [after] for the following page.
+     */
+    fun searchPage(q: String, bucket: String? = null, prefix: String? = null, mode: String? = null, limit: Int? = null,
+                   type: String? = null, intent: String? = null, after: String? = null): SearchPage {
         val query = mutableListOf("q" to q)
         bucket?.let { query += "bucket" to it }
         prefix?.let { query += "prefix" to it }
         mode?.let { query += "mode" to it }
+        type?.let { query += "type" to it }
+        intent?.let { query += "intent" to it }
         limit?.let { query += "limit" to it.toString() }
-        val results = call("GET", "/jtp/v1/search", query).getJSONArray("results")
-        return (0 until results.length()).map { results.getJSONObject(it) }
+        after?.let { query += "after" to it }
+        val page = call("GET", "/jtp/v1/search", query)
+        val results = page.getJSONArray("results")
+        return SearchPage((0 until results.length()).map { results.getJSONObject(it) }, page.optString("next").ifEmpty { null })
     }
+
+    /** Every result of a search, page by page (up to the server's `maxResults`). */
+    fun searchAll(q: String, bucket: String? = null, prefix: String? = null, mode: String? = null, limit: Int? = null,
+                  type: String? = null, intent: String? = null): List<JSONObject> {
+        val all = mutableListOf<JSONObject>()
+        var after: String? = null
+        do {
+            val page = searchPage(q, bucket, prefix, mode, limit, type, intent, after)
+            all += page.results
+            after = page.next
+        } while (after != null)
+        return all
+    }
+
+    /** The health passport of an object: status, verification, copies (JTP-SPEC §13). */
+    fun objectHealth(bucket: String, key: String, versionId: String? = null): JSONObject =
+        call("GET", objectPath("health", bucket, key), versionId?.let { listOf("versionId" to it) } ?: emptyList())
 
     // ---- delta transfer ---------------------------------------------------
     private fun <T> parallel(items: List<T>, fn: (T) -> Unit) {
