@@ -117,7 +117,7 @@ pub trait BlobStore: Send + Sync + 'static {
 /// external KMS). Data keys never leave the process unwrapped.
 #[async_trait]
 pub trait KeyProvider: Send + Sync + 'static {
-    /// `local`, `vault`, …
+    /// `local`, `vault`, `aws`, `gcp`
     fn name(&self) -> &'static str;
     /// Id of the KEK new data keys are wrapped with.
     async fn current_key_id(&self) -> Result<String>;
@@ -126,4 +126,9 @@ pub trait KeyProvider: Send + Sync + 'static {
     async fn unwrap(&self, key: &WrappedKey, aad: &[u8]) -> Result<[u8; 32]>;
     /// Create a new KEK version and make it current; returns its id.
     async fn rotate(&self) -> Result<String>;
+    /// Whether the KEK is reachable and usable (readiness probe). Answers
+    /// within a few seconds; local providers are always healthy.
+    async fn health(&self) -> Result<()> {
+        Ok(())
+    }
 }
