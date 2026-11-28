@@ -942,5 +942,15 @@ mod tests {
         let mut config = Config::default();
         config.cluster.erasure_cell_kib = 1;
         assert!(config.validate().is_err());
+        // A policy for a class [storage_classes] turns off is rejected.
+        let mut config = Config::default();
+        config
+            .storage_classes
+            .insert("STANDARD_IA".into(), "off".into());
+        config
+            .cluster
+            .storage_classes
+            .insert("STANDARD_IA".into(), "ec:4+2".into());
+        assert!(config.validate().is_err(), "policy for a class that is off");
     }
 }

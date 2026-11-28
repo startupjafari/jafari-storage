@@ -289,7 +289,10 @@ erasure_cell_kib = 256        # stripe = K cells; memory per write ≈ 2·(K+M) 
 erasure_write_extra = 1       # shards beyond K stored before a write is acknowledged
 
 [cluster.storage_classes]
-# Per S3 storage class (x-amz-storage-class), e.g.:
+# Per S3 storage class (x-amz-storage-class): HOW the class is stored in
+# the cluster. WHERE its data lives (local, off, a backend) is set in
+# [storage_classes] below; a class listed here must be accepted there.
+# e.g.:
 # STANDARD_IA = "ec:4+2"
 # GLACIER_IR = "ec:8+3"
 

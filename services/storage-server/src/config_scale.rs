@@ -255,8 +255,18 @@ impl super::Config {
 }
 
 pub(super) fn validate(config: &super::Config) -> anyhow::Result<()> {
-    config.storage_classes()?;
+    let classes = config.storage_classes()?;
     let c = &config.cluster;
+    // A durability policy for a class nobody may write in would be dead
+    // configuration (usually a typo or a class turned "off" later).
+    for class in c.storage_classes.keys() {
+        if !classes.accepts(class) {
+            bail!(
+                "cluster.storage_classes.{class}: the class is not accepted by [storage_classes] \
+                 (unknown or \"off\")"
+            );
+        }
+    }
     if !storage_cluster::residency::valid_label(&c.jurisdiction) {
         bail!("cluster.jurisdiction must be 1-32 of [a-z0-9-]");
     }
