@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 #[path = "config_scale.rs"]
 mod scale;
 pub use scale::{CacheConfig, ClusterConfig, PortableConfig, SearchSection};
+#[path = "config_sts.rs"]
+mod sts;
+pub use sts::StsConfig;
 #[path = "config_telemetry.rs"]
 mod telemetry;
 pub use telemetry::TelemetryConfig;
@@ -64,6 +67,8 @@ pub struct Config {
     /// lives: `"local"`, `"off"` or the name of a registered backend.
     pub storage_classes: std::collections::BTreeMap<String, String>,
     pub telemetry: TelemetryConfig,
+    /// Temporary credentials for OpenID Connect identities (data plane).
+    pub sts: StsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -799,6 +804,7 @@ impl Default for Config {
             portable: PortableConfig::default(),
             storage_classes: scale::default_storage_classes(),
             telemetry: TelemetryConfig::default(),
+            sts: StsConfig::default(),
         }
     }
 }
@@ -943,6 +949,7 @@ impl Config {
             bail!("admin.token must be at least 16 characters");
         }
         self.admin.oidc.validate()?;
+        self.sts.validate()?;
         self.server.tls.settings().context("server.tls")?;
         self.admin.tls.settings().context("admin.tls")?;
         let encryption = &self.encryption;

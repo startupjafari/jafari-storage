@@ -11,11 +11,15 @@
 //!       "Condition": { "NotIpAddress": { "aws:SourceIp": "10.0.0.0/8" } } } ] }
 //! ```
 //!
-//! Supported: `Effect` Allow/Deny; `Principal` `"*"` or `{"AWS": …}` with `"*"`
-//! or access key ids; `Action`/`NotAction` and `Resource`/`NotResource` with
+//! Supported: `Effect` Allow/Deny; `Principal` `"*"` or `{"AWS": …}` with `"*"`,
+//! access key ids, role ARNs (`arn:jafari:iam::<tenant>:role/<name>`: every
+//! STS session of that role) or assumed-role ARNs
+//! (`arn:jafari:sts::<tenant>:assumed-role/<role>/<session name>`);
+//! `Action`/`NotAction` and `Resource`/`NotResource` with
 //! `*` and `?` wildcards; conditions `String(Not)Equals(IgnoreCase)`,
 //! `String(Not)Like`, `(Not)IpAddress`, `Bool` on `aws:SourceIp`,
-//! `aws:SecureTransport`, `aws:Referer`, `aws:UserAgent`, `s3:prefix`.
+//! `aws:SecureTransport`, `aws:Referer`, `aws:UserAgent`, `s3:prefix` and
+//! `aws:PrincipalArn` (the role ARN of STS sessions; absent for access keys).
 //! Everything else (NotPrincipal, other principal types, unknown keys or
 //! operators, `…IfExists`) is *rejected* when the policy is stored: silently
 //! ignoring part of a security document would grant or deny more than its
@@ -74,6 +78,7 @@ enum ConditionKey {
     Referer,
     UserAgent,
     Prefix,
+    PrincipalArn,
 }
 
 impl ConditionKey {
@@ -84,6 +89,7 @@ impl ConditionKey {
             "aws:referer" => Self::Referer,
             "aws:useragent" => Self::UserAgent,
             "s3:prefix" => Self::Prefix,
+            "aws:principalarn" => Self::PrincipalArn,
             _ => {
                 return Err(err(format!(
                     "Policy has an unsupported condition key: {raw}"
@@ -159,6 +165,9 @@ pub struct BucketPolicy {
 pub struct RequestFacts<'a> {
     /// Access key id of the caller; `None` for anonymous requests.
     pub access_key_id: Option<&'a str>,
+    /// STS sessions: the role ARN and the assumed-role ARN.
+    pub role_arn: Option<&'a str>,
+    pub session_arn: Option<&'a str>,
     pub action: S3Action,
     /// `arn:aws:s3:::bucket` or `arn:aws:s3:::bucket/key`.
     pub resource: &'a str,
@@ -240,13 +249,37 @@ fn parse_principal(value: &Value) -> Result<Principals, PolicyError> {
         return Ok(Principals::Anyone);
     }
     for key in &keys {
-        if key.is_empty() || key.contains(['*', '?', ':', '/']) {
+        let arn = is_role_arn(key) || is_assumed_role_arn(key);
+        if key.is_empty() || key.contains(['*', '?']) || (!arn && key.contains([':', '/'])) {
             return Err(err(format!(
-                "Invalid principal \"{key}\": use \"*\" or an access key id"
+                "Invalid principal \"{key}\": use \"*\", an access key id or a role ARN"
             )));
         }
     }
     Ok(Principals::Keys(keys))
+}
+
+/// `arn:jafari:iam::<tenant>:role/<name>`.
+fn is_role_arn(raw: &str) -> bool {
+    raw.strip_prefix("arn:jafari:iam::")
+        .and_then(|rest| rest.split_once(":role/"))
+        .is_some_and(|(tenant, name)| {
+            !tenant.is_empty() && !tenant.contains(':') && !name.is_empty() && !name.contains('/')
+        })
+}
+
+/// `arn:jafari:sts::<tenant>:assumed-role/<role>/<session name>`.
+fn is_assumed_role_arn(raw: &str) -> bool {
+    raw.strip_prefix("arn:jafari:sts::")
+        .and_then(|rest| rest.split_once(":assumed-role/"))
+        .and_then(|(tenant, rest)| Some((tenant, rest.split_once('/')?)))
+        .is_some_and(|(tenant, (role, session))| {
+            !tenant.is_empty()
+                && !tenant.contains(':')
+                && !role.is_empty()
+                && !session.is_empty()
+                && !session.contains('/')
+        })
 }
 
 fn parse_actions(value: &Value, negated: bool) -> Result<Patterns, PolicyError> {
@@ -474,9 +507,10 @@ impl Statement {
     fn applies(&self, facts: &RequestFacts<'_>) -> bool {
         let principal = match &self.principals {
             Principals::Anyone => true,
-            Principals::Keys(keys) => facts
-                .access_key_id
-                .is_some_and(|id| keys.iter().any(|k| k == id)),
+            Principals::Keys(keys) => [facts.access_key_id, facts.role_arn, facts.session_arn]
+                .into_iter()
+                .flatten()
+                .any(|id| keys.iter().any(|k| k == id)),
         };
         principal
             && self.actions.matches(facts.action.as_str(), true)
@@ -493,6 +527,7 @@ impl Condition {
                     ConditionKey::Referer => facts.referer,
                     ConditionKey::UserAgent => facts.user_agent,
                     ConditionKey::Prefix => facts.prefix,
+                    ConditionKey::PrincipalArn => facts.role_arn,
                     ConditionKey::SourceIp | ConditionKey::SecureTransport => None,
                 };
                 // Negated operators hold when the key is absent (IAM rules).
@@ -599,6 +634,8 @@ mod tests {
     fn facts<'a>(key: Option<&'a str>, action: S3Action, resource: &'a str) -> RequestFacts<'a> {
         RequestFacts {
             access_key_id: key,
+            role_arn: None,
+            session_arn: None,
             action,
             resource,
             source_ip: Some("203.0.113.9".parse().unwrap()),
@@ -717,6 +754,76 @@ mod tests {
         let mut unknown = facts(Some("JSOWNER"), S3Action::DeleteObject, &d);
         unknown.source_ip = None;
         assert_eq!(policy.evaluate(&unknown), Decision::Deny);
+    }
+
+    #[test]
+    fn sts_sessions_match_role_principals_and_principal_arn() {
+        let policy = BucketPolicy::parse(
+            "b",
+            r#"{"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Principal":{"AWS":"arn:jafari:iam::ten_default:role/ci"},
+                 "Action":"s3:PutObject","Resource":"arn:aws:s3:::b/builds/*"},
+                {"Effect":"Allow","Principal":{"AWS":"arn:jafari:sts::ten_default:assumed-role/ci/nightly"},
+                 "Action":"s3:DeleteObject","Resource":"arn:aws:s3:::b/builds/*"},
+                {"Effect":"Deny","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::b/secret/*",
+                 "Condition":{"StringNotEquals":{"aws:PrincipalArn":"arn:jafari:iam::ten_default:role/auditor"}}}
+            ]}"#,
+        )
+        .unwrap();
+        let build = resource_arn("b", Some("builds/1.tar"));
+        let session = |role: &'static str, arn: &'static str, action, resource| RequestFacts {
+            role_arn: Some(role),
+            session_arn: Some(arn),
+            ..facts(Some("JTSESSION"), action, resource)
+        };
+        let ci = "arn:jafari:iam::ten_default:role/ci";
+        let nightly = "arn:jafari:sts::ten_default:assumed-role/ci/nightly";
+        let adhoc = "arn:jafari:sts::ten_default:assumed-role/ci/adhoc";
+        assert_eq!(
+            policy.evaluate(&session(ci, adhoc, S3Action::PutObject, &build)),
+            Decision::Allow
+        );
+        assert_eq!(
+            policy.evaluate(&session(ci, adhoc, S3Action::DeleteObject, &build)),
+            Decision::NotApplicable
+        );
+        assert_eq!(
+            policy.evaluate(&session(ci, nightly, S3Action::DeleteObject, &build)),
+            Decision::Allow
+        );
+        assert_eq!(
+            policy.evaluate(&facts(Some("JSKEY"), S3Action::PutObject, &build)),
+            Decision::NotApplicable,
+            "access keys are not role sessions"
+        );
+        let secret = resource_arn("b", Some("secret/x"));
+        let auditor = "arn:jafari:iam::ten_default:role/auditor";
+        let auditing = "arn:jafari:sts::ten_default:assumed-role/auditor/s1";
+        assert_eq!(
+            policy.evaluate(&session(ci, adhoc, S3Action::GetObject, &secret)),
+            Decision::Deny
+        );
+        assert_eq!(
+            policy.evaluate(&session(auditor, auditing, S3Action::GetObject, &secret)),
+            Decision::NotApplicable
+        );
+        assert_eq!(
+            policy.evaluate(&facts(Some("JSKEY"), S3Action::GetObject, &secret)),
+            Decision::Deny,
+            "a negated condition holds when the key is absent"
+        );
+        for bad in [
+            "arn:jafari:iam::ten_default:role/*",
+            "arn:jafari:iam::ten_default:user/x",
+            "arn:jafari:iam:::role/x",
+            "arn:jafari:sts::ten_default:assumed-role/ci",
+            "arn:aws:iam::123456789012:role/x",
+        ] {
+            let document = format!(
+                r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow","Principal":{{"AWS":"{bad}"}},"Action":"s3:GetObject","Resource":"arn:aws:s3:::b/*"}}]}}"#
+            );
+            assert!(BucketPolicy::parse("b", &document).is_err(), "{bad}");
+        }
     }
 
     #[test]

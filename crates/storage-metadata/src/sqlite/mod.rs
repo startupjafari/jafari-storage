@@ -6,6 +6,7 @@ mod placement;
 mod rbac;
 mod rows;
 mod search;
+mod sts;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

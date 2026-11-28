@@ -121,6 +121,7 @@ pub async fn start(config: Config) -> anyhow::Result<ServerHandle> {
                 .collect(),
             ..S3Config::default()
         },
+        sts: config.sts.service(&runtime.tenant, &runtime.user)?,
     });
 
     let shutdown = CancellationToken::new();

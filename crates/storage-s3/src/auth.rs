@@ -61,6 +61,9 @@ pub async fn authenticate(state: &S3State, parts: &Parts) -> Result<Authenticate
         .await?
         .filter(|c| c.status == KeyStatus::Active)
         .ok_or(AuthError::InvalidAccessKeyId)?;
+    // Temporary credentials: the session token must match, and they must
+    // not have expired (checked before the signature, which they sign).
+    credentials.check_session(signed.security_token.as_deref(), Utc::now())?;
     let signing = sigv4::verify(
         parts,
         &signed,

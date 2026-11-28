@@ -270,6 +270,16 @@ impl From<AuthError> for S3Error {
             AuthError::MissingContentSha256 => Self::invalid_request(msg),
             AuthError::InvalidContentSha256 => Self::invalid_argument(msg),
             AuthError::AccessDenied(_) => Self::access_denied(msg),
+            AuthError::InvalidToken => Self::new(
+                StatusCode::BAD_REQUEST,
+                "InvalidToken",
+                "The provided token is malformed or otherwise invalid.",
+            ),
+            AuthError::ExpiredToken => Self::new(
+                StatusCode::BAD_REQUEST,
+                "ExpiredToken",
+                "The provided token has expired.",
+            ),
         }
     }
 }

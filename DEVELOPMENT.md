@@ -190,6 +190,7 @@ feed untrusted bytes through the same parsers a request takes:
 | `request_headers` | routing (`Target::from_request`: path and virtual-hosted style via `Host`, `Operation::identify`), ranges, copy-source ranges, conditional and metadata headers |
 | `bucket_policy` | bucket policy parsing and evaluation |
 | `post_policy` | browser POST policy decoding, conditions and signature fields |
+| `sts_request` | STS `AssumeRoleWithWebIdentity` form decoding, parameter validation and `RoleArn` parsing |
 
 ```bash
 rustup toolchain install nightly --profile minimal

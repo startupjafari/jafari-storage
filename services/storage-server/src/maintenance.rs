@@ -221,7 +221,15 @@ pub async fn scrub_pass(
 }
 
 /// Loops that wake every few seconds, mostly to find nothing to do.
-const POLLING_LOOPS: &[&str] = &["jobs", "outbox", "audit", "governor", "heartbeat", "gauges"];
+const POLLING_LOOPS: &[&str] = &[
+    "jobs",
+    "outbox",
+    "audit",
+    "governor",
+    "heartbeat",
+    "gauges",
+    "sts",
+];
 
 async fn every(
     period: Duration,
@@ -250,6 +258,28 @@ async fn every(
         }
     }
 }
+
+/// Delete STS sessions that expired before `now`: at most
+/// [`STS_SWEEP_BATCHES`] batches per pass.
+pub async fn sts_sweep(
+    metadata: &dyn MetadataStore,
+    now: chrono::DateTime<Utc>,
+) -> anyhow::Result<u64> {
+    let mut removed = 0;
+    for _ in 0..STS_SWEEP_BATCHES {
+        let batch = metadata
+            .delete_expired_sts_sessions(now, STS_SWEEP_BATCH)
+            .await?;
+        removed += batch;
+        if batch < u64::from(STS_SWEEP_BATCH) {
+            break;
+        }
+    }
+    Ok(removed)
+}
+
+const STS_SWEEP_BATCH: u32 = 1000;
+const STS_SWEEP_BATCHES: u32 = 20;
 
 /// Spawn all background loops on `tracker`.
 pub fn spawn(
@@ -334,6 +364,21 @@ pub fn spawn(
                 if removed > 0 {
                     tracing::info!(removed, "pruned old audit entries");
                 }
+            }
+            Ok(())
+        },
+    ));
+
+    // Expired STS sessions (temporary credentials), in bounded batches.
+    let rt = runtime.clone();
+    tracker.spawn(every(
+        Duration::from_secs(300),
+        shutdown.clone(),
+        "sts",
+        async move || {
+            let removed = sts_sweep(rt.metadata.as_ref(), Utc::now()).await?;
+            if removed > 0 {
+                tracing::info!(removed, "removed expired STS sessions");
             }
             Ok(())
         },

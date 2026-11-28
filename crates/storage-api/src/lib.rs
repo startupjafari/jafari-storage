@@ -17,6 +17,7 @@ mod console;
 mod data;
 mod metrics_exporter;
 mod serve;
+mod sts;
 pub mod tls;
 mod trace;
 

@@ -53,10 +53,12 @@ pub enum AdminAction {
     ManageCluster,
     /// Lifecycle runs and reconciliation.
     RunMaintenance,
+    /// Revoke temporary credentials (STS sessions).
+    ManageStsSessions,
 }
 
 impl AdminAction {
-    pub const ALL: [AdminAction; 9] = [
+    pub const ALL: [AdminAction; 10] = [
         Self::Read,
         Self::ReadAudit,
         Self::ManageAccessKeys,
@@ -66,6 +68,7 @@ impl AdminAction {
         Self::ManageEncryption,
         Self::ManageCluster,
         Self::RunMaintenance,
+        Self::ManageStsSessions,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -79,6 +82,7 @@ impl AdminAction {
             Self::ManageEncryption => "admin:ManageEncryption",
             Self::ManageCluster => "admin:ManageCluster",
             Self::RunMaintenance => "admin:RunMaintenance",
+            Self::ManageStsSessions => "admin:ManageStsSessions",
         }
     }
 }

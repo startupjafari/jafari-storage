@@ -167,6 +167,7 @@ mod erasure;
 mod placement;
 mod rbac;
 mod search;
+mod sts;
 
 impl PgMetadataStore {
     pub async fn open(config: PgConfig) -> Result<Self> {

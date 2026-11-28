@@ -37,7 +37,8 @@ impact you observed. We aim to acknowledge reports within 3 working days.
   vocabulary — every S3 action (`s3:GetObject`, …) and admin-plane groups
   (`admin:Read`, `admin:ReadAudit`, `admin:ManageAccessKeys`,
   `admin:ManageRoles`, `admin:ManageQuotas`, `admin:ManageIntents`,
-  `admin:ManageEncryption`, `admin:ManageCluster`, `admin:RunMaintenance`),
+  `admin:ManageEncryption`, `admin:ManageCluster`, `admin:RunMaintenance`,
+  `admin:ManageStsSessions`),
   as exact names or patterns ending in `*`. Data-plane permissions can be
   limited to a bucket (or bucket-name prefix) and a key prefix (object keys,
   and the `prefix` of listings). Built-in roles (`admin`, `operator`,
@@ -77,8 +78,51 @@ impact you observed. We aim to acknowledge reports within 3 working days.
   `admin.access`, `admin.auth`); failed callbacks count towards the
   per-address block. Sessions live in the memory of the node that issued
   them: a restart signs everyone out, and behind a load balancer the admin
-  listener needs sticky sessions. The data plane does not accept OIDC
-  tokens (no STS).
+  listener needs sticky sessions.
+* **STS on the data plane** (`[sts]`, migration 0016): `AssumeRoleWithWebIdentity`
+  trades a JWT from one configured OpenID Connect provider for temporary
+  S3 credentials. Trust model: whoever holds a valid token of that issuer
+  for one of `sts.audiences` is the identity in it (`sub`, the user claim,
+  the groups claim); the request itself is unsigned, as in AWS — the token
+  is the credential. The token is validated exactly like an admin ID token
+  (discovery whose `issuer` must match, JWKS cache and rotation,
+  asymmetric algorithms only, `iss`, `aud`, `exp`, `nbf`, `iat`; `azp` is
+  not tied to a client). The identity may assume an RBAC role only when
+  `sts.subject_roles` (by user claim) or `sts.group_roles` lists it, or —
+  with `sts.use_bindings`, meant for when the STS issuer *is* the admin
+  plane's provider — when the role is bound to the user or a group;
+  everything else is `AccessDenied`, unknown roles included. The
+  credentials act with that role's permissions only (no access-key role,
+  no bucket scope; bucket policies apply, and may name the role ARN or the
+  assumed-role ARN as principal and test `aws:PrincipalArn`). Session
+  policies (`Policy`, `PolicyArns`) are refused rather than ignored.
+  Lifetimes are bounded by `sts.min_duration_secs`/`max_duration_secs`
+  (default 1 h, at most 12 h), at most `sts.max_sessions_per_subject`
+  sessions per subject are active at once, requests are rate-limited per
+  address (`sts.requests_per_second`, `burst`) and size-capped
+  (`sts.max_request_bytes`), and refused tokens count towards the
+  per-address block like bad signatures. Issued credentials: an access key
+  id `JT…`, a 40-character secret sealed at rest like access-key secrets
+  (AES-256-GCM, key id as associated data), and a 96-character session
+  token of which only the SHA-256 hash is stored (it is compared, never
+  needed in clear; a database dump cannot be replayed). Requests must
+  present the token (`X-Amz-Security-Token`, signed by SDKs; the presigned
+  parameter; the POST form field, which the policy must cover): missing →
+  `InvalidAccessKeyId`, wrong → `InvalidToken` (counts as a failed
+  authentication), expired → `ExpiredToken`; long-term keys must not carry
+  one. Secrets and tokens appear only in the STS response (sent with
+  `Cache-Control: no-store`) and never in logs or the admin API.
+  Revocation: `DELETE /admin/v1/sts/sessions/{accessKeyId}` or `POST
+  /admin/v1/sts/sessions/revoke {"subject"}` (`admin:ManageStsSessions`),
+  effective at once on the node that revoked and after the credential cache
+  TTL (`security.credential_cache_ttl_secs`) elsewhere; listing needs
+  `admin:Read`. Expired sessions are deleted by maintenance every 5
+  minutes. A session keeps working until it expires even if its token's
+  groups or the configuration change (revoke it to cut it short); a deleted
+  role leaves its sessions without permissions. Issues
+  (`sts.session.create`, actor `oidc-user`), revocations
+  (`sts.session.revoke`), refused tokens (`sts.auth`) and denials
+  (`sts.access`) are audited.
 * Path traversal is impossible by construction: object keys never become
   file paths.
 * XML hardening: DTD and entity declarations are rejected and bodies are
@@ -164,9 +208,9 @@ impact you observed. We aim to acknowledge reports within 3 working days.
   encryption can leak information through stored sizes for
   attacker-influenced content; set `compression.enabled = false` where that
   matters. Blobs written before encryption was enabled stay unencrypted.
-* No STS (`AssumeRoleWithWebIdentity`): the data plane authenticates with
-  access keys only. Rate limits, the policy cache and admin sessions are per
-  node (in memory).
+* Only `AssumeRoleWithWebIdentity` with one OIDC provider: no `AssumeRole`,
+  SAML, session policies or session tags. Rate limits, the policy cache
+  and admin sessions are per node (in memory).
 
 ## Operational guidance
 
@@ -229,6 +273,13 @@ impact you observed. We aim to acknowledge reports within 3 working days.
   `operator`), and review bindings (`/admin/v1/bindings`) like any other
   grant. Serve the admin listener over TLS when browsers reach it from
   other machines (the session token is a bearer token).
+* With `[sts]`, trust only a provider whose tokens you control (your own
+  IdP, or a CI provider such as GitHub Actions with `sts.audiences` set to
+  an audience nobody else requests) and map narrow custom roles, not
+  `owner`, to its subjects or groups. Use short `max_duration_secs`, and
+  revoke a leaked session (or all of a subject's) through the admin API.
+  Enable `use_bindings` only when the STS issuer is the admin plane's
+  provider, since bindings name users and groups of that provider.
 * Keep public buckets narrow: grant `s3:GetObject` on a key prefix rather
   than `s3:*`, and remember that a policy `Allow` adds rights to keys whose
   role would not have them.
