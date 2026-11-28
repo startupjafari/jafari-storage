@@ -1,5 +1,8 @@
 # jafari-storage (Python)
 
+Install: `pip install jafari-storage` (once published; see
+[Releasing](https://github.com/startupjafari/jafari-storage/blob/main/sdks/README.md#releasing)).
+
 Python 3.9+, synchronous, standard-library HTTP; dependency `blake3`.
 
 ```python
@@ -22,4 +25,4 @@ passport = client.object_health("docs", "report.pdf")  # status, lastVerified, c
 ```
 
 Tests: `python -m unittest discover -s tests` (end-to-end with `JAFARI_ENDPOINT`, see
-[../README.md](../README.md)).
+[sdks/README.md](https://github.com/startupjafari/jafari-storage/blob/main/sdks/README.md)).

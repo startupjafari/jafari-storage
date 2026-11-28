@@ -1,5 +1,8 @@
 # @jafari/storage (JavaScript)
 
+Install: `npm install @jafari/storage` (once published; see
+[Releasing](https://github.com/startupjafari/jafari-storage/blob/main/sdks/README.md#releasing)).
+
 Works in browsers and Node 18+ (global `fetch`); ES modules, TypeScript
 declarations included. Dependency: `@noble/hashes` (BLAKE3, SHA-256, HMAC).
 
@@ -38,4 +41,4 @@ Never let prefetching compete with user requests: keep priorities for
 likely-next items only.
 
 Tests: `npm test` (end-to-end with `JAFARI_ENDPOINT`, see
-[../README.md](../README.md)).
+[sdks/README.md](https://github.com/startupjafari/jafari-storage/blob/main/sdks/README.md)).

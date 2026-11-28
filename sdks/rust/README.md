@@ -1,5 +1,8 @@
 # jafari-sdk (Rust)
 
+Install: `cargo add jafari-sdk` (once published; see
+[Releasing](https://github.com/startupjafari/jafari-storage/blob/main/sdks/README.md#releasing)).
+
 ```rust
 use jafari_sdk::{Client, Config, DeliveryOptions, SearchOptions, WriteOptions};
 
@@ -27,4 +30,4 @@ let passport = client.object_health("docs", "report.pdf", None).await?; // statu
 
 `cdc` exposes the chunker (`cdc::chunks(data, Profile::DEFAULT)`). Tests:
 `cargo test -p jafari-sdk` (end-to-end with `JAFARI_ENDPOINT`, see
-[../README.md](../README.md)).
+[sdks/README.md](https://github.com/startupjafari/jafari-storage/blob/main/sdks/README.md)).

@@ -1,5 +1,8 @@
 # Jafari Storage SDK for Go
 
+Install: `go get github.com/startupjafari/jafari-storage/sdks/go@latest`
+(versions are the repository tags `sdks/go/vX.Y.Z`).
+
 Standard library HTTP; dependency `lukechampine.com/blake3`.
 
 ```go
@@ -22,4 +25,4 @@ passport, err := c.ObjectHealth(ctx, "docs", "report.pdf", "") // status, lastVe
 ```
 
 Tests: `go test ./...` (end-to-end with `JAFARI_ENDPOINT`, see
-[../README.md](../README.md)).
+[sdks/README.md](https://github.com/startupjafari/jafari-storage/blob/main/sdks/README.md)).

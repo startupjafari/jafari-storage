@@ -1,5 +1,10 @@
 # JafariStorage (Swift)
 
+Install with Swift Package Manager:
+`.package(url: "https://github.com/startupjafari/jafari-storage", from: "X.Y.Z")`
+and the product `JafariStorage` (the repository root `Package.swift` points
+here; versions are the repository release tags).
+
 Swift 5.9+, async/await, `URLSession` (FoundationNetworking on Linux);
 dependency `swift-crypto`. BLAKE3 is a pure-Swift port checked against the
 official test vectors.
@@ -24,4 +29,4 @@ let passport = try await client.objectHealth("docs", "report.pdf") // status, la
 ```
 
 Tests: `swift test` (end-to-end with `JAFARI_ENDPOINT`, see
-[../README.md](../README.md)).
+[sdks/README.md](https://github.com/startupjafari/jafari-storage/blob/main/sdks/README.md)).

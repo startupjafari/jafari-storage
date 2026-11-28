@@ -1,14 +1,40 @@
 [build-system]
-requires = ["setuptools>=68"]
+# 77+ understands SPDX license expressions (PEP 639).
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "jafari-storage"
 version = "0.1.0"
-description = "Jafari Storage SDK for Python: JTP delta transfer, resumable uploads, media manifests, adaptive delivery"
-license = { text = "Apache-2.0" }
+description = "Jafari Storage SDK for Python: JTP delta transfer, resumable uploads, media manifests, adaptive delivery, search and health passports"
+readme = "README.md"
+license = "Apache-2.0"
+authors = [{ name = "Mehman Jafari" }]
 requires-python = ">=3.9"
 dependencies = ["blake3>=0.4"]
+keywords = ["jafari", "storage", "s3", "object-storage", "delta-transfer", "resumable-upload", "cdc"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Internet :: WWW/HTTP",
+    "Topic :: System :: Archiving",
+    "Topic :: Software Development :: Libraries",
+    "Typing :: Untyped",
+]
+
+[project.urls]
+Homepage = "https://github.com/startupjafari/jafari-storage/tree/main/sdks/python"
+Repository = "https://github.com/startupjafari/jafari-storage"
+Issues = "https://github.com/startupjafari/jafari-storage/issues"
+Specification = "https://github.com/startupjafari/jafari-storage/blob/main/docs/protocols/JTP-SPEC.md"
 
 [tool.setuptools]
 packages = ["jafari_storage"]

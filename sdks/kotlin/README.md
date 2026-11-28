@@ -1,5 +1,9 @@
 # Jafari Storage SDK for Kotlin (JVM)
 
+Install: `implementation("io.github.startupjafari:jafari-storage:X.Y.Z")` from
+Maven Central (once published; see
+[Releasing](https://github.com/startupjafari/jafari-storage/blob/main/sdks/README.md#releasing)).
+
 JVM 21, `java.net.http`; dependencies Bouncy Castle (BLAKE3) and `org.json`.
 Calls are blocking — run them on `Dispatchers.IO` from coroutines.
 
@@ -23,4 +27,4 @@ val passport = client.objectHealth("docs", "report.pdf") // status, lastVerified
 ```
 
 Tests: `gradle test` (end-to-end with `JAFARI_ENDPOINT`, see
-[../README.md](../README.md)).
+[sdks/README.md](https://github.com/startupjafari/jafari-storage/blob/main/sdks/README.md)).
