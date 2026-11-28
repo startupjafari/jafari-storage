@@ -125,7 +125,8 @@ describe('bucket page', () => {
     renderBucket()
 
     expect(await screen.findByRole('button', { name: 'a.txt' })).toBeInTheDocument()
-    expect(screen.getByText('No residency rule: copies may live anywhere.')).toBeInTheDocument()
+    // The settings live in their own tabs, not under the browser.
+    expect(screen.queryByText('No residency rule: copies may live anywhere.')).toBeNull()
     const list = calls.find((c) => c.path.endsWith('/objects'))
     expect(list?.query.get('delimiter')).toBe('/')
 
@@ -138,17 +139,130 @@ describe('bucket page', () => {
     await user.click(await screen.findByRole('link', { name: /2026\// }))
 
     await user.click(await screen.findByRole('button', { name: 'cat.jpg' }))
-    const panel = await screen.findByRole('region', { name: 'Object' })
-    expect(await within(panel).findByText('v-123')).toBeInTheDocument()
-    expect(within(panel).getByText('image/jpeg')).toBeInTheDocument()
-    expect(within(panel).getByText('x-amz-meta-camera')).toBeInTheDocument()
-    expect(within(panel).getByText('team=ml')).toBeInTheDocument()
-    expect(within(panel).getByText('framed')).toBeInTheDocument()
-    expect(within(panel).getByText('encrypted')).toBeInTheDocument()
-    expect(within(panel).getByText('node:n1')).toBeInTheDocument()
-    expect(within(panel).getByText('thumb')).toBeInTheDocument()
+    const sheet = await screen.findByRole('dialog', { name: 'cat.jpg' })
+    expect(within(sheet).getByText('2026/cat.jpg')).toBeInTheDocument()
+    expect(within(sheet).getByRole('button', { name: 'Copy key' })).toBeInTheDocument()
+    // Overview
+    expect(await within(sheet).findByText('v-123')).toBeInTheDocument()
+    expect(within(sheet).getByText('image/jpeg')).toBeInTheDocument()
+    expect(within(sheet).getByText('avatar')).toBeInTheDocument()
+    expect(within(sheet).queryByText('x-amz-meta-camera')).toBeNull()
+
+    await user.click(within(sheet).getByRole('tab', { name: /Metadata & tags/ }))
+    expect(within(sheet).getByText('x-amz-meta-camera')).toBeInTheDocument()
+    expect(within(sheet).getByText('team=ml')).toBeInTheDocument()
+
+    await user.click(within(sheet).getByRole('tab', { name: /Storage/ }))
+    expect(within(sheet).getByText('framed')).toBeInTheDocument()
+    expect(within(sheet).getByText('encrypted')).toBeInTheDocument()
+    expect(within(sheet).getByText('node:n1')).toBeInTheDocument()
+
+    await user.click(within(sheet).getByRole('tab', { name: /Renditions/ }))
+    expect(within(sheet).getByText('thumb')).toBeInTheDocument()
+
     const detail = calls.find((c) => c.path.endsWith('/object'))
     expect(detail?.query.get('key')).toBe('2026/cat.jpg')
+  })
+
+  it('opens the details from a row, keeps the object in the address and closes', async () => {
+    setToken('t')
+    bucketRoutes()
+    const user = userEvent.setup()
+    const history = renderBucket('?prefix=2026/')
+
+    const name = await screen.findByRole('button', { name: 'cat.jpg' })
+    // A click anywhere on the row: here on the size cell.
+    await user.click(within(name.closest('tr') as HTMLElement).getByText('2 KiB'))
+    expect(await screen.findByRole('dialog', { name: 'cat.jpg' })).toBeInTheDocument()
+    expect(new URLSearchParams(history.location.search).get('key')).toBe('2026/cat.jpg')
+    expect(new URLSearchParams(history.location.search).get('prefix')).toBe('2026/')
+
+    await user.click(screen.getByRole('button', { name: 'Close object details' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(new URLSearchParams(history.location.search).get('key')).toBeNull()
+    expect(new URLSearchParams(history.location.search).get('prefix')).toBe('2026/')
+  })
+
+  it('opens the object named in the address, and Enter on a row opens another', async () => {
+    setToken('t')
+    bucketRoutes()
+    const user = userEvent.setup()
+    const history = renderBucket('?prefix=2026/&key=2026/cat.jpg')
+
+    const sheet = await screen.findByRole('dialog', { name: 'cat.jpg' })
+    expect(await within(sheet).findByText('v-123')).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(new URLSearchParams(history.location.search).get('key')).toBeNull()
+
+    screen.getByRole('button', { name: 'cat.jpg' }).focus()
+    await user.keyboard('{Enter}')
+    expect(await screen.findByRole('dialog', { name: 'cat.jpg' })).toBeInTheDocument()
+    expect(new URLSearchParams(history.location.search).get('key')).toBe('2026/cat.jpg')
+  })
+
+  it('switches the settings tabs through the address', async () => {
+    setToken('t')
+    bucketRoutes()
+    const user = userEvent.setup()
+    const history = renderBucket('?tab=residency')
+
+    expect(
+      await screen.findByText('No residency rule: copies may live anywhere.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('table', { name: 'Objects' })).toBeNull()
+    const tabs = screen.getByRole('group', { name: 'Bucket sections' })
+    expect(within(tabs).getByRole('button', { name: 'Residency' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+
+    await user.click(within(tabs).getByRole('button', { name: 'Quota' }))
+    expect(await screen.findByLabelText('Max size')).toBeInTheDocument()
+    expect(new URLSearchParams(history.location.search).get('tab')).toBe('quota')
+
+    await user.click(within(tabs).getByRole('button', { name: 'Lifecycle' }))
+    expect(await screen.findByRole('button', { name: 'Preview (dry run)' })).toBeInTheDocument()
+    expect(new URLSearchParams(history.location.search).get('tab')).toBe('lifecycle')
+
+    await user.click(within(tabs).getByRole('button', { name: 'Objects' }))
+    expect(await screen.findByRole('button', { name: 'a.txt' })).toBeInTheDocument()
+    expect(new URLSearchParams(history.location.search).get('tab')).toBeNull()
+  })
+
+  it('shows the objects for an unknown tab', async () => {
+    setToken('t')
+    bucketRoutes()
+    renderBucket('?tab=bogus')
+    expect(await screen.findByRole('button', { name: 'a.txt' })).toBeInTheDocument()
+  })
+
+  it('hides the settings actions without the permissions', async () => {
+    setToken('t')
+    bucketRoutes({
+      'GET /admin/v1/auth/whoami': {
+        kind: 'admin-token',
+        id: null,
+        name: null,
+        groups: [],
+        roles: [],
+        permissions: ['admin:Read'],
+        expiresAt: null,
+      },
+    })
+    const user = userEvent.setup()
+    renderBucket('?tab=quota')
+    expect(await screen.findByText(/^No quota: the size/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('Max size')).toBeNull()
+    const tabs = screen.getByRole('group', { name: 'Bucket sections' })
+    await user.click(within(tabs).getByRole('button', { name: 'Residency' }))
+    expect(
+      await screen.findByText('No residency rule: copies may live anywhere.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add rule' })).toBeNull()
+    await user.click(within(tabs).getByRole('button', { name: 'Lifecycle' }))
+    expect(await screen.findByText(/Start with a preview/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Preview (dry run)' })).toBeNull()
   })
 
   it('saves a residency rule and shows the violations hint', async () => {
@@ -165,7 +279,7 @@ describe('bucket page', () => {
       },
     })
     const user = userEvent.setup()
-    renderBucket()
+    renderBucket('?tab=residency')
     await user.click(await screen.findByRole('button', { name: 'Add rule' }))
     await user.type(screen.getByLabelText('Allowed jurisdictions'), 'KZ!')
     await user.click(screen.getByRole('button', { name: 'Save rule' }))
@@ -176,6 +290,12 @@ describe('bucket page', () => {
     expect(await screen.findByText('4 blobs have copies outside kz.')).toBeInTheDocument()
     expect(screen.getByText(/recall backend copies with a migration/)).toBeInTheDocument()
     expect(JSON.parse(saved ?? '{}')).toEqual({ allowed: ['kz'] })
+
+    // The result outlives a trip to another tab.
+    const tabs = screen.getByRole('group', { name: 'Bucket sections' })
+    await user.click(within(tabs).getByRole('button', { name: 'Quota' }))
+    await user.click(within(tabs).getByRole('button', { name: 'Residency' }))
+    expect(await screen.findByText('4 blobs have copies outside kz.')).toBeInTheDocument()
   })
 
   it('previews lifecycle as a dry run', async () => {
@@ -194,7 +314,7 @@ describe('bucket page', () => {
       },
     })
     const user = userEvent.setup()
-    renderBucket()
+    renderBucket('?tab=lifecycle')
     await user.click(await screen.findByRole('button', { name: 'Preview (dry run)' }))
     expect(await screen.findByText('old.log')).toBeInTheDocument()
     expect(screen.getByText('Expire current version')).toBeInTheDocument()

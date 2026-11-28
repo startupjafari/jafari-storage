@@ -684,6 +684,7 @@ export const kk: Messages = {
   bucket: {
     back: 'Барлық бакеттер',
     subtitle: 'Тенант {tenant} · нұсқалау: {versioning} · аймақ {region} · жасалған {time}',
+    subtitleShort: 'Нұсқалау: {versioning} · {region}',
     subtitleFallback: 'Бакеттің нысандары, квотасы, резиденттігі және өмірлік циклі.',
     notFoundTitle: '«{bucket}» атты бакет жоқ',
     notFoundDescription: 'Ол жойылған немесе мекенжай қате терілген болуы мүмкін.',
@@ -693,8 +694,12 @@ export const kk: Messages = {
     sizeStored: 'Клиенттер сақтаған көлем',
     quotaUsed: 'Квотаның пайдаланылуы',
     noQuota: 'Квота жоқ',
+    sections: 'Бакет бөлімдері',
     quota: {
       title: 'Квота',
+      usage: 'Пайдаланылуы',
+      limits: 'Шектеулер',
+      none: 'Квота жоқ: бакет көлемі мен нысан саны шектелмейді.',
       subtitle:
         'Бакет көлеміне немесе нысан санына шектеу. Одан асатын жүктеп салулар қабылданбайды.',
       clear: '«{bucket}» бакетінде көлем мен нысан саны бойынша шектеу қалмайды.',
@@ -771,7 +776,7 @@ export const kk: Messages = {
   objects: {
     title: 'Нысандар',
     subtitle:
-      'Қалталар — «/» таңбасымен аяқталатын кілт префикстері. Метадеректерін және деректері қайда сақталатынын көру үшін нысанды таңдаңыз.',
+      'Қалталар — «/» таңбасымен аяқталатын кілт префикстері. Мәліметтерін көру үшін нысанды ашыңыз.',
     folder: 'Қалта',
     emptyFolder: 'Қалта бос',
     emptyBucket: 'Бакет бос',
@@ -782,8 +787,16 @@ export const kk: Messages = {
     modified: 'Өзгертілген',
     storageClass: 'Класы',
     objectCount: { other: '{count} нысан' },
-    object: 'Нысан',
     closeDetails: 'Нысан мәліметтерін жабу',
+    copyKey: 'Кілтті көшіру',
+    detailFailed: 'Нысанды жүктеу мүмкін болмады',
+    detailSections: 'Нысан мәліметтері',
+    tabs: {
+      overview: 'Шолу',
+      metadata: 'Метадеректер мен тегтер',
+      storage: 'Сақтау',
+      renditions: 'Туындылар',
+    },
     version: 'Нұсқа',
     etag: 'ETag',
     state: 'Күйі',

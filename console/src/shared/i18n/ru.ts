@@ -829,6 +829,7 @@ export const ru: Messages = {
   bucket: {
     back: 'Все бакеты',
     subtitle: 'Тенант {tenant} · версионирование: {versioning} · регион {region} · создан {time}',
+    subtitleShort: 'Версионирование: {versioning} · {region}',
     subtitleFallback: 'Объекты, квота, резидентность и жизненный цикл бакета.',
     notFoundTitle: 'Бакета «{bucket}» нет',
     notFoundDescription: 'Возможно, его удалили или в адресе опечатка.',
@@ -843,8 +844,12 @@ export const ru: Messages = {
     sizeStored: 'Сохранено клиентами',
     quotaUsed: 'Использовано квоты',
     noQuota: 'Без квоты',
+    sections: 'Разделы бакета',
     quota: {
       title: 'Квота',
+      usage: 'Использование',
+      limits: 'Лимиты',
+      none: 'Квоты нет: объём и число объектов бакета не ограничены.',
       subtitle:
         'Ограничение объёма бакета или числа объектов в нём. Загрузки сверх него отклоняются.',
       clear: 'У бакета «{bucket}» не останется ограничений по объёму и числу объектов.',
@@ -929,7 +934,7 @@ export const ru: Messages = {
   objects: {
     title: 'Объекты',
     subtitle:
-      'Папки — это префиксы ключей, заканчивающиеся на «/». Выберите объект, чтобы увидеть метаданные и где хранятся его данные.',
+      'Папки — префиксы ключей, заканчивающиеся на «/». Откройте объект, чтобы увидеть подробности.',
     folder: 'Папка',
     emptyFolder: 'Папка пуста',
     emptyBucket: 'Бакет пуст',
@@ -945,8 +950,16 @@ export const ru: Messages = {
       many: '{count} объектов',
       other: '{count} объекта',
     },
-    object: 'Объект',
     closeDetails: 'Закрыть сведения об объекте',
+    copyKey: 'Скопировать ключ',
+    detailFailed: 'Не удалось загрузить объект',
+    detailSections: 'Сведения об объекте',
+    tabs: {
+      overview: 'Обзор',
+      metadata: 'Метаданные и теги',
+      storage: 'Хранение',
+      renditions: 'Производные',
+    },
     version: 'Версия',
     etag: 'ETag',
     state: 'Состояние',

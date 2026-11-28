@@ -679,6 +679,7 @@ export const en = {
   bucket: {
     back: 'All buckets',
     subtitle: 'Tenant {tenant} · versioning {versioning} · region {region} · created {time}',
+    subtitleShort: 'Versioning {versioning} · {region}',
     subtitleFallback: 'Objects, quota, residency and lifecycle of this bucket.',
     notFoundTitle: 'There is no bucket named “{bucket}”',
     notFoundDescription: 'It may have been deleted, or the address was mistyped.',
@@ -688,8 +689,12 @@ export const en = {
     sizeStored: 'Size stored by clients',
     quotaUsed: 'Quota used',
     noQuota: 'No quota',
+    sections: 'Bucket sections',
     quota: {
       title: 'Quota',
+      usage: 'Usage',
+      limits: 'Limits',
+      none: 'No quota: the size and object count of this bucket are not limited.',
       subtitle:
         "A cap on this bucket's size or object count. Uploads that would pass it are refused.",
       clear: 'Bucket “{bucket}” will have no size or object limit.',
@@ -770,8 +775,7 @@ export const en = {
 
   objects: {
     title: 'Objects',
-    subtitle:
-      'Folders are key prefixes ending in “/”. Select an object to see its metadata and where its data is kept.',
+    subtitle: 'Folders are key prefixes ending in “/”. Open an object to see its details.',
     folder: 'Folder',
     emptyFolder: 'This folder is empty',
     emptyBucket: 'This bucket is empty',
@@ -782,8 +786,16 @@ export const en = {
     modified: 'Modified',
     storageClass: 'Class',
     objectCount: { one: '{count} object', other: '{count} objects' },
-    object: 'Object',
     closeDetails: 'Close object details',
+    copyKey: 'Copy key',
+    detailFailed: 'Could not load the object',
+    detailSections: 'Object details',
+    tabs: {
+      overview: 'Overview',
+      metadata: 'Metadata & tags',
+      storage: 'Storage',
+      renditions: 'Renditions',
+    },
     version: 'Version',
     etag: 'ETag',
     state: 'State',
