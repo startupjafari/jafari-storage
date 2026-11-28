@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use http::response::Builder;
 use http::{HeaderMap, HeaderValue};
 use percent_encoding::percent_decode_str;
-use storage_core::object::{RangeRequest, ReadConditions};
+use storage_core::object::{ByteRange, RangeRequest, ReadConditions};
 use storage_core::ports::WritePrecondition;
 use storage_core::types::{Bucket, ObjectAttributes, ObjectVersion, Tag};
 
@@ -32,6 +32,10 @@ const STORAGE_CLASSES: &[&str] = &[
 const UNSUPPORTED_WRITE_HEADERS: &[(&str, &str)] = &[
     ("x-amz-server-side-encryption", "server-side encryption"),
     ("x-amz-server-side-encryption-customer-algorithm", "SSE-C"),
+    (
+        "x-amz-copy-source-server-side-encryption-customer-algorithm",
+        "SSE-C",
+    ),
     ("x-amz-object-lock-mode", "object lock"),
     ("x-amz-object-lock-retain-until-date", "object lock"),
     ("x-amz-object-lock-legal-hold", "legal hold"),
@@ -198,6 +202,36 @@ pub fn range(headers: &HeaderMap) -> Option<RangeRequest> {
     header_str(headers, "range").and_then(RangeRequest::parse)
 }
 
+/// `x-amz-copy-source-range: bytes=first-last` (UploadPartCopy). Unlike
+/// `Range`, S3 accepts only this one absolute form and refuses anything
+/// else instead of ignoring it.
+pub fn copy_source_range(headers: &HeaderMap) -> Result<Option<ByteRange>, S3Error> {
+    let Some(raw) = headers.get("x-amz-copy-source-range") else {
+        return Ok(None);
+    };
+    let invalid = || {
+        S3Error::invalid_argument(
+            "The x-amz-copy-source-range value must be of the form bytes=first-last where \
+             first and last are the zero-based offsets of the first and last bytes to copy",
+        )
+    };
+    let spec = raw
+        .to_str()
+        .ok()
+        .and_then(|v| v.trim().strip_prefix("bytes="))
+        .ok_or_else(invalid)?;
+    let (first, last) = spec.split_once('-').ok_or_else(invalid)?;
+    let number = |v: &str| {
+        (!v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| v.parse::<u64>().ok())
+            .flatten()
+    };
+    match (number(first), number(last)) {
+        (Some(start), Some(end)) if start <= end => Ok(Some(ByteRange { start, end })),
+        _ => Err(invalid()),
+    }
+}
+
 pub fn version_id(query: &Query) -> Option<String> {
     query.get("versionId").map(str::to_owned)
 }
@@ -287,6 +321,41 @@ pub fn object_headers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_copy_source_ranges_strictly() {
+        let parse = |value: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-amz-copy-source-range", value.parse().unwrap());
+            copy_source_range(&headers)
+        };
+        assert_eq!(copy_source_range(&HeaderMap::new()).unwrap(), None);
+        assert_eq!(
+            parse("bytes=0-9").unwrap(),
+            Some(ByteRange { start: 0, end: 9 })
+        );
+        assert_eq!(
+            parse("bytes=5-5").unwrap(),
+            Some(ByteRange { start: 5, end: 5 })
+        );
+        // The forms Ceph s3-tests expects to be refused with InvalidArgument.
+        for bad in [
+            "0-2",
+            "bytes=0",
+            "bytes=hello-world",
+            "bytes=0-bar",
+            "bytes=hello-",
+            "bytes=0-2,3-5",
+            "bytes=-5",
+            "bytes=5-",
+            "bytes=9-1",
+            "bytes=+1-2",
+            "bytes=0-99999999999999999999999",
+        ] {
+            let err = parse(bad).unwrap_err();
+            assert_eq!(err.code, "InvalidArgument", "{bad}");
+        }
+    }
 
     #[test]
     fn strips_aws_chunked_encoding() {

@@ -5,7 +5,7 @@ use axum::response::Response;
 use http::StatusCode;
 use storage_core::governor::TransferClass;
 use storage_core::multipart::{
-    CompleteUploadInput, CompletedPart, CreateUploadInput, UploadPartInput,
+    CompleteUploadInput, CompletedPart, CreateUploadInput, UploadPartCopyInput, UploadPartInput,
 };
 use storage_core::types::{ChecksumAlgorithm, ObjectChecksum};
 
@@ -13,8 +13,8 @@ use super::{Call, empty_response, xml_response};
 use crate::auth::{prepare_payload, read_small_body};
 use crate::error::S3Error;
 use crate::headers::{
-    header_str, object_attributes, reject_unsupported_write_headers, tagging_header,
-    write_precondition,
+    copy_source_conditions, copy_source_range, header_str, object_attributes,
+    reject_unsupported_write_headers, tagging_header, write_precondition,
 };
 use crate::xml::{self, CompleteMultipartUpload, XmlWriter, iso8601, quoted_etag};
 
@@ -69,11 +69,7 @@ pub async fn create(call: Call<'_>) -> Result<Response, S3Error> {
 
 pub async fn upload_part(call: Call<'_>, body: Body) -> Result<Response, S3Error> {
     let upload_id = upload_id(&call)?;
-    let part_number: u32 = call
-        .ctx
-        .query()
-        .number("partNumber")?
-        .ok_or_else(|| S3Error::invalid_argument("partNumber must be specified"))?;
+    let part_number = part_number(&call)?;
     let headers = call.ctx.headers();
     let payload = prepare_payload(body, headers, call.auth)?;
     if payload.length.is_none() {
@@ -107,6 +103,65 @@ pub async fn upload_part(call: Call<'_>, body: Body) -> Result<Response, S3Error
         response = response.header(checksum.algorithm.header_name(), &checksum.value);
     }
     Ok(response.body(Body::empty()).expect("valid response"))
+}
+
+fn part_number(call: &Call<'_>) -> Result<u32, S3Error> {
+    call.ctx
+        .query()
+        .number("partNumber")?
+        .ok_or_else(|| S3Error::invalid_argument("partNumber must be specified"))
+}
+
+/// UploadPartCopy: `PUT ?partNumber&uploadId` with `x-amz-copy-source`.
+/// Writing the destination was authorized as `s3:PutObject`; reading the
+/// source is authorized here, per key, exactly as for CopyObject.
+pub async fn upload_part_copy(call: Call<'_>) -> Result<Response, S3Error> {
+    let upload_id = upload_id(&call)?;
+    let part_number = part_number(&call)?;
+    let headers = call.ctx.headers();
+    reject_unsupported_write_headers(headers)?;
+    let source_range = copy_source_range(headers)?;
+    let source = super::object::authorized_copy_source(&call).await?;
+    // A copy that cannot share the source blob reads and writes the bytes.
+    let _permit = call.ctx.state.governor.admit(TransferClass::Upload).await?;
+    let output = call
+        .ctx
+        .core()
+        .upload_part_copy(
+            call.rc,
+            UploadPartCopyInput {
+                bucket: call.ctx.target.bucket().to_owned(),
+                key: call.ctx.target.key().to_owned(),
+                upload_id,
+                part_number,
+                source_bucket: source.bucket,
+                source_key: source.key,
+                source_version_id: source.version_id,
+                source_conditions: copy_source_conditions(headers),
+                source_range,
+            },
+        )
+        .await?;
+    if !output.zero_copy {
+        metrics::counter!("jafari_bytes_received_total").increment(output.size);
+    }
+    let mut out = XmlWriter::new();
+    out.root("CopyPartResult");
+    out.element("LastModified", &iso8601(output.last_modified));
+    out.element("ETag", &quoted_etag(&output.etag));
+    if let Some(checksum) = &output.checksum {
+        out.element(checksum_element(checksum.algorithm), &checksum.value);
+    }
+    out.close("CopyPartResult");
+    let mut response = xml_response(StatusCode::OK, out.finish());
+    if let Some(version) = &output.source_version_id
+        && let Ok(value) = version.parse()
+    {
+        response
+            .headers_mut()
+            .insert("x-amz-copy-source-version-id", value);
+    }
+    Ok(response)
 }
 
 pub async fn complete(call: Call<'_>, body: Body) -> Result<Response, S3Error> {

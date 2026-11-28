@@ -83,6 +83,7 @@ impl Caller {
             bucket: Some(bucket.to_owned()),
             key: key.map(str::to_owned),
             query: self.query.clone(),
+            virtual_hosted: false,
         };
         let ctx = Ctx {
             state: &self.state,
@@ -138,6 +139,7 @@ impl Caller {
             bucket: Some(bucket.to_owned()),
             key: key.map(str::to_owned),
             query: self.query.clone(),
+            virtual_hosted: false,
         };
         let ctx = Ctx {
             state: &self.state,

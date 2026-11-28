@@ -193,6 +193,7 @@ async fn execute(
         Operation::DeleteObjectTagging => object::delete_object_tagging(call).await,
         Operation::CreateMultipartUpload => multipart::create(call).await,
         Operation::UploadPart => multipart::upload_part(call, body).await,
+        Operation::UploadPartCopy => multipart::upload_part_copy(call).await,
         Operation::CompleteMultipartUpload => multipart::complete(call, body).await,
         Operation::AbortMultipartUpload => multipart::abort(call).await,
         Operation::ListParts => multipart::list_parts(call).await,
