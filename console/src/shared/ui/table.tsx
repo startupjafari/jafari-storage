@@ -631,37 +631,37 @@ export function TablePagination({
   return (
     <div
       className={cn(
-        'flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2 text-sm text-muted-foreground',
+        'flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border px-4 py-2 text-sm text-muted-foreground',
         className,
       )}
     >
-      <div className="flex items-center gap-3">
-        <span className="tabular-nums">
-          {t('ui.rows', { count: total })} · {t('ui.page', { page: current, pages })}
-        </span>
-        {/* The size select is the scale's `sm` and as wide as its value (at least 5rem, so
-            20 → 100 does not move the row), and nothing in the row squeezes it: a fixed
-            4.75rem with `lg` padding left "1…" of 100, and a longer "per page" label (Russian,
-            Kazakh) took the rest. */}
-        {limitOptions && onLimitChange && (
-          <label className="flex shrink-0 items-center gap-2">
-            <span className="whitespace-nowrap">{t('ui.perPage')}</span>
-            <Select value={String(limit)} onValueChange={(v) => onLimitChange(Number(v))}>
-              <SelectTrigger size="sm" className="w-auto min-w-20 shrink-0 tabular-nums">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {limitOptions.map((n) => (
-                  <SelectItem key={n} value={String(n)}>
-                    {n}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </label>
-        )}
-      </div>
-      <div className="flex items-center gap-1">
+      <span className="whitespace-nowrap tabular-nums">
+        {t('ui.rows', { count: total })} · {t('ui.page', { page: current, pages })}
+      </span>
+      {/* The count, the page size and the arrows (`ml-auto`) are three pieces of one wrapping
+          row: on a phone the count takes the first line, the page size and the arrows the
+          second, and none of them is squeezed. The size select is the scale's `sm` and as wide
+          as its value (at least 5rem, so 20 → 100 does not move the row): a fixed 4.75rem with
+          `lg` padding showed "1…" of 100 once a longer "per page" label (Russian) took the
+          room. */}
+      {limitOptions && onLimitChange && (
+        <label className="flex shrink-0 items-center gap-2">
+          <span className="whitespace-nowrap">{t('ui.perPage')}</span>
+          <Select value={String(limit)} onValueChange={(v) => onLimitChange(Number(v))}>
+            <SelectTrigger size="sm" className="w-auto min-w-20 shrink-0 tabular-nums">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {limitOptions.map((n) => (
+                <SelectItem key={n} value={String(n)}>
+                  {n}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </label>
+      )}
+      <div className="ml-auto flex items-center gap-1">
         <Button
           type="button"
           variant="ghost"
@@ -776,33 +776,31 @@ export function TableCursorPagination({
   return (
     <div
       className={cn(
-        'flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2 text-sm text-muted-foreground',
+        'flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border px-4 py-2 text-sm text-muted-foreground',
         className,
       )}
     >
-      <div className="flex items-center gap-3">
-        <span className="tabular-nums">
-          {t('ui.rows', { count: rows })} · {t('ui.pageOnly', { page })}
-        </span>
-        {limit !== undefined && limitOptions && onLimitChange && (
-          <label className="flex shrink-0 items-center gap-2">
-            <span className="whitespace-nowrap">{t('ui.perPage')}</span>
-            <Select value={String(limit)} onValueChange={(v) => onLimitChange(Number(v))}>
-              <SelectTrigger size="sm" className="w-auto min-w-20 shrink-0 tabular-nums">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {limitOptions.map((n) => (
-                  <SelectItem key={n} value={String(n)}>
-                    {n}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </label>
-        )}
-      </div>
-      <div className="flex items-center gap-1">
+      <span className="whitespace-nowrap tabular-nums">
+        {t('ui.rows', { count: rows })} · {t('ui.pageOnly', { page })}
+      </span>
+      {limit !== undefined && limitOptions && onLimitChange && (
+        <label className="flex shrink-0 items-center gap-2">
+          <span className="whitespace-nowrap">{t('ui.perPage')}</span>
+          <Select value={String(limit)} onValueChange={(v) => onLimitChange(Number(v))}>
+            <SelectTrigger size="sm" className="w-auto min-w-20 shrink-0 tabular-nums">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {limitOptions.map((n) => (
+                <SelectItem key={n} value={String(n)}>
+                  {n}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </label>
+      )}
+      <div className="ml-auto flex items-center gap-1">
         <Button
           type="button"
           variant="ghost"
