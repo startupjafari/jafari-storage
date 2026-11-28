@@ -8,6 +8,7 @@ use sqlx::{AssertSqlSafe, Postgres, Row};
 use storage_core::errors::Result;
 use storage_core::ports::{
     SearchDocument, SearchFilter, SearchHit, SearchIndexStats, SearchStore, VectorCandidate,
+    VectorChange,
 };
 use storage_core::types::{BucketId, TenantId};
 
@@ -55,6 +56,22 @@ fn hit_from_row(row: &PgRow, score: f64) -> Result<SearchHit> {
         last_modified: ts(row.try_get("last_modified").map_err(db)?),
         score,
         snippet: row.try_get("snip").map_err(db)?,
+    })
+}
+
+/// Advisory lock key serializing `vector_seq` assignment ("JSVECSEQ").
+const VECTOR_SEQ_LOCK: i64 = 0x4A53_5645_4353_4551;
+
+/// Columns of a [`VectorCandidate`] (`d` = `search_documents`).
+const VECTOR_COLUMNS: &str = "d.id, d.bucket_id, d.object_key, d.version_id, d.content_type,
+    d.intent, d.size, d.last_modified, NULLIF(substr(d.body, 1, 160), '') AS snip, d.embedding";
+
+fn candidate_from_row(row: &PgRow) -> Result<VectorCandidate> {
+    let bytes: Vec<u8> = row.try_get("embedding").map_err(db)?;
+    Ok(VectorCandidate {
+        doc_id: row.try_get("id").map_err(db)?,
+        hit: hit_from_row(row, 0.0)?,
+        vector: decode_vector(&bytes),
     })
 }
 
@@ -120,18 +137,26 @@ impl SearchStore for PgMetadataStore {
     ) -> Result<()> {
         let vector = embedding.map(|(_, v)| encode_vector(v));
         write_tx!(self, |tx| {
+            // Sequences must become visible in order: hold the lock from
+            // `nextval` until commit.
+            sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                .bind(VECTOR_SEQ_LOCK)
+                .execute(&mut *tx)
+                .await?;
             // Older versions never replace newer ones.
             sqlx::query(
                 "INSERT INTO search_documents (tenant_id, bucket_id, object_key, version_id,
                      version_seq, content_type, intent, size, last_modified, title, body, model,
-                     embedding, indexed_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                     embedding, indexed_at, vector_seq)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+                         nextval('search_vector_seq'))
                  ON CONFLICT (bucket_id, object_key) DO UPDATE SET
                      version_id = EXCLUDED.version_id, version_seq = EXCLUDED.version_seq,
                      content_type = EXCLUDED.content_type, intent = EXCLUDED.intent,
                      size = EXCLUDED.size, last_modified = EXCLUDED.last_modified,
                      title = EXCLUDED.title, body = EXCLUDED.body, model = EXCLUDED.model,
-                     embedding = EXCLUDED.embedding, indexed_at = EXCLUDED.indexed_at
+                     embedding = EXCLUDED.embedding, indexed_at = EXCLUDED.indexed_at,
+                     vector_seq = EXCLUDED.vector_seq
                  WHERE EXCLUDED.version_seq >= search_documents.version_seq",
             )
             .bind(doc.tenant_id.as_str())
@@ -228,8 +253,7 @@ impl SearchStore for PgMetadataStore {
     ) -> Result<Vec<VectorCandidate>> {
         let (filter_clause, next) = filter_sql(filter, 2);
         let sql = format!(
-            "SELECT d.bucket_id, d.object_key, d.version_id, d.content_type, d.intent, d.size,
-                    d.last_modified, NULLIF(substr(d.body, 1, 160), '') AS snip, d.embedding
+            "SELECT {VECTOR_COLUMNS}
              FROM search_documents d
              WHERE d.model = $1 AND d.embedding IS NOT NULL{filter_clause}
              ORDER BY d.last_modified DESC LIMIT ${next}"
@@ -240,15 +264,7 @@ impl SearchStore for PgMetadataStore {
             .fetch_all(&self.pool)
             .await
             .map_err(db)?;
-        rows.iter()
-            .map(|row| {
-                let bytes: Vec<u8> = row.try_get("embedding").map_err(db)?;
-                Ok(VectorCandidate {
-                    hit: hit_from_row(row, 0.0)?,
-                    vector: decode_vector(&bytes),
-                })
-            })
-            .collect()
+        rows.iter().map(candidate_from_row).collect()
     }
 
     async fn search_index_stats(&self, tenant_id: Option<&TenantId>) -> Result<SearchIndexStats> {
@@ -269,6 +285,88 @@ impl SearchStore for PgMetadataStore {
             }
         }
         Ok(stats)
+    }
+
+    async fn vector_changes(
+        &self,
+        tenant_id: &TenantId,
+        model: &str,
+        after_seq: i64,
+        limit: u32,
+    ) -> Result<Vec<VectorChange>> {
+        let rows: Vec<(i64, i64, String, Vec<u8>)> = sqlx::query_as(
+            "SELECT id, vector_seq, bucket_id, embedding FROM search_documents
+             WHERE tenant_id = $1 AND model = $2 AND vector_seq > $3 AND embedding IS NOT NULL
+             ORDER BY vector_seq LIMIT $4",
+        )
+        .bind(tenant_id.as_str())
+        .bind(model)
+        .bind(after_seq)
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(rows
+            .into_iter()
+            .map(|(doc_id, seq, bucket, bytes)| VectorChange {
+                doc_id,
+                seq,
+                bucket_id: BucketId::from_raw(bucket),
+                vector: decode_vector(&bytes),
+            })
+            .collect())
+    }
+
+    async fn vector_count(&self, tenant_id: &TenantId, model: &str) -> Result<u64> {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM search_documents WHERE tenant_id = $1 AND model = $2",
+        )
+        .bind(tenant_id.as_str())
+        .bind(model)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(n as u64)
+    }
+
+    async fn vectors_by_id(
+        &self,
+        tenant_id: &TenantId,
+        model: &str,
+        ids: &[i64],
+    ) -> Result<Vec<VectorCandidate>> {
+        let ids = &ids[..ids.len().min(1000)];
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "SELECT {VECTOR_COLUMNS} FROM search_documents d
+             WHERE d.tenant_id = $1 AND d.model = $2 AND d.embedding IS NOT NULL
+               AND d.id = ANY($3)"
+        );
+        let rows = sqlx::query(AssertSqlSafe(sql))
+            .bind(tenant_id.as_str())
+            .bind(model)
+            .bind(ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
+        rows.iter().map(candidate_from_row).collect()
+    }
+
+    async fn vector_tenants(&self, model: &str) -> Result<Vec<(TenantId, u64)>> {
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT tenant_id, COUNT(*) FROM search_documents WHERE model = $1
+             GROUP BY tenant_id ORDER BY tenant_id",
+        )
+        .bind(model)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(rows
+            .into_iter()
+            .map(|(t, n)| (TenantId::from_raw(t), n as u64))
+            .collect())
     }
 }
 

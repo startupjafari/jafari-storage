@@ -135,6 +135,9 @@ impl Default for SearchConfig {
 pub struct SearchSettings {
     pub config: SearchConfig,
     pub embedder: Option<Arc<dyn Embedder>>,
+    /// Approximate nearest-neighbour graphs for large vector sets; `None`
+    /// scores every candidate exactly.
+    pub ann: Option<Arc<crate::ann::VectorIndexes>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -453,25 +456,43 @@ impl StorageCore {
                 .await?
                 .pop()
                 .unwrap_or_default();
-            let candidates = self
-                .meta
-                .vector_candidates(
-                    filter,
-                    &embedder.model(),
-                    settings.config.max_vector_candidates,
-                )
-                .await?;
-            let mut scored: Vec<SearchHit> = candidates
-                .into_iter()
-                .map(|c| {
-                    let mut hit = c.hit;
-                    hit.score = f64::from(cosine(&q, &c.vector));
-                    hit
-                })
-                .filter(|h| h.score > 0.05)
-                .collect();
+            let model = embedder.model();
+            let want = (limit * 2) as usize;
+            let approximate = match &settings.ann {
+                Some(ann) => ann.search(filter, &model, &q, want).await?,
+                None => None,
+            };
+            let path = if approximate.is_some() {
+                "ann"
+            } else {
+                "exact"
+            };
+            metrics::counter!("jafari_search_vector_queries_total", "path" => path).increment(1);
+            let mut scored: Vec<SearchHit> = match approximate {
+                Some(hits) => hits,
+                None => {
+                    // Exact: every candidate of the filter (the most recent
+                    // ones when there are more than the limit).
+                    let max = settings.config.max_vector_candidates.max(
+                        settings.ann.as_ref().map_or(0, |a| {
+                            u32::try_from(a.config().threshold).unwrap_or(u32::MAX)
+                        }),
+                    );
+                    self.meta
+                        .vector_candidates(filter, &model, max)
+                        .await?
+                        .into_iter()
+                        .map(|c| {
+                            let mut hit = c.hit;
+                            hit.score = f64::from(cosine(&q, &c.vector));
+                            hit
+                        })
+                        .collect()
+                }
+            };
+            scored.retain(|h| h.score > 0.05);
             scored.sort_by(|a, b| b.score.total_cmp(&a.score));
-            scored.truncate((limit * 2) as usize);
+            scored.truncate(want);
             lists.push(scored);
         }
         Ok(if lists.len() == 1 {
