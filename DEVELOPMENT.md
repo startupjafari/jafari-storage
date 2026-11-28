@@ -118,6 +118,18 @@ Migrations are append-only: never edit a migration that has been released.
    then `docker push` both tags (needs `docker login ghcr.io` with a token that has
    `write:packages`).
 
+### SDK releases
+
+The SDKs are released separately from the server, one tag per SDK
+(`sdk-rust-vX.Y.Z`, `sdk-js-vX.Y.Z`, `sdk-python-vX.Y.Z`,
+`sdk-kotlin-vX.Y.Z`, `sdks/go/vX.Y.Z`); `.github/workflows/sdk-release.yml`
+verifies, tests, packs and publishes. The Swift SDK follows the server's
+`vX.Y.Z` tags (SwiftPM reads the root `Package.swift`). The registry
+credentials the owner must create — `CARGO_REGISTRY_TOKEN`, npm and PyPI
+trusted publishers (or `NPM_TOKEN`), `MAVEN_CENTRAL_USERNAME`,
+`MAVEN_CENTRAL_PASSWORD`, `SIGNING_KEY`, `SIGNING_KEY_PASSWORD` — and the
+local dry runs are listed in [sdks/README.md](sdks/README.md#releasing).
+
 ## Fuzzing
 
 Fuzz targets live in `fuzz/` (their own workspace, built with nightly and

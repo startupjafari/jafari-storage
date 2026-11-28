@@ -716,9 +716,9 @@ code) and speaks S3 for plain object access and JTP for the rest.
 | Rust | `jafari-sdk` (`sdks/rust`) | async, `reqwest`; writes `sdks/cdc-vectors.json` |
 | JavaScript | `@jafari/storage` (`sdks/js`) | browsers and Node 18+, `PrefetchScheduler` |
 | Python | `jafari-storage` (`sdks/python`) | Python 3.9+, sync, standard-library HTTP, `blake3` |
-| Go | `sdks/go` | standard library, `lukechampine.com/blake3` |
-| Kotlin | `sdks/kotlin` | JVM 21, `java.net.http`, Bouncy Castle BLAKE3 |
-| Swift | `sdks/swift` | Swift 5.9+, macOS/iOS/Linux, pure-Swift BLAKE3 |
+| Go | `github.com/startupjafari/jafari-storage/sdks/go` | standard library, `lukechampine.com/blake3` |
+| Kotlin | `io.github.startupjafari:jafari-storage` (`sdks/kotlin`) | JVM 21, `java.net.http`, Bouncy Castle BLAKE3 |
+| Swift | `JafariStorage` (`sdks/swift`, root `Package.swift` for SwiftPM) | Swift 5.9+, macOS/iOS/Linux, pure-Swift BLAKE3 |
 
 Every SDK implements JTP FastCDC v1 and is tested against the shared vectors
 (identical chunk boundaries everywhere, so content uploaded from one
