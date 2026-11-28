@@ -30,4 +30,4 @@ configMapGenerator:
 
 images:
   - name: ghcr.io/startupjafari/jafari-storage
-    newTag: "0.1.0"
+    newTag: "0.2.0"

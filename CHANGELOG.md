@@ -6,6 +6,8 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-29
+
 ### Added (last roadmap items)
 
 - STS on the data plane: `AssumeRoleWithWebIdentity` (AWS Query API,
@@ -462,5 +464,6 @@ Stage 1: standalone foundation.
 - Tests: AWS SigV4 vectors, metadata invariants, engine crash and corruption
   cases, end-to-end S3 suite via the official AWS SDK for Rust.
 
-[Unreleased]: https://github.com/startupjafari/jafari-storage/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/startupjafari/jafari-storage/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/startupjafari/jafari-storage/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/startupjafari/jafari-storage/releases/tag/v0.1.0

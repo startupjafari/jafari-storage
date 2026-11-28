@@ -2,7 +2,7 @@
 #
 # Jafari Storage — container image (standalone or cluster node).
 #
-#   docker build -f deployments/docker/Dockerfile -t jafari-storage:0.1.0 .
+#   docker build -f deployments/docker/Dockerfile -t jafari-storage:0.2.0 .
 #
 # Multi-stage build; the runtime image contains the binary, the web
 # console, its config, a non-root user (jafari, uid/gid 10001 as in the Helm
@@ -26,7 +26,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
  && cp target/release/jafari-storage /usr/local/bin/jafari-storage
 
 FROM debian:trixie-slim
-ARG VERSION=0.1.0
+ARG VERSION=0.2.0
 LABEL org.opencontainers.image.title="Jafari Storage" \
       org.opencontainers.image.description="Self-hosted, S3-compatible object storage engine" \
       org.opencontainers.image.version="${VERSION}" \
