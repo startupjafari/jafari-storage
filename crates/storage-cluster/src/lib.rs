@@ -10,6 +10,8 @@
 //!   layout and codec; writing, reading and rebuilding shards;
 //! * [`tiering`] — moving data to the backends of storage classes
 //!   (lifecycle transitions);
+//! * [`transcode`] — changing the layout of existing blobs when the
+//!   durability policy of their storage classes changes;
 //! * [`workers`] — heartbeats, replication, rebalancing, self-healing,
 //!   orphan sweeps and migrations.
 
@@ -25,6 +27,7 @@ pub mod residency;
 pub mod server;
 pub mod tiered;
 pub mod tiering;
+pub mod transcode;
 pub mod view;
 pub mod workers;
 

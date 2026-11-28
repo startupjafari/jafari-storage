@@ -67,6 +67,7 @@ pub struct TieredBlobStore {
     backends: Arc<BackendRegistry>,
     l1: Arc<L1Cache>,
     l2: L2Cache,
+    transcoding: Arc<crate::transcode::TranscodeStatus>,
 }
 
 fn missing(blob: &BlobId, detail: &str) -> StorageError {
@@ -118,6 +119,7 @@ impl TieredBlobStore {
             backends,
             l1,
             l2,
+            transcoding: Arc::default(),
         }
     }
 
@@ -147,6 +149,10 @@ impl TieredBlobStore {
     }
     pub fn meta(&self) -> &Arc<dyn MetadataStore> {
         &self.meta
+    }
+    /// Progress of this node's transcoding passes.
+    pub fn transcoding(&self) -> &Arc<crate::transcode::TranscodeStatus> {
+        &self.transcoding
     }
 
     /// Copies other than this node's, healthy ones only, in read order:

@@ -301,6 +301,57 @@ fn file_stripes(
     .boxed()
 }
 
+/// The data cells of every stripe of stored bytes arriving as a stream
+/// (a full copy being transcoded). The stream must hold exactly
+/// `layout.stored_size` bytes; memory stays at one stripe.
+pub(crate) fn stream_stripes(
+    blob: BlobId,
+    body: ByteStream,
+    layout: ErasureLayout,
+) -> BoxStream<'static, Result<Vec<Bytes>>> {
+    let stripes = layout.stripes();
+    let stripe_bytes = layout.stripe_bytes() as usize;
+    let data = usize::from(layout.data_shards);
+    let cell = layout.cell_size as usize;
+    let total = layout.stored_size;
+    let state = (body, bytes::BytesMut::new(), 0u64, 0u64);
+    futures::stream::try_unfold(state, move |(mut body, mut pending, stripe, mut seen)| {
+        let blob = blob.clone();
+        async move {
+            while pending.len() < stripe_bytes {
+                match body.next().await {
+                    Some(chunk) => {
+                        let chunk = chunk?;
+                        seen += chunk.len() as u64;
+                        pending.extend_from_slice(&chunk);
+                    }
+                    None => break,
+                }
+            }
+            if seen > total {
+                return Err(integrity(&blob, "the copy is longer than its layout"));
+            }
+            if stripe == stripes {
+                return if pending.is_empty() {
+                    Ok(None)
+                } else {
+                    Err(integrity(&blob, "the copy is longer than its layout"))
+                };
+            }
+            let last = stripe + 1 == stripes;
+            if pending.len() < stripe_bytes && !(last && seen == total) {
+                return Err(integrity(&blob, "the copy is shorter than its layout"));
+            }
+            let buf = pending.split_to(pending.len().min(stripe_bytes));
+            Ok(Some((
+                erasure::cells_of(&buf, data, cell),
+                (body, pending, stripe + 1, seen),
+            )))
+        }
+    })
+    .boxed()
+}
+
 /// The data cells of every stripe, read back from the shards.
 fn shard_stripes(fetcher: StripeFetcher) -> BoxStream<'static, Result<Vec<Bytes>>> {
     let stripes = fetcher.layout.stripes();
@@ -828,5 +879,51 @@ fn holder_id(holder: &Holder) -> &str {
     match holder {
         Holder::Local => "local",
         Holder::Node(n) => &n.id,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::TryStreamExt;
+
+    fn body(bytes: &[u8], chunk: usize) -> ByteStream {
+        let chunks: Vec<Result<Bytes>> = bytes
+            .chunks(chunk)
+            .map(|c| Ok(Bytes::copy_from_slice(c)))
+            .collect();
+        Box::pin(futures::stream::iter(chunks))
+    }
+
+    #[tokio::test]
+    async fn stream_stripes_cut_any_chunking_and_check_the_length() {
+        let layout = ErasureLayout {
+            data_shards: 4,
+            parity_shards: 2,
+            cell_size: 16,
+            stored_size: 150,
+        };
+        let bytes: Vec<u8> = (0..150u8).collect();
+        let blob = BlobId::generate();
+        for chunk in [1, 7, 64, 150] {
+            let stripes: Vec<Vec<Bytes>> =
+                stream_stripes(blob.clone(), body(&bytes, chunk), layout)
+                    .try_collect()
+                    .await
+                    .unwrap();
+            assert_eq!(stripes.len() as u64, layout.stripes());
+            let joined: Vec<u8> = stripes.iter().flatten().flat_map(|c| c.to_vec()).collect();
+            assert_eq!(&joined[..150], &bytes[..]);
+            assert!(joined[150..].iter().all(|b| *b == 0), "zero padding");
+        }
+        for wrong in [149, 151, 64, 0] {
+            let mut other = bytes.clone();
+            other.resize(wrong, 1);
+            let result: Result<Vec<Vec<Bytes>>> =
+                stream_stripes(blob.clone(), body(&other, 10), layout)
+                    .try_collect()
+                    .await;
+            assert!(result.is_err(), "{wrong} bytes accepted");
+        }
     }
 }
