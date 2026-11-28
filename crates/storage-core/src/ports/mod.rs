@@ -8,9 +8,11 @@ mod metadata;
 mod placement;
 mod rbac;
 mod search;
+mod sts;
 
 pub use blob::*;
 pub use metadata::*;
 pub use placement::*;
 pub use rbac::*;
 pub use search::*;
+pub use sts::*;

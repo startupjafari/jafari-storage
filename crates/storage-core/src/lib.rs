@@ -32,6 +32,7 @@ pub mod rbac;
 pub mod reconcile;
 pub mod search;
 pub mod storage_class;
+pub mod sts;
 pub mod transfer;
 pub mod types;
 

@@ -420,6 +420,7 @@ pub trait MetadataStore:
     crate::ports::PlacementStore
     + crate::ports::SearchStore
     + crate::ports::RbacStore
+    + crate::ports::StsStore
     + Send
     + Sync
     + 'static

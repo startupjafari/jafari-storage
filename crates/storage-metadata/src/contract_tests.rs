@@ -2786,3 +2786,5 @@ async fn vector_index_follows_the_store(backend: Backend) {
         1
     );
 }
+
+mod sts;
