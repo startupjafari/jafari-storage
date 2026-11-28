@@ -212,15 +212,17 @@ markers do not.
 
 **Ceph s3-tests** (`scripts/s3-tests.sh`, commit `5b39871`, `test_s3.py` and
 `test_headers.py`; features outside the implemented subset are deselected by
-marker): **281 passed**, 190 failed, 414 deselected. CI fails if fewer than
-281 pass. The failures, by cause:
+marker): **288 passed**, 183 failed, 1 skipped, 414 deselected (2026-11-28).
+CI fails if fewer than 288 pass. The failures, by cause (counted on the
+previous run with 281 passes, except the GetObjectAttributes row; UploadPartCopy
+and `partNumber` reads pass since):
 
 | Failures | Cause | Status |
 |---|---|---|
 | 56 | ACLs (`Get/Put{Bucket,Object}Acl`, canned ACL headers) | ⛔ not planned; use bucket policies |
 | 38 | Object Lock, retention, legal hold | ⛔ planned |
 | 24 | Browser POST signed with SigV2 (`AWSAccessKeyId` + HMAC-SHA1) | rejected on purpose; SigV4 POST works |
-| 21 | UploadPartCopy, `partNumber` reads, GetObjectAttributes, bucket tagging, torrent | ⛔ planned (UploadPartCopy is implemented since; the counts are from the last suite run) |
+| 9 | GetObjectAttributes, bucket tagging, torrent | ⛔ planned |
 | 9 | Public access block, policy status | ⛔ |
 | 9 | Cross-account and tenant scenarios | standalone mode has one tenant, so the "alt" user owns everything too |
 | 8 | Policy conditions we do not evaluate (`s3:ExistingObjectTag`, `s3:x-amz-acl`, …), cross-bucket resources, IAM ARN principals | rejected with `MalformedPolicy` instead of being ignored |
@@ -236,7 +238,8 @@ returns `x-amz-version-id: null`; tags are returned in the order given;
 bucket; a few tests rely on public-read ACLs.
 
 **Client smoke tests** (`scripts/smoke-clients.sh`): AWS CLI 2.27, rclone
-1.70 and the MinIO client (2025-04) all pass: bucket create/delete,
+1.70 and the MinIO client (RELEASE.2025-04-16, built from source: the project
+is archived and no longer publishes binaries) all pass: bucket create/delete,
 multipart upload (24 MiB), recursive sync/copy/mirror up and down with
 SHA-256 comparison, listing, `head-object`/`stat`, tagging, presigned GET.
 
