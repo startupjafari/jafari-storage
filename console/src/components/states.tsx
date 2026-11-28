@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import type { UseQueryResult } from '@tanstack/react-query';
 import { CircleAlert, PlugZap, RotateCcw } from 'lucide-react';
-import { ApiError, errorMessage, isNotConfigured } from '../api/client';
+import { ApiError, errorMessage, isForbidden, isNotConfigured } from '../api/client';
 import { Button } from './ui/button';
 import { Skeleton } from './ui/skeleton';
 import { cn } from '../lib/utils';
@@ -46,7 +46,10 @@ export function LoadingState({ shape = 'rows', label }: { shape?: SkeletonShape;
   );
 }
 
-/** A failed request: the server's message, its code, and a way to try again. */
+/**
+ * A failed request: the server's message, its code, and a way to try again. A 403 says
+ * the signed-in identity lacks the permission (its roles), not that something broke.
+ */
 export function ErrorState({ error, onRetry, className }: { error: unknown; onRetry?: () => void; className?: string }) {
   const { t } = useI18n();
   const code = error instanceof ApiError ? error.code : null;
@@ -59,7 +62,7 @@ export function ErrorState({ error, onRetry, className }: { error: unknown; onRe
         <CircleAlert className="size-5" aria-hidden />
       </span>
       <div className="flex flex-col gap-1">
-        <p className="font-semibold">{t('states.loadFailed')}</p>
+        <p className="font-semibold">{isForbidden(error) ? t('states.forbidden') : t('states.loadFailed')}</p>
         <p className="max-w-md text-sm break-words text-muted-foreground">
           {errorMessage(error)}
           {code && <span className="text-muted-foreground/80"> ({code})</span>}

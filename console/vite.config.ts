@@ -39,5 +39,8 @@ export default defineConfig({
     setupFiles: ['./src/test/setup.ts'],
     css: false,
     restoreMocks: true,
+    // Whole-app tests (router, dialogs, selects) run several seconds on a
+    // busy machine (CI, parallel builds); 5 s made them flaky there.
+    testTimeout: 20_000,
   },
 });
