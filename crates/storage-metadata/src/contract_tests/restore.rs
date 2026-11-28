@@ -1,4 +1,4 @@
-//! Contract tests of the restore state (S3 RestoreObject, migration 0018).
+//! Contract tests of the restore state (S3 RestoreObject, migration 0017).
 
 use chrono::{DateTime, Duration, Utc};
 use storage_core::ports::{NewRestore, RestoreRequestOutcome, SegmentSource};

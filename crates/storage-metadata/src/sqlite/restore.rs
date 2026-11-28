@@ -1,4 +1,4 @@
-//! SQLite implementation of the restore state (migration 0018).
+//! SQLite implementation of the restore state (migration 0017).
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
