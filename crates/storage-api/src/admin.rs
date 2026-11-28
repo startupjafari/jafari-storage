@@ -35,6 +35,8 @@ pub mod auth;
 mod rbac;
 #[path = "admin_scale.rs"]
 mod scale;
+#[path = "admin_sts.rs"]
+mod sts;
 
 use auth::Caller;
 
@@ -119,6 +121,7 @@ pub fn admin_router(state: Shared) -> Router {
         .route("/admin/v1/auth/logout", axum::routing::post(auth::logout))
         .merge(rbac::routes())
         .merge(scale::routes())
+        .merge(sts::routes())
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth,

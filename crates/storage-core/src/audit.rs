@@ -207,6 +207,16 @@ pub mod actions {
     pub const ROLE_DELETE: &str = "rbac.role.delete";
     pub const BINDING_CREATE: &str = "rbac.binding.create";
     pub const BINDING_DELETE: &str = "rbac.binding.delete";
+    /// Temporary credentials issued by the STS endpoint (resource: their
+    /// access key id; actor: the OIDC user).
+    pub const STS_SESSION_CREATE: &str = "sts.session.create";
+    /// Temporary credentials revoked through the admin API (resource: the
+    /// access key id, or `subject:<sub>` for all of a subject's sessions).
+    pub const STS_SESSION_REVOKE: &str = "sts.session.revoke";
+    /// A web identity token the STS endpoint refused.
+    pub const STS_AUTH: &str = "sts.auth";
+    /// A valid identity that may not assume the requested role.
+    pub const STS_ACCESS: &str = "sts.access";
 }
 
 #[derive(Debug, Clone, PartialEq)]

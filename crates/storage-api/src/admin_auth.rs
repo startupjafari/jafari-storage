@@ -283,6 +283,8 @@ pub fn required(method: &Method, route: &str) -> Required {
         A::ManageCluster
     } else if route.ends_with("/lifecycle/run") || route == "/admin/v1/reconcile" {
         A::RunMaintenance
+    } else if route.starts_with("/admin/v1/sts/") {
+        A::ManageStsSessions
     } else {
         return Required::AllAdmin;
     };
@@ -892,6 +894,21 @@ mod tests {
                 &post,
                 "/admin/v1/reconcile",
                 Required::Action(A::RunMaintenance),
+            ),
+            (
+                &Method::GET,
+                "/admin/v1/sts/sessions",
+                Required::Action(A::Read),
+            ),
+            (
+                &Method::DELETE,
+                "/admin/v1/sts/sessions/{id}",
+                Required::Action(A::ManageStsSessions),
+            ),
+            (
+                &post,
+                "/admin/v1/sts/sessions/revoke",
+                Required::Action(A::ManageStsSessions),
             ),
             (&post, "/admin/v1/something-new", Required::AllAdmin),
         ];

@@ -97,6 +97,8 @@ pub struct S3State {
     /// Parsed bucket policies (see [`access`]).
     pub policies: access::PolicyCache,
     pub config: S3Config,
+    /// The STS endpoint (`AssumeRoleWithWebIdentity`), when enabled.
+    pub sts: Option<Arc<storage_auth::sts::StsService>>,
 }
 
 /// The S3 operation that produced a response (a response extension; the
