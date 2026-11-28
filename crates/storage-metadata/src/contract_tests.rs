@@ -343,6 +343,7 @@ fn commit_in(
         parts_count: None,
         precondition: WritePrecondition::default(),
         completes_upload: None,
+        tier_move: false,
     }
 }
 
@@ -393,7 +394,163 @@ contract_tests!(
     leases_have_one_holder_under_contention,
     full_text_and_vectors,
     variants_keep_their_own_format,
+    tier_moves_follow_storage_classes,
 );
+
+async fn tier_moves_follow_storage_classes(backend: Backend) {
+    use storage_core::ports::TransitionVersion;
+    let f = fixture(&backend).await;
+    let now = Utc::now();
+    let class_of = async |key: &str| {
+        f.store
+            .get_version(&f.bucket.id, key, None)
+            .await
+            .unwrap()
+            .unwrap()
+            .attributes
+            .storage_class
+    };
+
+    // A write in a tiered class queues its move in the commit.
+    let cold_blob = f.pending_blob().await;
+    let mut cold = f.commit("cold", vec![SegmentSource::Pending(cold_blob.clone())]);
+    cold.attributes.storage_class = Some("GLACIER".into());
+    cold.tier_move = true;
+    let cold_version = f.store.commit_version(cold).await.unwrap().version_id;
+    let due = f.store.due_tier_moves(Utc::now(), 10).await.unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(
+        (due[0].key.as_str(), due[0].version_id.as_str()),
+        ("cold", cold_version.as_str())
+    );
+    assert_eq!(due[0].storage_class, "GLACIER");
+    assert_eq!(due[0].attempts, 0);
+    assert_eq!(class_of("cold").await.as_deref(), Some("GLACIER"));
+
+    // Transitions are atomic compare-and-set on the class.
+    let (warm_blob, warm_version) = f.put("warm").await;
+    let transition = |from: &str, to: &str, tier_move: bool| TransitionVersion {
+        bucket_id: f.bucket.id.clone(),
+        key: "warm".into(),
+        version_id: warm_version.clone(),
+        from_class: from.into(),
+        to_class: to.into(),
+        tier_move,
+    };
+    assert!(
+        f.store
+            .transition_version(&transition("STANDARD", "STANDARD_IA", false))
+            .await
+            .unwrap()
+    );
+    assert_eq!(class_of("warm").await.as_deref(), Some("STANDARD_IA"));
+    let listed = f
+        .store
+        .scan_versions(
+            &f.bucket.id,
+            &VersionStart {
+                key: "warm".into(),
+                after_seq: None,
+                inclusive_key: true,
+            },
+            None,
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(listed[0].storage_class, "STANDARD_IA");
+    assert!(
+        !f.store
+            .transition_version(&transition("STANDARD", "GLACIER", true))
+            .await
+            .unwrap(),
+        "the class changed since planning"
+    );
+    assert_eq!(f.store.tier_backlog().await.unwrap(), 1);
+    assert!(
+        f.store
+            .transition_version(&transition("STANDARD_IA", "GLACIER", true))
+            .await
+            .unwrap()
+    );
+    assert_eq!(f.store.tier_backlog().await.unwrap(), 2);
+    let warm_seq = f
+        .store
+        .due_tier_moves(Utc::now(), 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|m| m.key == "warm")
+        .unwrap()
+        .version_seq;
+
+    // Failed attempts wait for their retry time.
+    f.store
+        .retry_tier_move(
+            warm_seq,
+            "GLACIER",
+            "backend down",
+            Utc::now() + Duration::hours(1),
+        )
+        .await
+        .unwrap();
+    let due = f.store.due_tier_moves(Utc::now(), 10).await.unwrap();
+    assert!(due.iter().all(|m| m.key != "warm"));
+    let later = f
+        .store
+        .due_tier_moves(Utc::now() + Duration::hours(2), 10)
+        .await
+        .unwrap();
+    let retried = later.iter().find(|m| m.key == "warm").unwrap();
+    assert_eq!(retried.attempts, 1);
+    assert_eq!(retried.last_error.as_deref(), Some("backend down"));
+    // A later transition re-targets the queued move and resets it.
+    assert!(
+        f.store
+            .transition_version(&transition("GLACIER", "DEEP_ARCHIVE", true))
+            .await
+            .unwrap()
+    );
+    let due = f.store.due_tier_moves(Utc::now(), 10).await.unwrap();
+    let retargeted = due.iter().find(|m| m.key == "warm").unwrap();
+    assert_eq!(
+        (retargeted.storage_class.as_str(), retargeted.attempts),
+        ("DEEP_ARCHIVE", 0)
+    );
+    // Finishing only removes the move for the class it was done for.
+    assert!(!f.store.finish_tier_move(warm_seq, "GLACIER").await.unwrap());
+    assert!(
+        f.store
+            .finish_tier_move(warm_seq, "DEEP_ARCHIVE")
+            .await
+            .unwrap()
+    );
+    assert_eq!(f.store.tier_backlog().await.unwrap(), 1);
+
+    // What uses a blob decides whether its node copies may go.
+    let refs = f.store.blob_tier_refs(&cold_blob).await.unwrap();
+    assert_eq!(refs.classes, ["GLACIER"]);
+    assert!(!refs.other);
+    f.store
+        .commit_version(f.commit("copy", vec![SegmentSource::Existing(cold_blob.clone())]))
+        .await
+        .unwrap();
+    let refs = f.store.blob_tier_refs(&cold_blob).await.unwrap();
+    assert_eq!(refs.classes, ["GLACIER", "STANDARD"]);
+    let refs = f.store.blob_tier_refs(&warm_blob).await.unwrap();
+    assert_eq!(refs.classes, ["DEEP_ARCHIVE"]);
+
+    // Queued moves go with their version.
+    f.delete("cold", None).await;
+    assert_eq!(f.store.tier_backlog().await.unwrap(), 0);
+    assert!(
+        f.store
+            .due_tier_moves(now + Duration::days(1), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
 
 async fn variants_keep_their_own_format(backend: Backend) {
     let f = fixture(&backend).await;

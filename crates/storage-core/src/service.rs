@@ -25,6 +25,8 @@ pub struct CoreLimits {
     /// Object-level deduplication: a write whose content already exists in
     /// the tenant references the existing blob.
     pub dedup: bool,
+    /// Accepted storage classes and where their data lives.
+    pub storage_classes: crate::storage_class::StorageClasses,
 }
 
 impl Default for CoreLimits {
@@ -36,6 +38,7 @@ impl Default for CoreLimits {
             max_parts: 10_000,
             verify_on_read: true,
             dedup: true,
+            storage_classes: Default::default(),
         }
     }
 }

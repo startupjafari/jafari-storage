@@ -79,6 +79,10 @@ pub enum StorageError {
     #[error("the XML you provided was not well-formed or did not validate: {0}")]
     MalformedXml(String),
 
+    /// The storage class is unknown or not configured on this node.
+    #[error("the storage class you specified is not valid: {0}")]
+    InvalidStorageClass(String),
+
     // ---- payload ----------------------------------------------------------
     #[error("your proposed upload exceeds the maximum allowed size")]
     EntityTooLarge { max: u64 },

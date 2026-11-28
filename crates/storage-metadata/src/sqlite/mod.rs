@@ -2062,6 +2062,10 @@ impl MetadataStore for SqliteMetadataStore {
             },
         )
         .await?;
+        if commit.tier_move {
+            placement::queue_tier_move(&mut tx, seq, commit.attributes.storage_class(), now)
+                .await?;
+        }
 
         for (ordinal, source) in commit.segments.iter().enumerate() {
             let (blob_id, sql) = match source {

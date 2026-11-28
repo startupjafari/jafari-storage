@@ -192,8 +192,10 @@ impl StorageCore {
         check_count(input.chunks.len())?;
         validate_object_key(&input.key)?;
         validate_attributes(&input.attributes)?;
+        self.check_storage_class(&input.attributes)?;
         validate_tags(&input.tags)?;
         let bucket = self.bucket_for(ctx, &input.bucket).await?;
+        let tier_move = self.needs_tier_move(&input.attributes);
         let size: u64 = input.chunks.iter().map(|c| c.size).sum();
         self.admit_intent(&ctx.tenant_id, &input.attributes, Some(size))
             .await?;
@@ -242,6 +244,7 @@ impl StorageCore {
                 parts_count: Some(input.chunks.len() as u32),
                 precondition: input.precondition,
                 completes_upload: None,
+                tier_move,
             })
             .await
             .map_err(|e| match e {

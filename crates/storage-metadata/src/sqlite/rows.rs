@@ -25,7 +25,7 @@ pub(super) const BLOB_COLUMNS: &str = "id, tenant_id, size, blake3, state, ref_c
      format, key_id, wrapped_key";
 pub(super) const VERSION_COLUMNS: &str = "seq, object_id, tenant_id, bucket_id, object_key, \
      version_id, is_latest, is_delete_marker, size, etag, content_hash, checksum_algorithm, \
-     checksum_value, attributes, tags, parts_count, last_modified";
+     checksum_value, attributes, tags, parts_count, storage_class, last_modified";
 pub(super) const VERSION_SUMMARY_COLUMNS: &str = "object_key, version_id, seq, is_latest, \
      is_delete_marker, size, etag, last_modified, storage_class";
 pub(super) const UPLOAD_COLUMNS: &str = "upload_id, tenant_id, bucket_id, owner_id, object_key, \
@@ -241,7 +241,10 @@ pub(super) fn wrapped_key(row: &SqliteRow, id: &str, wrapped: &str) -> Result<Op
 }
 
 pub(super) fn version_from_row(row: &SqliteRow) -> Result<ObjectVersion> {
-    let attributes: ObjectAttributes = json(&get::<String>(row, "attributes")?, "attributes")?;
+    let mut attributes: ObjectAttributes = json(&get::<String>(row, "attributes")?, "attributes")?;
+    // The column is authoritative: lifecycle transitions change it.
+    let class: String = get(row, "storage_class")?;
+    attributes.storage_class = (class != ObjectAttributes::DEFAULT_STORAGE_CLASS).then_some(class);
     Ok(ObjectVersion {
         object_id: ObjectId::from_raw(get::<String>(row, "object_id")?),
         tenant_id: TenantId::from_raw(get::<String>(row, "tenant_id")?),

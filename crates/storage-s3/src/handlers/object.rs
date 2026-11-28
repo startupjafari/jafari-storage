@@ -316,6 +316,7 @@ pub async fn copy_object(call: Call<'_>) -> Result<Response, S3Error> {
                 metadata,
                 tagging,
                 precondition: write_precondition(headers)?,
+                storage_class: headers::storage_class(headers)?,
             },
         )
         .await?;
