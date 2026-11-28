@@ -96,6 +96,16 @@ impl FsBlobStore {
         &self.layout
     }
 
+    /// This node's shard files (erasure-coded blobs).
+    pub fn shards(&self) -> crate::shards::ShardStore {
+        crate::shards::ShardStore::new(
+            self.layout.shards_dir(),
+            self.layout.staging_dir(),
+            self.layout.quarantine_dir(),
+            self.strict(),
+        )
+    }
+
     fn strict(&self) -> bool {
         self.config.durability == Durability::Strict
     }
@@ -150,6 +160,40 @@ impl FsBlobStore {
             buffer_size: self.config.read_buffer_size,
         })
         .await
+    }
+
+    /// Stream a blob whose stored bytes (`stored_len` of them) are read
+    /// from `source` rather than a local file — e.g. reconstructed from
+    /// the shards of an erasure-coded blob. Same semantics as
+    /// [`BlobStore::open`]: framed blobs are decoded (and decrypted), only
+    /// the parts a range needs are read, whole reads are verified when
+    /// `verify` is set. The source is read on a blocking thread.
+    pub async fn open_source<R>(
+        &self,
+        source: R,
+        stored_len: u64,
+        segment: &Segment,
+        range: Option<ReadRange>,
+        verify: bool,
+    ) -> Result<ByteStream>
+    where
+        R: Read + std::io::Seek + Send + 'static,
+    {
+        let key = self.data_key(segment).await?;
+        Ok(reader::open_source(
+            source,
+            stored_len,
+            segment.format == BlobFormat::Framed,
+            reader::FramedOpen {
+                blob_id: segment.blob_id.clone(),
+                path: PathBuf::new(),
+                blob_size: segment.size,
+                range,
+                verify_blake3: verify.then(|| segment.blake3.clone()),
+                key,
+            },
+            self.config.read_buffer_size,
+        ))
     }
 
     /// Verify the blob stored at `path` end to end (decoding framed blobs).
@@ -535,6 +579,7 @@ mod tests {
             compute_sha256: true,
             checksum: Some(ChecksumAlgorithm::Crc32),
             compressible: true,
+            storage_class: None,
         }
     }
 
@@ -639,6 +684,39 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(whole.concat(), text);
+
+        // The same bytes from any seekable source (erasure-coded blobs).
+        let len = on_disk.len() as u64;
+        let read_source = |range, verify, bytes: Vec<u8>| {
+            let store = &store;
+            let segment = &segment;
+            async move {
+                let parts: Vec<Bytes> = store
+                    .open_source(std::io::Cursor::new(bytes), len, segment, range, verify)
+                    .await
+                    .unwrap()
+                    .try_collect()
+                    .await?;
+                Ok::<_, StorageError>(parts.concat())
+            }
+        };
+        assert_eq!(
+            read_source(None, true, on_disk.clone()).await.unwrap(),
+            text
+        );
+        let range = ReadRange {
+            offset: 123_456,
+            length: 7_000,
+        };
+        assert_eq!(
+            read_source(Some(range), false, on_disk.clone())
+                .await
+                .unwrap(),
+            &text[123_456..130_456]
+        );
+        let mut tampered = on_disk.clone();
+        tampered[100] ^= 1;
+        assert!(read_source(None, true, tampered).await.is_err());
         let part: Vec<Bytes> = store
             .open(
                 &segment,
@@ -819,6 +897,37 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(part.concat(), b"world");
+
+        // Raw blobs from a seekable source: ranges, verification.
+        let source = |bytes: &'static [u8]| std::io::Cursor::new(bytes.to_vec());
+        let read: Vec<Bytes> = store
+            .open_source(source(b"hello world"), 11, &segment, None, true)
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        assert_eq!(read.concat(), b"hello world");
+        let range = Some(ReadRange {
+            offset: 2,
+            length: 7,
+        });
+        let read: Vec<Bytes> = store
+            .open_source(source(b"hello world"), 11, &segment, range, true)
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        assert_eq!(read.concat(), b"llo wor");
+        let bad: Result<Vec<Bytes>> = store
+            .open_source(source(b"hello wOrld"), 11, &segment, None, true)
+            .await
+            .unwrap()
+            .try_collect()
+            .await;
+        assert!(bad.is_err(), "digest mismatch fails the stream");
+
         assert_eq!(
             store.verify(&segment_of(&staged)).await.unwrap(),
             BlobHealth::Healthy
