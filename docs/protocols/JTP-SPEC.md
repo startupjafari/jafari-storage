@@ -297,7 +297,10 @@ clients); `sdks/cdc-vectors.json` holds conformance vectors.
   were checked against smaller, larger and differently normalized
   profiles on representative corpora; see `docs/benchmarks.md` (delta
   transfer) for the results and when a second, negotiated profile would
-  pay off.
+  pay off. Servers export the reuse each commit achieves (Prometheus,
+  per coarse content-type family) so the profile can be re-checked on
+  production traffic; the metrics and decision thresholds are in the same
+  document.
 * Vector data: the little-endian bytes of successive SplitMix64 outputs
   from the case seed, truncated to the case length.
 

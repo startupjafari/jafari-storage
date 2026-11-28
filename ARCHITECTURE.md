@@ -674,8 +674,16 @@ integration point for the Intent engine, the media workers and indexing.
 * Data at rest and transfer: `jafari_stored_bytes` (on disk, after
   compression), `jafari_keys_rewrapped_total`, `jafari_kms_requests_total`
   (`provider` = vault/aws/gcp, `operation`, `outcome`),
-  `jafari_kms_request_duration_seconds`, `jafari_kms_retries_total`, `jafari_delta_chunks_total` (`outcome` = stored/existing),
-  `jafari_delta_commits_total`.
+  `jafari_kms_request_duration_seconds`, `jafari_kms_retries_total`, `jafari_delta_chunks_total` (`outcome` = stored/existing).
+* Delta-transfer reuse, per commit, for re-tuning the CDC profile
+  (`family` = text/document/image/video/audio/archive/database/other,
+  derived from the Content-Type; see `docs/benchmarks.md`):
+  `jafari_delta_commits_total` (`family`, `update` = true when the key had
+  a current version), `jafari_delta_bytes_total` and
+  `jafari_delta_commit_chunks_total` (`kind` = reused/uploaded, `family`,
+  `update`),
+  the histograms `jafari_delta_reuse_ratio` (`family`, `update`; reused
+  share of the object's bytes) and `jafari_delta_object_bytes` (`family`).
 * Stage 5: `jafari_cache_requests_total` (`tier` = l1/l2, `outcome`),
   `jafari_remote_reads_total` / `jafari_remote_fetches_total` (`source` =
   node/backend), `jafari_replication_copies_total`,
