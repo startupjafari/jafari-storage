@@ -43,7 +43,7 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 | CORS preflight (`OPTIONS`) | ✅ | Answered before authentication from the bucket configuration; first matching rule wins |
 | CORS headers on actual requests | ✅ | `Access-Control-Allow-Origin` (`*` for wildcard rules, otherwise the origin plus `Allow-Credentials`), `Expose-Headers`, `Max-Age`, `Vary`; also on error responses. CORS never grants access |
 | Get/Put/DeleteBucketPolicy | ✅ | IAM subset (see below); invalid or unsupported documents answer `MalformedPolicy`; owner role required to change, any role may read |
-| Get/PutBucketLifecycleConfiguration, DeleteBucketLifecycle | ✅ | Up to 1000 rules; `Filter` with `Prefix`, `Tag`, `ObjectSizeGreaterThan/LessThan`, `And` (or legacy rule `Prefix`); `Expiration` `Days` / `Date` / `ExpiredObjectDeleteMarker`; `NoncurrentVersionExpiration` with `NewerNoncurrentVersions`; `AbortIncompleteMultipartUpload`. Transitions ⛔ (single storage class). Owner role required to change |
+| Get/PutBucketLifecycleConfiguration, DeleteBucketLifecycle | ✅ | Up to 1000 rules; `Filter` with `Prefix`, `Tag`, `ObjectSizeGreaterThan/LessThan`, `And` (or legacy rule `Prefix`); `Expiration` `Days` / `Date` / `ExpiredObjectDeleteMarker`; `NoncurrentVersionExpiration` with `NewerNoncurrentVersions`; `AbortIncompleteMultipartUpload`; `Transition` (`Days` / `Date`) and `NoncurrentVersionTransition` (`NoncurrentDays`, `NewerNoncurrentVersions`) to configured storage classes (see [Storage classes and transitions](#storage-classes-and-transitions)). Owner role required to change |
 | GetBucketTagging / Encryption / Website / ObjectLock / Replication | 🟡 | Answer the S3 "not configured" error (e.g. `NoSuchTagSet`) |
 | Put* for the sub-resources above, ACLs, logging, notifications, … | ⛔ | |
 
@@ -51,7 +51,7 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 
 | Operation | Status | Notes |
 |---|---|---|
-| PutObject | ✅ | Streaming, size-checked, `Content-MD5`, `x-amz-checksum-*`, `x-amz-meta-*`, `x-amz-tagging`, storage class |
+| PutObject | ✅ | Streaming, size-checked, `Content-MD5`, `x-amz-checksum-*`, `x-amz-meta-*`, `x-amz-tagging`, `x-amz-storage-class` (configured classes only, else `InvalidStorageClass`) |
 | Conditional PutObject (`If-None-Match: *` or ETags, `If-Match`) | ✅ | Evaluated atomically in the metadata transaction |
 | PostObject (HTML form upload, presigned POST) | ✅ | Policy conditions `eq`, `starts-with`, `content-length-range` (enforced while streaming); every field must be covered; `${filename}`; `success_action_status` 200/201/204, `success_action_redirect`; `Content-Type`/`Cache-Control`/… , `x-amz-meta-*`, `tagging`, `x-amz-checksum-*`, `x-jafari-intent`. ACLs other than `private` ⛔; anonymous POST ⛔ |
 | GetObject | ✅ | Streaming with back-pressure; end-to-end BLAKE3 verification |
@@ -62,7 +62,7 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 | HeadObject | ✅ | |
 | DeleteObject | ✅ | Delete markers in versioned buckets |
 | DeleteObjects | ✅ | Up to 1000 keys, quiet mode, per-key errors |
-| CopyObject | ✅ | Zero-copy (shared, reference-counted blobs); `COPY`/`REPLACE` directives; `x-amz-copy-source-if-*` |
+| CopyObject | ✅ | Zero-copy (shared, reference-counted blobs); `COPY`/`REPLACE` directives; `x-amz-copy-source-if-*`; `x-amz-storage-class` (the copy is `STANDARD` without it, as in S3; changing only the class makes a copy onto itself legal) |
 | ListObjects (V1) | ✅ | `marker`, `delimiter`, `encoding-type=url` |
 | ListObjectsV2 | ✅ | `continuation-token`, `start-after`, `fetch-owner`, `encoding-type=url` |
 | Get/Put/DeleteObjectTagging | ✅ | Up to 10 tags |
@@ -137,6 +137,62 @@ Preview before trusting a rule: `jafari-storage lifecycle <bucket> [--at
 Verified with StudentHub's provisioning code (`minio` 8.0.7
 `setBucketLifecycle` / `getBucketLifecycle`, stories TTL).
 
+## Storage classes and transitions
+
+`STANDARD` is always accepted and lives on the node (or cluster). Every
+other class is accepted on writes (`x-amz-storage-class` on PutObject,
+CreateMultipartUpload, CopyObject, POST) and as a lifecycle transition
+target only when it is listed in `[storage_classes]`:
+
+```toml
+[storage_classes]
+STANDARD_IA = "local"      # a label: the data stays where STANDARD data lives
+GLACIER = "archive"        # name (or id) of a registered backend
+DEEP_ARCHIVE = "off"       # refused with InvalidStorageClass
+```
+
+Known classes: `REDUCED_REDUNDANCY`, `STANDARD_IA`, `INTELLIGENT_TIERING`,
+`ONEZONE_IA`, `GLACIER_IR`, `GLACIER`, `DEEP_ARCHIVE`. By default all of
+them are `local`, which keeps the behaviour of earlier releases (the class
+is recorded and reported, nothing moves). Unknown class names answer
+`InvalidStorageClass`; `OUTPOSTS` and `EXPRESS_ONEZONE` are no longer
+accepted. The class is reported by HeadObject/GetObject
+(`x-amz-storage-class`), ListObjects(V2), ListObjectVersions and the
+multipart listings.
+
+**Transitions** follow S3: a version moves to the coldest class that is due
+and never to a warmer one (waterfall `STANDARD` → `STANDARD_IA` →
+`INTELLIGENT_TIERING` → `ONEZONE_IA` → `GLACIER_IR` → `GLACIER` →
+`DEEP_ARCHIVE`); expiration wins when both are due. Validation rejects, as
+S3 does: `STANDARD`/`REDUCED_REDUNDANCY` as targets, two transitions to one
+class in a rule, fewer than 30 days before `STANDARD_IA`/`ONEZONE_IA`,
+colder classes that are not later (and less than 30 days spent in an
+infrequent-access class before the next one), expirations not later than
+every transition, mixed `Days`/`Date`, `Date` not at midnight UTC and
+`NewerNoncurrentVersions` outside 1–100 (`InvalidArgument`); unknown
+classes (`MalformedXML`); classes not configured here
+(`InvalidStorageClass`). Dry runs list `transition-current` /
+`transition-noncurrent` actions and report `transitioned` and
+`noncurrentTransitioned`.
+
+When the class maps to a **backend**, a transition (or a write or copy in
+that class) queues a *tier move* in the same metadata transaction. The
+tiering worker (`[portable] tiering_*`) copies the version's blobs to the
+backend, then drops the node copies of blobs that nothing else needs
+(blobs shared with objects of other classes, renditions or uploads keep
+them; residency rules can keep a blob here). Moves are idempotent and
+retried with back-off until they succeed.
+
+Differences from S3: every class is *instant retrieval* — `GLACIER` and
+`DEEP_ARCHIVE` objects are read directly (through the Smart Cache), so
+RestoreObject is neither needed nor implemented and no `x-amz-restore`
+header is returned. There is no 128 KiB minimum object size for
+transitions (use `ObjectSizeGreaterThan` to get one) and no minimum
+storage duration charge. Copying a tiered object to `STANDARD` does not
+bring its data back; use a Portable Objects `recall` migration for that.
+Changing a class's backend later leaves already-moved data where it is
+(still readable).
+
 ## Quotas
 
 Quotas are set by operators (admin API or CLI), not through S3. A write that
@@ -177,8 +233,7 @@ answers `NoSuchUpload`; `Transfer-Encoding: chunked` without
 `X-Amz-Expires` is `400` (RGW answers `403`); `PUT` in a suspended bucket
 returns `x-amz-version-id: null`; tags are returned in the order given;
 `HEAD` of a missing key answers `403` when the caller may not list the
-bucket; transitions answer `501` before date validation; a few tests rely on
-public-read ACLs.
+bucket; a few tests rely on public-read ACLs.
 
 **Client smoke tests** (`scripts/smoke-clients.sh`): AWS CLI 2.27, rclone
 1.70 and the MinIO client (2025-04) all pass: bucket create/delete,

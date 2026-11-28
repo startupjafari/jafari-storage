@@ -29,6 +29,7 @@ pub mod object;
 pub mod ports;
 pub mod reconcile;
 pub mod search;
+pub mod storage_class;
 pub mod transfer;
 pub mod types;
 

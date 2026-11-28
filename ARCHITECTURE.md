@@ -41,7 +41,7 @@ processes later without changing the core.
 | `storage-kms` | Key providers for envelope encryption: local keyring (KEKs sealed by the master key), HashiCorp Vault Transit, AWS KMS, Google Cloud KMS | core |
 | `storage-cache` | Smart Cache: L1 (memory, frequency admission) and L2 (disk copies of remote blobs, single-flight, pinned LRU) | core, engine |
 | `storage-backends` | S3-compatible client for external backends (AWS S3, R2, MinIO, another Jafari node) | core |
-| `storage-cluster` | Placement: rendezvous placement across zones, the signed internal API, `TieredBlobStore`, replication and erasure coding, rebalancing, self-healing, orphan sweeps, residency, migrations | core, engine, cache, backends, auth |
+| `storage-cluster` | Placement: rendezvous placement across zones, the signed internal API, `TieredBlobStore`, replication and erasure coding, rebalancing, self-healing, orphan sweeps, residency, migrations, storage-class tiering | core, engine, cache, backends, auth |
 | `storage-metadata` | `SqliteMetadataStore` and `PgMetadataStore`: schema, paired migrations, transactional operations, full-text index | core |
 | `storage-auth` | SigV4 (header, presigned, `aws-chunked`), sealed secrets, credential cache, policies | core |
 | `storage-s3` | S3 routing, operation handlers, XML, error mapping | core, auth, checksum |
@@ -253,6 +253,7 @@ tenants ─┬─ users ── access_keys (sealed secret, role, bucket scope)
             nodes · blob_locations (copies per node/backend) · leases
             blob_erasure (K, M, cell size) · blob_shards (shard per node)
             backends · migrations · search_documents (+ full-text index)
+            tier_moves (queued storage-class data moves, per version)
 ```
 
 * **Objects reference blobs through ordered segments.** A simple PUT has one
@@ -469,6 +470,22 @@ same planner backs dry runs (CLI and admin API), optionally at a future
 `at` time. The scan is O(versions) per pass, which is fine for standalone
 deployments; an index of due dates is planned with the PostgreSQL store.
 
+**Transitions** change a version's storage class with a compare-and-set
+(`transition_version`: the version must still be in the class the plan saw)
+and never move data themselves. Storage classes are configured
+(`[storage_classes]`, `storage_core::storage_class`): `STANDARD` is local,
+other classes are local labels, refused, or mapped to an external backend.
+For a backend class the same transaction queues a **tier move**
+(`tier_moves`, one row per version, cascading with it); writes and copies
+straight into such a class queue one in their commit. The tiering worker
+(`storage-cluster::tiering`, under a lease and a governor maintenance slot,
+bounded per pass) copies the version's blobs to the backend, drops node
+copies of blobs used only by versions of classes on that backend
+(`blob_tier_refs`; shared blobs, renditions and parts keep them), respects
+residency rules per blob, and deletes the row; failures retry with
+exponential back-off. Reads of tiered blobs go through the
+`TieredBlobStore` like migrated data, so no restore step exists.
+
 ### Integrity scrubbing
 
 Every blob carries a **health passport**: `health` (`unverified`,
@@ -620,6 +637,10 @@ integration point for the Intent engine, the media workers and indexing.
   `jafari_cluster_verified_total`, `jafari_cluster_auth_failures_total`,
   `jafari_migration_bytes_total`, `jafari_search_indexed_total`,
   `jafari_search_queries_total` (`mode`).
+* Storage-class tiers: `jafari_lifecycle_transitions_total`,
+  `jafari_tier_moves_total` (`outcome` = moved/retried),
+  `jafari_tier_bytes_total`, `jafari_tier_residency_skips_total`,
+  `jafari_tier_backlog`.
 
 ## 11. Scale-out (Stage 5)
 
@@ -714,7 +735,7 @@ cluster secret (5-minute window):
   after a grace period; copies of live blobs that need them are adopted
   instead. Backend objects without a record are removed after they were
   seen in two consecutive sweeps.
-* **Singletons.** Work only one node may do (migrations, backend sweeps)
+* **Singletons.** Work only one node may do (migrations, tier moves, backend sweeps)
   takes a lease (`leases`). GC, jobs and outbox delivery were already
   safe with several workers (atomic claims, idempotent handlers); GC
   deletes every copy of a collected blob. Start-up recovery only rolls
@@ -849,6 +870,10 @@ blob shared by buckets (deduplication) may only live where all of them
 allow. Migrations to a disallowed backend are refused (and checked per
 blob), replication only places copies on allowed nodes and trims the
 others, and setting a rule reports the copies that violate it.
+
+Lifecycle **transitions** use the same machinery per object version
+instead of per bucket: storage classes mapped to a backend get their data
+moved there by the tiering worker (see Lifecycle above).
 
 ### Search
 

@@ -131,6 +131,9 @@ pub struct CopyObjectInput {
     pub metadata: MetadataDirective,
     pub tagging: TaggingDirective,
     pub precondition: WritePrecondition,
+    /// `x-amz-storage-class` of the copy; like S3, `STANDARD` when absent
+    /// (whatever the metadata directive).
+    pub storage_class: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -161,8 +164,10 @@ impl StorageCore {
     ) -> Result<PutObjectOutput> {
         validate_object_key(&input.key)?;
         validate_attributes(&input.attributes)?;
+        self.check_storage_class(&input.attributes)?;
         validate_tags(&input.tags)?;
         let bucket = self.bucket_for(ctx, &input.bucket).await?;
+        let tier_move = self.needs_tier_move(&input.attributes);
         let intent_max = self
             .admit_intent(&ctx.tenant_id, &input.attributes, input.content_length)
             .await?;
@@ -206,6 +211,7 @@ impl StorageCore {
                 parts_count: None,
                 precondition: input.precondition.clone(),
                 completes_upload: None,
+                tier_move,
             })
             .await?;
         Ok(PutObjectOutput {
@@ -457,8 +463,15 @@ impl StorageCore {
             )
             .await?;
 
+        let storage_class = input
+            .storage_class
+            .filter(|c| c != ObjectAttributes::DEFAULT_STORAGE_CLASS);
         let same_object = source_bucket.id == bucket.id && source.key == input.key;
         if same_object
+            && storage_class
+                .as_deref()
+                .unwrap_or(ObjectAttributes::DEFAULT_STORAGE_CLASS)
+                == source.attributes.storage_class()
             && matches!(input.metadata, MetadataDirective::Copy)
             && matches!(input.tagging, TaggingDirective::Copy)
             && !bucket.versioning.exposes_version_ids()
@@ -470,13 +483,16 @@ impl StorageCore {
                     .into(),
             ));
         }
-        let attributes = match input.metadata {
+        let mut attributes = match input.metadata {
             MetadataDirective::Copy => source.attributes.clone(),
             MetadataDirective::Replace(attrs) => {
                 validate_attributes(&attrs)?;
                 *attrs
             }
         };
+        attributes.storage_class = storage_class;
+        self.check_storage_class(&attributes)?;
+        let tier_move = self.needs_tier_move(&attributes);
         let tags = match input.tagging {
             TaggingDirective::Copy => source.tags.clone(),
             TaggingDirective::Replace(tags) => {
@@ -511,6 +527,7 @@ impl StorageCore {
                 parts_count: source.parts_count,
                 precondition: input.precondition,
                 completes_upload: None,
+                tier_move,
             })
             .await?;
         Ok(CopyObjectOutput {

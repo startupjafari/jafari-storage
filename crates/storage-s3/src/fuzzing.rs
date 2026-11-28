@@ -5,6 +5,7 @@
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Uri};
 use storage_core::bucket::cors::{CorsConfiguration, CorsRule};
 use storage_core::bucket::lifecycle::LifecycleConfiguration;
+use storage_core::storage_class::StorageClasses;
 
 use crate::handlers::lifecycle::convert_rule;
 use crate::request::{Operation, Target};
@@ -40,7 +41,13 @@ pub fn xml_bodies(data: &[u8]) {
     if let Ok(document) = xml::parse::<xml::LifecycleConfigurationXml>(data) {
         let rules: Result<Vec<_>, _> = document.rules.into_iter().map(convert_rule).collect();
         if let Ok(rules) = rules {
-            let _ = LifecycleConfiguration { rules }.validate();
+            let config = LifecycleConfiguration { rules };
+            if config.validate().is_ok() {
+                // Transition targets against the default and the strictest
+                // storage-class configuration.
+                let _ = config.check_storage_classes(&StorageClasses::default());
+                let _ = config.check_storage_classes(&StorageClasses::standard_only());
+            }
         }
     }
 }

@@ -339,6 +339,46 @@ pub struct VersionBlobs {
     pub blobs: Vec<LocatedBlob>,
 }
 
+/// A lifecycle transition of one object version to a colder storage
+/// class, decided by a lifecycle pass.
+#[derive(Debug, Clone)]
+pub struct TransitionVersion {
+    pub bucket_id: BucketId,
+    pub key: String,
+    pub version_id: String,
+    /// The class the decision was based on; the change is refused when
+    /// the version is no longer in it.
+    pub from_class: String,
+    pub to_class: String,
+    /// The new class keeps its data on an external tier: queue a tier move
+    /// in the same transaction.
+    pub tier_move: bool,
+}
+
+/// A queued move of an object version's data to the tier of its storage
+/// class. Rows go with their version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TierMove {
+    pub version_seq: i64,
+    pub bucket_id: BucketId,
+    pub key: String,
+    pub version_id: String,
+    /// The class whose tier the data goes to.
+    pub storage_class: String,
+    pub attempts: u32,
+    pub last_error: Option<String>,
+    pub not_before: DateTime<Utc>,
+}
+
+/// What uses a blob, for deciding whether its node copies may go.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BlobTierRefs {
+    /// Distinct storage classes of the object versions using the blob.
+    pub classes: Vec<String>,
+    /// Renditions or multipart parts use it too.
+    pub other: bool,
+}
+
 #[async_trait]
 pub trait PlacementStore: Send + Sync + 'static {
     // ---- nodes ----------------------------------------------------------
@@ -465,4 +505,25 @@ pub trait PlacementStore: Send + Sync + 'static {
         after_seq: i64,
         limit: u32,
     ) -> Result<Vec<VersionBlobs>>;
+
+    // ---- storage-class tiers ----------------------------------------------
+    /// Apply a lifecycle transition atomically. False (and nothing changes)
+    /// when the version is gone, is a delete marker, or is no longer in
+    /// `from_class`.
+    async fn transition_version(&self, transition: &TransitionVersion) -> Result<bool>;
+    /// Queued tier moves due at `now`, oldest first.
+    async fn due_tier_moves(&self, now: DateTime<Utc>, limit: u32) -> Result<Vec<TierMove>>;
+    /// Remove a finished move, unless it meanwhile asks for another class.
+    async fn finish_tier_move(&self, version_seq: i64, storage_class: &str) -> Result<bool>;
+    /// Record a failed attempt; the move is due again at `retry_at`.
+    async fn retry_tier_move(
+        &self,
+        version_seq: i64,
+        storage_class: &str,
+        error: &str,
+        retry_at: DateTime<Utc>,
+    ) -> Result<()>;
+    /// Queued tier moves (due or waiting for a retry).
+    async fn tier_backlog(&self) -> Result<u64>;
+    async fn blob_tier_refs(&self, blob_id: &BlobId) -> Result<BlobTierRefs>;
 }

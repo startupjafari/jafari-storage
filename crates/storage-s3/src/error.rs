@@ -176,6 +176,11 @@ impl From<StorageError> for S3Error {
             E::MetadataTooLarge => Self::new(StatusCode::BAD_REQUEST, "MetadataTooLarge", msg),
             E::InvalidTag(_) => Self::new(StatusCode::BAD_REQUEST, "InvalidTag", msg),
             E::MalformedXml(_) => Self::malformed_xml(msg),
+            E::InvalidStorageClass(_) => Self::new(
+                StatusCode::BAD_REQUEST,
+                "InvalidStorageClass",
+                "The storage class you specified is not valid",
+            ),
             E::EntityTooLarge { max } => Self::new(StatusCode::BAD_REQUEST, "EntityTooLarge", msg)
                 .field("MaxSizeAllowed", max.to_string()),
             E::EntityTooSmall => Self::new(StatusCode::BAD_REQUEST, "EntityTooSmall", msg),

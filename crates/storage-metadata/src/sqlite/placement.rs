@@ -8,9 +8,10 @@ use sqlx::sqlite::SqliteRow;
 use sqlx::{AssertSqlSafe, Row};
 use storage_core::errors::{Result, StorageError};
 use storage_core::ports::{
-    BackendRecord, BlobLocation, ErasureBlob, ErasureLayout, LocatedBlob, Location, LocationState,
-    LocationUsage, MigrationMode, MigrationProgress, MigrationRecord, MigrationState, NodeInfo,
-    NodeState, PlacementStore, ShardCandidate, ShardLocation, VersionBlobs,
+    BackendRecord, BlobLocation, BlobTierRefs, ErasureBlob, ErasureLayout, LocatedBlob, Location,
+    LocationState, LocationUsage, MigrationMode, MigrationProgress, MigrationRecord, MigrationState,
+    NodeInfo, NodeState, PlacementStore, ShardCandidate, ShardLocation, TierMove, TransitionVersion,
+    VersionBlobs,
 };
 use storage_core::types::{BlobId, BlobRecord, BucketId, TenantId};
 
@@ -700,4 +701,163 @@ impl PlacementStore for SqliteMetadataStore {
         }
         Ok(out)
     }
+
+    // ---- storage-class tiers ----------------------------------------------
+
+    async fn transition_version(&self, t: &TransitionVersion) -> Result<bool> {
+        let mut tx = self.begin().await?;
+        let seq: Option<i64> = sqlx::query_scalar(
+            "UPDATE object_versions SET storage_class = ?
+             WHERE bucket_id = ? AND object_key = ? AND version_id = ?
+               AND is_delete_marker = 0 AND storage_class = ?
+             RETURNING seq",
+        )
+        .bind(&t.to_class)
+        .bind(t.bucket_id.as_str())
+        .bind(&t.key)
+        .bind(&t.version_id)
+        .bind(&t.from_class)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        let Some(seq) = seq else {
+            return Ok(false);
+        };
+        if t.tier_move {
+            queue_tier_move(&mut tx, seq, &t.to_class, now_ms()).await?;
+        } else {
+            // A move towards the previous class is obsolete.
+            sqlx::query("DELETE FROM tier_moves WHERE version_seq = ?")
+                .bind(seq)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+        }
+        tx.commit().await.map_err(db)?;
+        Ok(true)
+    }
+
+    async fn due_tier_moves(&self, now: DateTime<Utc>, limit: u32) -> Result<Vec<TierMove>> {
+        let rows = sqlx::query(
+            "SELECT m.version_seq, m.storage_class, m.attempts, m.not_before, m.last_error,
+                    v.bucket_id, v.object_key, v.version_id
+             FROM tier_moves m JOIN object_versions v ON v.seq = m.version_seq
+             WHERE m.not_before <= ?
+             ORDER BY m.not_before, m.version_seq LIMIT ?",
+        )
+        .bind(now.timestamp_millis())
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?;
+        rows.iter()
+            .map(|row| {
+                Ok(TierMove {
+                    version_seq: col(row, "version_seq")?,
+                    bucket_id: BucketId::from_raw(col::<String>(row, "bucket_id")?),
+                    key: col(row, "object_key")?,
+                    version_id: col(row, "version_id")?,
+                    storage_class: col(row, "storage_class")?,
+                    attempts: col::<i64>(row, "attempts")? as u32,
+                    last_error: col(row, "last_error")?,
+                    not_before: ts(col(row, "not_before")?),
+                })
+            })
+            .collect()
+    }
+
+    async fn finish_tier_move(&self, version_seq: i64, storage_class: &str) -> Result<bool> {
+        let done =
+            sqlx::query("DELETE FROM tier_moves WHERE version_seq = ? AND storage_class = ?")
+                .bind(version_seq)
+                .bind(storage_class)
+                .execute(&self.writer)
+                .await
+                .map_err(db)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn retry_tier_move(
+        &self,
+        version_seq: i64,
+        storage_class: &str,
+        error: &str,
+        retry_at: DateTime<Utc>,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE tier_moves SET attempts = attempts + 1, last_error = ?, not_before = ?
+             WHERE version_seq = ? AND storage_class = ?",
+        )
+        .bind(truncate_error(error))
+        .bind(retry_at.timestamp_millis())
+        .bind(version_seq)
+        .bind(storage_class)
+        .execute(&self.writer)
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+
+    async fn tier_backlog(&self) -> Result<u64> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tier_moves")
+            .fetch_one(&self.reader)
+            .await
+            .map_err(db)?;
+        Ok(count as u64)
+    }
+
+    async fn blob_tier_refs(&self, blob_id: &BlobId) -> Result<BlobTierRefs> {
+        let classes: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT v.storage_class FROM version_segments s
+               JOIN object_versions v ON v.seq = s.version_seq
+             WHERE s.blob_id = ? ORDER BY v.storage_class",
+        )
+        .bind(blob_id.as_str())
+        .fetch_all(&self.reader)
+        .await
+        .map_err(db)?;
+        let other: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM object_variants WHERE blob_id = ?)
+                 OR EXISTS (SELECT 1 FROM multipart_parts WHERE blob_id = ?)",
+        )
+        .bind(blob_id.as_str())
+        .bind(blob_id.as_str())
+        .fetch_one(&self.reader)
+        .await
+        .map_err(db)?;
+        Ok(BlobTierRefs { classes, other })
+    }
+}
+
+/// Last errors are kept short.
+fn truncate_error(error: &str) -> &str {
+    match error.char_indices().nth(500) {
+        Some((at, _)) => &error[..at],
+        None => error,
+    }
+}
+
+/// Queue (or re-target) the tier move of a version, inside the caller's
+/// transaction.
+pub(super) async fn queue_tier_move(
+    tx: &mut super::Tx,
+    version_seq: i64,
+    storage_class: &str,
+    now: i64,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO tier_moves (version_seq, storage_class, attempts, not_before, last_error,
+                                 created_at)
+         VALUES (?, ?, 0, ?, NULL, ?)
+         ON CONFLICT (version_seq) DO UPDATE SET storage_class = excluded.storage_class,
+             attempts = 0, not_before = excluded.not_before, last_error = NULL",
+    )
+    .bind(version_seq)
+    .bind(storage_class)
+    .bind(now)
+    .bind(now)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
 }

@@ -206,6 +206,7 @@ impl StorageCore {
     ) -> Result<(Bucket, MultipartUpload)> {
         validate_object_key(&input.key)?;
         validate_attributes(&input.attributes)?;
+        self.check_storage_class(&input.attributes)?;
         validate_tags(&input.tags)?;
         let bucket = self.bucket_for(ctx, &input.bucket).await?;
         self.admit_intent(&ctx.tenant_id, &input.attributes, None)
@@ -523,6 +524,7 @@ impl StorageCore {
             }
         }
 
+        let tier_move = self.needs_tier_move(&upload.attributes);
         let committed = self
             .meta
             .commit_version(CommitVersion {
@@ -543,6 +545,7 @@ impl StorageCore {
                 parts_count: Some(chosen.len() as u32),
                 precondition: input.precondition,
                 completes_upload: Some(input.upload_id),
+                tier_move,
             })
             .await?;
         Ok(CompleteUploadOutput {

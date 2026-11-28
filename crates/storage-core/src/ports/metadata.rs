@@ -94,6 +94,9 @@ pub struct CommitVersion {
     pub precondition: WritePrecondition,
     /// Multipart upload consumed by this commit (its parts are released).
     pub completes_upload: Option<String>,
+    /// The storage class keeps its data on an external tier: queue a tier
+    /// move for the new version in the same transaction.
+    pub tier_move: bool,
 }
 
 #[derive(Debug, Clone)]

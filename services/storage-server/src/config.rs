@@ -57,6 +57,9 @@ pub struct Config {
     pub cache: CacheConfig,
     pub search: SearchSection,
     pub portable: PortableConfig,
+    /// S3 storage classes accepted besides `STANDARD` and where their data
+    /// lives: `"local"`, `"off"` or the name of a registered backend.
+    pub storage_classes: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -628,6 +631,7 @@ impl Default for Config {
             cache: CacheConfig::default(),
             search: SearchSection::default(),
             portable: PortableConfig::default(),
+            storage_classes: scale::default_storage_classes(),
         }
     }
 }

@@ -234,7 +234,7 @@ async fn shards_readable(
     Ok(healthy.len() >= usize::from(layout.data_shards))
 }
 
-async fn drop_node_copy(
+pub(crate) async fn drop_node_copy(
     store: &TieredBlobStore,
     blob: &storage_core::types::BlobId,
     node: &Location,

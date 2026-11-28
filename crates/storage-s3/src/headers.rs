@@ -14,19 +14,6 @@ use crate::error::S3Error;
 use crate::request::Query;
 use crate::xml::{http_date, quoted_etag};
 
-const STORAGE_CLASSES: &[&str] = &[
-    "STANDARD",
-    "REDUCED_REDUNDANCY",
-    "STANDARD_IA",
-    "ONEZONE_IA",
-    "INTELLIGENT_TIERING",
-    "GLACIER",
-    "DEEP_ARCHIVE",
-    "GLACIER_IR",
-    "OUTPOSTS",
-    "EXPRESS_ONEZONE",
-];
-
 /// Request headers that would make us promise something we do not do yet.
 /// Refusing them is safer than silently ignoring them.
 const UNSUPPORTED_WRITE_HEADERS: &[(&str, &str)] = &[
@@ -74,6 +61,20 @@ fn validate_intent(intent: &str) -> Result<(), S3Error> {
     }
 }
 
+/// `x-amz-storage-class`, when it names a storage class Jafari knows
+/// (whether this node accepts it is the core's decision).
+pub fn storage_class(headers: &HeaderMap) -> Result<Option<String>, S3Error> {
+    match header_str(headers, "x-amz-storage-class") {
+        Some(class) if storage_core::storage_class::is_known(class) => Ok(Some(class.to_owned())),
+        Some(_) => Err(S3Error::new(
+            http::StatusCode::BAD_REQUEST,
+            "InvalidStorageClass",
+            "The storage class you specified is not valid",
+        )),
+        None => Ok(None),
+    }
+}
+
 /// Collect the attributes persisted with an object from request headers.
 pub fn object_attributes(headers: &HeaderMap) -> Result<ObjectAttributes, S3Error> {
     let mut user_metadata = BTreeMap::new();
@@ -91,17 +92,7 @@ pub fn object_attributes(headers: &HeaderMap) -> Result<ObjectAttributes, S3Erro
             .collect();
         (!kept.is_empty()).then(|| kept.join(", "))
     });
-    let storage_class = match header_str(headers, "x-amz-storage-class") {
-        Some(class) if STORAGE_CLASSES.contains(&class) => Some(class.to_owned()),
-        Some(_) => {
-            return Err(S3Error::new(
-                http::StatusCode::BAD_REQUEST,
-                "InvalidStorageClass",
-                "The storage class you specified is not valid",
-            ));
-        }
-        None => None,
-    };
+    let storage_class = storage_class(headers)?;
     let intent = header_str(headers, "x-jafari-intent").map(str::to_owned);
     if let Some(intent) = &intent {
         validate_intent(intent)?;

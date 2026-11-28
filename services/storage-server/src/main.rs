@@ -330,12 +330,15 @@ async fn execute(command: Command, config: Config) -> anyhow::Result<ExitCode> {
                     println!("{}", serde_json::to_string(action)?);
                 }
                 println!(
-                    "dry run for {bucket} at {}: {} expire, {} noncurrent, {} delete markers, {} uploads{}",
+                    "dry run for {bucket} at {}: {} expire, {} noncurrent, {} delete markers, {} uploads, \
+                     {} transitions, {} noncurrent transitions{}",
                     now.to_rfc3339(),
                     report.expired,
                     report.noncurrent_deleted,
                     report.delete_markers_removed,
                     report.uploads_aborted,
+                    report.transitioned,
+                    report.noncurrent_transitioned,
                     if report.truncated { " (truncated)" } else { "" }
                 );
             }

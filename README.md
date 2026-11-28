@@ -58,7 +58,8 @@ delivery, delta transfer), within the limits of the hardware it runs on
 * **Portable Objects:** move or copy a bucket's data to S3, Cloudflare R2,
   MinIO or another Jafari node and back, resumably and with rollback, under
   per-bucket residency rules — backends only ever see stored (encrypted)
-  bytes.
+  bytes. S3 lifecycle transitions move objects to storage classes mapped
+  to such backends, and they stay readable without a restore.
 * **Search:** full-text search over keys, metadata, tags and text content,
   plus semantic and hybrid search with local embeddings.
 * **Web console** for operators (buckets and objects, keys, intents and
