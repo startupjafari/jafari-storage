@@ -1,0 +1,66 @@
+# Data plane: S3 + JTP.
+apiVersion: v1
+kind: Service
+metadata:
+  name: jafari-storage
+  labels:
+    app.kubernetes.io/name: jafari-storage
+    app.kubernetes.io/instance: jafari-storage
+    app.kubernetes.io/component: storage
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: jafari-storage
+    app.kubernetes.io/instance: jafari-storage
+    app.kubernetes.io/component: storage
+  ports:
+    - name: s3
+      port: 9000
+      targetPort: s3
+      protocol: TCP
+---
+# Control plane: /health, /metrics, /admin/v1, /console. Keep it private.
+apiVersion: v1
+kind: Service
+metadata:
+  name: jafari-storage-admin
+  labels:
+    app.kubernetes.io/name: jafari-storage
+    app.kubernetes.io/instance: jafari-storage
+    app.kubernetes.io/component: storage
+    app.kubernetes.io/service: admin
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: jafari-storage
+    app.kubernetes.io/instance: jafari-storage
+    app.kubernetes.io/component: storage
+  ports:
+    - name: admin
+      port: 9001
+      targetPort: admin
+      protocol: TCP
+---
+# Governing Service of the StatefulSet (stable pod DNS name).
+apiVersion: v1
+kind: Service
+metadata:
+  name: jafari-storage-headless
+  labels:
+    app.kubernetes.io/name: jafari-storage
+    app.kubernetes.io/instance: jafari-storage
+    app.kubernetes.io/component: storage
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: jafari-storage
+    app.kubernetes.io/instance: jafari-storage
+    app.kubernetes.io/component: storage
+  ports:
+    - name: s3
+      port: 9000
+      targetPort: s3
+    - name: admin
+      port: 9001
+      targetPort: admin

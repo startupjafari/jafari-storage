@@ -1,0 +1,33 @@
+# Jafari Storage — one standalone node (SQLite metadata) as plain manifests.
+#
+#   # edit secret.yaml first (placeholder credentials!)
+#   kubectl apply -k deployments/kubernetes
+#
+# For clusters, TLS, Ingress, tracing and monitoring use the Helm chart in
+# deployments/helm/jafari-storage.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: jafari-storage
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: jafari-storage
+    includeSelectors: false
+
+resources:
+  - namespace.yaml
+  - secret.yaml
+  - services.yaml
+  - statefulset.yaml
+
+# config.toml becomes a ConfigMap whose name carries a content hash, so
+# editing it rolls the pod.
+configMapGenerator:
+  - name: jafari-storage-config
+    files:
+      - config.toml
+
+images:
+  - name: ghcr.io/startupjafari/jafari-storage
+    newTag: "0.1.0"

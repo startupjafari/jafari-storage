@@ -68,6 +68,32 @@ commands; when changing the chunker, regenerate `sdks/cdc-vectors.json`
 with `cargo test -p jafari-sdk -- --ignored write_vectors` and run every
 SDK's tests.
 
+### Helm chart and Kubernetes manifests
+
+`deployments/helm/jafari-storage` is the Helm chart,
+`deployments/kubernetes` a plain kustomize base for one node. With
+[helm](https://helm.sh) (3.x or 4.x) and
+[kubeconform](https://github.com/yannh/kubeconform) on `PATH` (plus
+`kubectl` or `kustomize` for the plain manifests):
+
+```bash
+scripts/helm-check.sh                       # what CI runs (job "helm")
+helm lint --strict deployments/helm/jafari-storage -f deployments/helm/jafari-storage/ci/cluster-values.yaml
+helm template storage deployments/helm/jafari-storage -f deployments/helm/jafari-storage/ci/tracing-values.yaml \
+  -s templates/configmap.yaml               # inspect the rendered config.toml
+```
+
+`scripts/helm-check.sh` lints and renders the defaults and every
+`deployments/helm/jafari-storage/ci/*-values.yaml`, validates the output
+with `kubeconform -strict` (the ServiceMonitor against the CRDs catalog),
+checks that invalid combinations (replicaCount > 1 without clustering,
+clustering without PostgreSQL, ...) fail with their message, and validates
+`kubectl kustomize deployments/kubernetes`. The chart renders `config.toml`
+from `values.config`, whose keys mirror `config/default.toml`: when you add,
+rename or remove a config key, check the chart's `values.yaml`,
+`values.schema.json` and the managed/secret key lists in
+`templates/_helpers.tpl` (the server rejects unknown keys).
+
 ## Where things live
 
 | Change | Crate |
@@ -103,7 +129,9 @@ Migrations are append-only: never edit a migration that has been released.
 
 1. Bump `version` in `[workspace.package]` (`Cargo.toml`), the `VERSION` default
    in `deployments/docker/Dockerfile` and the image tag in
-   `deployments/compose/docker-compose.yml`; move the `[Unreleased]` notes in
+   `deployments/compose/docker-compose.yml`, `appVersion` (and `version`) in
+   `deployments/helm/jafari-storage/Chart.yaml` and the image tags in
+   `deployments/kubernetes/`; move the `[Unreleased]` notes in
    `CHANGELOG.md` under the new version with the date.
 2. Run what CI runs: `cargo fmt --all --check`,
    `cargo clippy --workspace --all-targets --locked -- -D warnings`,

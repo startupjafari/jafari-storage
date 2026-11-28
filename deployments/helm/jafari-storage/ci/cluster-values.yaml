@@ -1,0 +1,37 @@
+# Three-node cluster on an external PostgreSQL, secrets from an existing
+# Secret (admin token, master key, cluster secret, PostgreSQL URL, ...).
+replicaCount: 3
+cluster:
+  enabled: true
+config:
+  metadata:
+    backend: postgres
+    postgres_max_connections: 32
+  cluster:
+    zone: zone-a
+    replicas: 2
+    write_quorum: 2
+secrets:
+  existingSecret: jafari-storage-credentials
+  keys:
+    postgresUrl: database-url
+persistence:
+  storageClass: fast-ssd
+  size: 200Gi
+  retentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: DoNotSchedule
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: jafari-storage
+        app.kubernetes.io/instance: "{{ .Release.Name }}"
+resources:
+  requests:
+    cpu: "1"
+    memory: 2Gi
+  limits:
+    memory: 6Gi

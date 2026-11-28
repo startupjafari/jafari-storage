@@ -1,0 +1,25 @@
+# Jafari Storage — standalone node in Kubernetes (mounted at
+# /etc/jafari/config.toml). Every key: config/default.toml. Secrets come from
+# the jafari-storage-credentials Secret as JAFARI_* environment variables.
+
+[server]
+listen = "0.0.0.0:9000"
+region = "us-east-1"
+shutdown_grace_secs = 30
+
+[admin]
+# Bind all interfaces inside the pod; the admin Service stays ClusterIP.
+listen = "0.0.0.0:9001"
+console_dir = "/usr/share/jafari-storage/console"
+
+[storage]
+data_dir = "/var/lib/jafari/data"
+durability = "strict"
+min_free_bytes = 2147483648
+
+[metadata]
+backend = "sqlite"
+
+[logging]
+level = "info"
+format = "json"

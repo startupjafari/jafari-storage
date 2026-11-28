@@ -1,0 +1,67 @@
+# TLS on the data and admin planes (cert-manager Secrets), Ingress for S3 and
+# the console, ServiceMonitor, NetworkPolicy and no persistence.
+persistence:
+  enabled: false
+  emptyDir:
+    sizeLimit: 20Gi
+tls:
+  server:
+    enabled: true
+    secretName: s3-example-com-tls
+  admin:
+    enabled: true
+    secretName: storage-admin-tls
+config:
+  server:
+    trust_forwarded_for: true
+  extra: |
+    [limits]
+    per_key_requests_per_second = 200
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+    nginx.ingress.kubernetes.io/backend-protocol: HTTPS
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+  hosts:
+    - host: s3.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: s3-example-com-ingress-tls
+      hosts: [s3.example.com]
+adminIngress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/backend-protocol: HTTPS
+    nginx.ingress.kubernetes.io/whitelist-source-range: 10.0.0.0/8
+  hosts:
+    - host: storage-admin.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+metrics:
+  serviceMonitor:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack
+    interval: 15s
+networkPolicy:
+  enabled: true
+  admin:
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: monitoring
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress-nginx
+service:
+  type: LoadBalancer
+  loadBalancerSourceRanges: [203.0.113.0/24]
+  externalTrafficPolicy: Local

@@ -68,7 +68,7 @@ delivery, delta transfer), within the limits of the hardware it runs on
   clients.
 * **Operations:** Prometheus metrics, health probes, an admin API, GC with a
   grace period, expiry of abandoned uploads, online metadata backup, graceful
-  shutdown, a data-directory lock, Docker and systemd units.
+  shutdown, a data-directory lock, Docker and systemd units, a Helm chart.
 
 ## Quick start
 
@@ -140,6 +140,22 @@ See each SDK's README in [sdks/](sdks/).
 cp .env.example .env    # set real secrets
 docker compose -f deployments/compose/docker-compose.yml --env-file .env up -d
 ```
+
+### Kubernetes
+
+The Helm chart in [deployments/helm/jafari-storage](deployments/helm/jafari-storage/README.md)
+runs one standalone node by default, or a cluster of nodes sharing an
+external PostgreSQL (`cluster.enabled=true`), with optional TLS
+(cert-manager Secrets), Ingress, OpenTelemetry tracing, ServiceMonitor,
+NetworkPolicy and `helm test`:
+
+```bash
+helm install storage deployments/helm/jafari-storage --namespace storage --create-namespace
+helm test storage -n storage
+```
+
+A minimal kustomize base for a single node is in
+[deployments/kubernetes](deployments/kubernetes/README.md).
 
 ## CLI
 

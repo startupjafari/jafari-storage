@@ -1,0 +1,21 @@
+apiVersion: v2
+name: jafari-storage
+description: >-
+  Jafari Storage, a self-hosted S3-compatible object store, as a single
+  standalone node (SQLite) or a cluster of nodes sharing an external
+  PostgreSQL metadata store.
+type: application
+# Chart version (bump on every chart change) and the server version it deploys.
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.25.0-0"
+home: https://github.com/startupjafari/jafari-storage
+sources:
+  - https://github.com/startupjafari/jafari-storage
+keywords:
+  - s3
+  - object-storage
+  - storage
+maintainers:
+  - name: startupjafari
+    url: https://github.com/startupjafari
