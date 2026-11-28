@@ -165,6 +165,23 @@ async fn three_nodes_replicate_fail_over_and_collect() {
     .await;
     assert_eq!(cluster["enabled"], true);
     assert_eq!(cluster["nodes"].as_array().unwrap().len(), 3);
+    // Every class replicated: nothing to transcode.
+    let transcoding = json_of(
+        reqwest::Client::new()
+            .get(format!("{}/admin/v1/cluster/transcoding", c.admin))
+            .bearer_auth(ADMIN_TOKEN)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(transcoding["cluster"], true);
+    assert_eq!(transcoding["status"]["enabled"], true);
+    assert_eq!(transcoding["status"]["paused"], false);
+    assert_eq!(transcoding["policies"]["default"], "replicas");
+    if let Some(last) = transcoding["status"]["last"].as_object() {
+        assert_eq!(last["pending"], serde_json::json!([]));
+    }
     let info = json_of(
         reqwest::get(format!("{}/jtp/v1/capabilities", b.endpoint))
             .await

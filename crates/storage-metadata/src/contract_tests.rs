@@ -394,6 +394,7 @@ contract_tests!(
     concurrent_writers_keep_invariants,
     placement_registry,
     erasure_registry,
+    layout_switches_are_atomic,
     leases_have_one_holder_under_contention,
     full_text_and_vectors,
     vector_index_follows_the_store,
@@ -2321,6 +2322,241 @@ async fn erasure_registry(backend: Backend) {
         .unwrap();
     assert!(store.blob_shards(&coded).await.unwrap().is_empty());
     assert_eq!(store.erasure_layout(&coded).await.unwrap(), None);
+}
+
+/// The transcoder's view of blobs (who uses them, in which class) and its
+/// two layout switches, each all or nothing.
+async fn layout_switches_are_atomic(backend: Backend) {
+    use std::time::Duration as StdDuration;
+    use storage_core::ports::{ErasureLayout, LayoutCandidate, Location, LocationState};
+
+    let f = fixture(&backend).await;
+    let store = f.store.as_ref();
+
+    // A blob shared by a STANDARD and a STANDARD_IA version (dedup), a
+    // multipart part of a GLACIER_IR upload, a rendition.
+    let (shared, _) = f.put("plain").await;
+    let mut ia = f.commit("ia", vec![SegmentSource::Existing(shared.clone())]);
+    ia.attributes.storage_class = Some("STANDARD_IA".into());
+    f.store.commit_version(ia).await.unwrap();
+    let upload = MultipartUpload {
+        upload_id: "up-t".into(),
+        tenant_id: f.tenant.clone(),
+        bucket_id: f.bucket.id.clone(),
+        owner_id: f.bucket.owner_id.clone(),
+        key: "big".into(),
+        attributes: ObjectAttributes {
+            storage_class: Some("GLACIER_IR".into()),
+            ..ObjectAttributes::default()
+        },
+        tags: vec![],
+        checksum_algorithm: None,
+        initiated: Utc::now(),
+    };
+    f.store.insert_upload(&upload).await.unwrap();
+    let part = f.pending_blob().await;
+    f.store
+        .attach_part(AttachPart {
+            upload_id: "up-t".into(),
+            part_number: 1,
+            blob: Some(SegmentSource::Pending(part.clone())),
+            size: 10,
+            etag: "e1".into(),
+            blake3: "00".into(),
+            checksum: None,
+        })
+        .await
+        .unwrap();
+    let (photo, _) = f.put("photo").await;
+    let version = f
+        .store
+        .get_version(&f.bucket.id, "photo", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let rendition = f.pending_blob().await;
+    let variant = VariantRecord {
+        version_seq: version.seq,
+        name: "w320".into(),
+        content_type: "image/webp".into(),
+        format: "webp".into(),
+        width: Some(320),
+        height: Some(240),
+        etag: "e".into(),
+        policy_version: 0,
+        created_at: Utc::now(),
+        segment: storage_core::types::Segment {
+            blob_id: rendition.clone(),
+            size: 10,
+            blake3: "00".into(),
+            health: BlobHealthState::Unverified,
+            format: Default::default(),
+            key: None,
+        },
+    };
+    assert!(f.store.commit_variant(&variant).await.unwrap());
+
+    let all = store.layout_candidates(None, 100).await.unwrap();
+    let find =
+        |id: &BlobId| -> LayoutCandidate { all.iter().find(|c| &c.blob.id == id).unwrap().clone() };
+    let c = find(&shared);
+    assert_eq!(c.classes, ["STANDARD", "STANDARD_IA"]);
+    assert!(!c.renditions);
+    assert_eq!((c.layout, c.node_copies, c.stored_size), (None, 0, 10));
+    assert_eq!(find(&part).classes, ["GLACIER_IR"]);
+    assert_eq!(find(&photo).classes, ["STANDARD"]);
+    let r = find(&rendition);
+    assert!(r.classes.is_empty() && r.renditions);
+    // Paged by id.
+    let first = store.layout_candidates(None, 2).await.unwrap();
+    assert_eq!(first.len(), 2);
+    let rest = store
+        .layout_candidates(Some(&first[1].blob.id), 100)
+        .await
+        .unwrap();
+    assert_eq!(first.len() + rest.len(), all.len());
+    assert!(all.windows(2).all(|w| w[0].blob.id < w[1].blob.id));
+
+    // Copies → shards: only with the layout recorded and every shard
+    // healthy on a node.
+    let (n1, n2, n3) = (
+        Location::Node("n1".into()),
+        Location::Node("n2".into()),
+        Location::Node("n3".into()),
+    );
+    let archive = Location::Backend("bk1".into());
+    for l in [&n1, &n2, &archive] {
+        store
+            .put_location(&shared, l, LocationState::Ok)
+            .await
+            .unwrap();
+    }
+    let layout = ErasureLayout {
+        data_shards: 2,
+        parity_shards: 1,
+        cell_size: 1024,
+        stored_size: 10,
+    };
+    assert_eq!(
+        store.switch_to_shards(&shared, &layout).await.unwrap(),
+        None
+    );
+    store.put_erasure_layout(&shared, &layout).await.unwrap();
+    for (shard, at, state) in [
+        (0, &n1, LocationState::Ok),
+        (1, &n2, LocationState::Ok),
+        (2, &n3, LocationState::Damaged),
+    ] {
+        store.put_shard(&shared, shard, at, state).await.unwrap();
+    }
+    let c = store
+        .layout_candidates(None, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|c| c.blob.id == shared)
+        .unwrap();
+    assert_eq!((c.layout, c.node_copies), (Some(layout), 2), "hybrid");
+    assert_eq!(
+        store.switch_to_shards(&shared, &layout).await.unwrap(),
+        None,
+        "shard 2 is damaged"
+    );
+    store
+        .put_shard(&shared, 2, &n3, LocationState::Ok)
+        .await
+        .unwrap();
+    let other = ErasureLayout {
+        parity_shards: 2,
+        ..layout
+    };
+    assert_eq!(store.switch_to_shards(&shared, &other).await.unwrap(), None);
+    assert_eq!(store.blob_locations(&shared).await.unwrap().len(), 3);
+    let mut removed = store
+        .switch_to_shards(&shared, &layout)
+        .await
+        .unwrap()
+        .unwrap();
+    removed.sort();
+    assert_eq!(removed, [n1.clone(), n2.clone()]);
+    let left: Vec<Location> = store
+        .blob_locations(&shared)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|l| l.location)
+        .collect();
+    assert_eq!(left, std::slice::from_ref(&archive), "backend copies stay");
+    assert_eq!(
+        store.switch_to_shards(&shared, &layout).await.unwrap(),
+        Some(vec![]),
+        "idempotent"
+    );
+
+    // Shards → copies: only with enough healthy node copies.
+    assert!(
+        store
+            .switch_to_copies(&shared, &layout, 1)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    store
+        .put_location(&shared, &n1, LocationState::Ok)
+        .await
+        .unwrap();
+    store
+        .put_location(&shared, &n2, LocationState::Damaged)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .switch_to_copies(&shared, &layout, 2)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .switch_to_copies(&shared, &other, 1)
+            .await
+            .unwrap()
+            .is_none(),
+        "another layout"
+    );
+    assert_eq!(store.blob_shards(&shared).await.unwrap().len(), 3);
+    store
+        .put_location(&shared, &n2, LocationState::Ok)
+        .await
+        .unwrap();
+    let dropped = store
+        .switch_to_copies(&shared, &layout, 2)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut held: Vec<(u16, Location)> =
+        dropped.into_iter().map(|s| (s.shard, s.location)).collect();
+    held.sort();
+    assert_eq!(held, [(0, n1.clone()), (1, n2.clone()), (2, n3.clone())]);
+    assert_eq!(store.erasure_layout(&shared).await.unwrap(), None);
+    assert!(store.blob_shards(&shared).await.unwrap().is_empty());
+    assert_eq!(store.blob_locations(&shared).await.unwrap().len(), 3);
+    assert!(
+        store
+            .switch_to_copies(&shared, &layout, 1)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Per-blob leases are given back, so they do not accumulate.
+    let ttl = StdDuration::from_secs(60);
+    assert!(store.try_lease("transcode:x", "a", ttl).await.unwrap());
+    assert!(!store.try_lease("transcode:x", "b", ttl).await.unwrap());
+    assert!(!store.release_lease("transcode:x", "b").await.unwrap());
+    assert!(store.release_lease("transcode:x", "a").await.unwrap());
+    assert!(!store.release_lease("transcode:x", "a").await.unwrap());
+    assert!(store.try_lease("transcode:x", "b", ttl).await.unwrap());
 }
 
 /// Nodes racing for one lease: exactly one holds it.

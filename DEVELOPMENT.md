@@ -65,6 +65,11 @@ no PostgreSQL. `crates/storage-cluster/tests/erasure.rs` does the same for
 erasure coding (`ec:4+2` over eight nodes in four zones: degraded and
 range reads, corrupt shards, repair, draining, write quorum) on SQLite,
 and again on PostgreSQL when `JAFARI_TEST_POSTGRES_URL` is set.
+`crates/storage-cluster/tests/transcode.rs` changes durability policies
+under existing blobs (replicas ⇄ `ec:4+2`, `ec:4+2` → `ec:6+3`, shared
+blobs, small blobs), with a shard target failing, a crash before the
+switch (`TranscodeOptions::stop_before_switch`), a restart and a node
+loss in between, on both backends the same way.
 
 ### Console
 

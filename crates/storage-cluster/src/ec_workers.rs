@@ -36,6 +36,9 @@ pub struct ErasureReport {
     pub degraded: u64,
     /// Blobs with fewer than `K` readable shards.
     pub unavailable: u64,
+    /// Blobs that also have full copies (a transcoding step in progress):
+    /// incomplete shards are the transcoder's to finish, not repairs.
+    pub transcoding: u64,
     pub errors: u64,
     /// Where the next pass continues (`None`: the pass reached the end).
     pub next: Option<BlobId>,
@@ -50,6 +53,17 @@ fn candidates(nodes: &[NodeInfo]) -> Vec<Candidate<'_>> {
             weight: n.weight,
         })
         .collect()
+}
+
+/// The blob also has a healthy full copy on a node: a transcoding step
+/// is between its two halves and the copies serve reads.
+async fn has_copies(store: &TieredBlobStore, blob: &BlobId) -> Result<bool> {
+    Ok(store
+        .meta()
+        .blob_locations(blob)
+        .await?
+        .iter()
+        .any(|l| l.location.is_node() && l.state == LocationState::Ok))
 }
 
 fn holder(store: &TieredBlobStore, node: &NodeInfo) -> Holder {
@@ -115,7 +129,11 @@ pub async fn erasure_pass(
             .first()
             .map(|c| c.id.to_owned())
         else {
-            report.unavailable += 1;
+            if has_copies(store, &blob.id).await? {
+                report.transcoding += 1;
+            } else {
+                report.unavailable += 1;
+            }
             continue;
         };
         if coordinator != me {
@@ -123,6 +141,10 @@ pub async fn erasure_pass(
         }
         report.coordinated += 1;
         let readable: HashSet<u16> = healthy.iter().map(|(s, _)| *s).collect();
+        if readable.len() < usize::from(layout.data_shards) && has_copies(store, &blob.id).await? {
+            report.transcoding += 1;
+            continue;
+        }
         if readable.len() < usize::from(layout.data_shards) {
             tracing::error!(blob = %blob.id, readable = readable.len(),
                 "erasure-coded blob has too few healthy shards to rebuild");
@@ -144,6 +166,10 @@ pub async fn erasure_pass(
                 *slot = Some(node.id.clone());
                 busy.push(node.id.clone());
             }
+        }
+        if kept.iter().any(Option::is_none) && has_copies(store, &blob.id).await? {
+            report.transcoding += 1;
+            continue;
         }
         let mut zone_load: HashMap<String, usize> = HashMap::new();
         for id in kept.iter().flatten() {
@@ -324,7 +350,11 @@ pub async fn verify_shards_pass(
                     .filter(|s| s.state == LocationState::Ok)
                     .map(|s| s.shard)
                     .collect();
-                if healthy.len() < usize::from(c.layout.data_shards) {
+                // Full copies (a transcoding step in progress) keep the
+                // blob healthy.
+                if healthy.len() < usize::from(c.layout.data_shards)
+                    && !has_copies(store, &c.blob.id).await?
+                {
                     let state = if health == ShardHealth::Missing {
                         BlobHealthState::Missing
                     } else {

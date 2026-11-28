@@ -186,6 +186,25 @@ pub struct ErasureBlob {
     pub shards: Vec<ShardLocation>,
 }
 
+/// What decides the durability layout a blob should have (the
+/// transcoder's view of one blob).
+#[derive(Debug, Clone)]
+pub struct LayoutCandidate {
+    pub blob: BlobRecord,
+    /// Bytes as stored (after compression and encryption).
+    pub stored_size: u64,
+    /// The recorded erasure layout (`None`: full copies only).
+    pub layout: Option<ErasureLayout>,
+    /// Copies recorded on nodes, in any state.
+    pub node_copies: u32,
+    /// Distinct storage classes of the object versions and multipart
+    /// uploads using the blob (an upload without a class is `STANDARD`),
+    /// sorted.
+    pub classes: Vec<String>,
+    /// Renditions use it (they are written without a storage class).
+    pub renditions: bool,
+}
+
 /// A shard due for verification at a location.
 #[derive(Debug, Clone)]
 pub struct ShardCandidate {
@@ -501,9 +520,43 @@ pub trait PlacementStore: Send + Sync + 'static {
         limit: u32,
     ) -> Result<Vec<ShardCandidate>>;
 
+    // ---- transcoding (layout changes of existing blobs) --------------------
+    /// Active blobs ordered by id after `after`, with their layout, node
+    /// copy count and the storage classes that use them.
+    async fn layout_candidates(
+        &self,
+        after: Option<&BlobId>,
+        limit: u32,
+    ) -> Result<Vec<LayoutCandidate>>;
+    /// Switch a blob that has full copies and shards to its shards, in one
+    /// transaction: only when the blob is active, its recorded layout is
+    /// `layout` and every shard index has a healthy record on a node, the
+    /// node copy records are removed and returned (their files are the
+    /// caller's to delete). `None`: refused, nothing changed.
+    async fn switch_to_shards(
+        &self,
+        blob_id: &BlobId,
+        layout: &ErasureLayout,
+    ) -> Result<Option<Vec<Location>>>;
+    /// Switch a blob that has shards and full copies to its copies, in one
+    /// transaction: only when its recorded layout is `layout` and at least
+    /// `min_copies` healthy copies are recorded on nodes, the layout and
+    /// every shard record are removed and the shard records returned
+    /// (their files are the caller's to delete). `None`: refused, nothing
+    /// changed.
+    async fn switch_to_copies(
+        &self,
+        blob_id: &BlobId,
+        layout: &ErasureLayout,
+        min_copies: u32,
+    ) -> Result<Option<Vec<ShardLocation>>>;
+
     // ---- leases -----------------------------------------------------------
     /// Take or renew the named lease for `ttl`. True when `holder` holds it.
     async fn try_lease(&self, name: &str, holder: &str, ttl: std::time::Duration) -> Result<bool>;
+    /// Give up the named lease if `holder` holds it (the row goes, so
+    /// short-lived per-item leases do not accumulate). True when released.
+    async fn release_lease(&self, name: &str, holder: &str) -> Result<bool>;
 
     // ---- backends ---------------------------------------------------------
     async fn insert_backend(&self, backend: &BackendRecord) -> Result<()>;
