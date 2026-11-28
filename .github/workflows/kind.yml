@@ -1,0 +1,45 @@
+name: Kind
+
+# Install the Helm chart into a kind cluster (standalone and three-node
+# cluster releases, see scripts/kind-smoke.sh). Builds the image, so it is
+# slow; run it on demand, e.g. before a release or after chart changes.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kind:
+    name: Helm chart on kind
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      KIND_VERSION: v0.33.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v4.3.2
+      - name: Install kind (checksum verified)
+        working-directory: ${{ runner.temp }}
+        run: |
+          base="https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}"
+          curl -sSfLO "$base/kind-linux-amd64"
+          curl -sSfLO "$base/kind-linux-amd64.sha256sum"
+          sha256sum -c kind-linux-amd64.sha256sum
+          mkdir -p bin && install -m 0755 kind-linux-amd64 bin/kind
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+      - uses: docker/setup-buildx-action@v3
+      # Same build as the CI "container image" job (shares its cache).
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deployments/docker/Dockerfile
+          load: true
+          tags: jafari-storage:kind-smoke
+          cache-from: type=gha
+      - run: scripts/kind-smoke.sh
+        env:
+          SKIP_BUILD: "1"
+          IMAGE: jafari-storage:kind-smoke

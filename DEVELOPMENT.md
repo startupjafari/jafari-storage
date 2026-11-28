@@ -115,6 +115,26 @@ rename or remove a config key, check the chart's `values.yaml`,
 `values.schema.json` and the managed/secret key lists in
 `templates/_helpers.tpl` (the server rejects unknown keys).
 
+`scripts/kind-smoke.sh` installs the chart into a real cluster: it builds
+the image from `deployments/docker/Dockerfile`, creates a
+[kind](https://kind.sigs.k8s.io) cluster (control plane + two workers),
+and runs a standalone release (restricted Pod Security Standard, `helm
+test`, AWS CLI smoke with multipart and presigned URLs through a
+port-forward, `/health/ready`, `/metrics`, an upgrade that must keep the
+generated secrets and the master key, uninstall + reinstall on the kept
+Secret and PVC) and a three-pod cluster release on an in-cluster
+PostgreSQL (NetworkPolicy with restricted egress, cross-pod reads, a
+deleted pod rejoining, reads and writes with one kind node paused). It
+needs docker, kind, kubectl, helm, curl and openssl, takes about 5 minutes
+plus the image build, and deletes the cluster at the end:
+
+```bash
+scripts/kind-smoke.sh                                         # build + test
+SKIP_BUILD=1 IMAGE=jafari-storage:dev KEEP=1 scripts/kind-smoke.sh  # reuse an image, keep the cluster
+```
+
+The `Kind` workflow runs it on demand (`workflow_dispatch`).
+
 ## Where things live
 
 | Change | Crate |

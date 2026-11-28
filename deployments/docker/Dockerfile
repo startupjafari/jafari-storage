@@ -5,10 +5,10 @@
 #   docker build -f deployments/docker/Dockerfile -t jafari-storage:0.1.0 .
 #
 # Multi-stage build; the runtime image contains the binary, the web
-# console, its config, a
-# non-root user, and the Media Engine tools (libvips, FFmpeg; util-linux
-# provides prlimit/unshare for the sandbox). Data lives in the
-# /var/lib/jafari/data volume.
+# console, its config, a non-root user (jafari, uid/gid 10001 as in the Helm
+# chart and deployments/kubernetes), and the Media Engine tools (libvips,
+# FFmpeg; util-linux provides prlimit/unshare for the sandbox). Data lives
+# in the /var/lib/jafari/data volume.
 
 FROM node:22-trixie-slim AS console
 WORKDIR /console
@@ -35,7 +35,9 @@ LABEL org.opencontainers.image.title="Jafari Storage" \
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libvips-tools libheif-plugin-aomenc ffmpeg util-linux ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
- && useradd --system --uid 10001 --user-group --home-dir /var/lib/jafari --create-home jafari \
+ && groupadd --gid 10001 jafari \
+ && useradd --uid 10001 --gid 10001 --no-log-init --shell /usr/sbin/nologin \
+      --home-dir /var/lib/jafari --create-home jafari \
  && mkdir -p /var/lib/jafari/data \
  && chown -R jafari:jafari /var/lib/jafari
 COPY --from=build /usr/local/bin/jafari-storage /usr/local/bin/jafari-storage
@@ -43,7 +45,8 @@ COPY --from=console /console/dist /usr/share/jafari-storage/console
 COPY config/standalone.toml /etc/jafari/config.toml
 COPY LICENSE NOTICE /usr/share/doc/jafari-storage/
 
-USER jafari
+# Numeric, so Kubernetes can verify runAsNonRoot without runAsUser.
+USER 10001:10001
 ENV JAFARI_CONFIG=/etc/jafari/config.toml \
     JAFARI_STORAGE__DATA_DIR=/var/lib/jafari/data \
     JAFARI_LOGGING__FORMAT=json \

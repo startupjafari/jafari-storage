@@ -45,7 +45,10 @@ spec:
       annotations:
         checksum/config: {{ include "jafari-storage.configToml" . | sha256sum }}
         {{- if not .Values.secrets.existingSecret }}
-        checksum/secret: {{ toYaml $secretData | sha256sum }}
+        {{- /* Over the inputs, not the data: generated values differ on every
+        render (helm template, the first install) but never change once
+        stored, and must not roll the pods. */}}
+        checksum/secret: {{ dict "secrets" .Values.secrets "postgresql" .Values.postgresql "otlpHeaders" .Values.tracing.headers "keys" (keys $secretData | sortAlpha) | toYaml | sha256sum }}
         {{- end }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
