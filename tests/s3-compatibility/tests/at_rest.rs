@@ -278,6 +278,9 @@ async fn create_kms_key(endpoint: &str) -> String {
     let signable =
         SignableRequest::new("POST", &url, headers.into_iter(), SignableBody::Bytes(body)).unwrap();
     let (instructions, _) = sign(signable, &params).unwrap().into_parts();
+    // reqwest has no default crypto provider; TestNode installs ring, but
+    // this runs before any node starts (and test order is not fixed).
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let mut request = reqwest::Client::new()
         .post(&url)
         .header("content-type", "application/x-amz-json-1.1")

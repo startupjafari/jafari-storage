@@ -33,7 +33,7 @@ LABEL org.opencontainers.image.title="Jafari Storage" \
       org.opencontainers.image.source="https://github.com/startupjafari/jafari-storage" \
       org.opencontainers.image.licenses="Apache-2.0"
 RUN apt-get update \
- && apt-get install -y --no-install-recommends libvips-tools ffmpeg util-linux ca-certificates \
+ && apt-get install -y --no-install-recommends libvips-tools libheif-plugin-aomenc ffmpeg util-linux ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10001 --user-group --home-dir /var/lib/jafari --create-home jafari \
  && mkdir -p /var/lib/jafari/data \

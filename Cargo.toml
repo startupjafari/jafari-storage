@@ -139,6 +139,16 @@ unused_must_use = "deny"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 
+# Debug/test builds: full DWARF made every integration-test binary ~0.5 GB
+# (17 of them under tests/s3-compatibility alone), and each fingerprint change
+# left another full set behind in target/. Line tables keep backtraces with
+# file:line for our crates; dependencies carry no debug info at all.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

@@ -37,7 +37,7 @@ jobs:
       - run: scripts/s3-tests.sh
         env:
           # Raise when more tests pass; see docs/api/s3-compatibility.md.
-          MIN_PASSED: "281"
+          MIN_PASSED: "288"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

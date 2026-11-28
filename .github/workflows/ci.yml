@@ -56,11 +56,15 @@ jobs:
       JAFARI_TEST_AWS_KMS_ENDPOINT: http://127.0.0.1:14566
     steps:
       - uses: actions/checkout@v4
+      - name: Free disk space (the linker needs room for ~25 test binaries)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
       - name: Install pinned toolchain (rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: Media Engine tools (libvips, FFmpeg) for the intent tests
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvips-tools ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvips-tools libheif-plugin-aomenc ffmpeg
       - name: Enable Vault Transit
         run: |
           for _ in $(seq 30); do curl -sf http://127.0.0.1:18200/v1/sys/health && break; sleep 1; done
