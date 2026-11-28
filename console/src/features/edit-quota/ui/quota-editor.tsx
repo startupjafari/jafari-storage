@@ -147,21 +147,21 @@ export function QuotaEditor({ quota, busy, onSave, onClear, clearMessage }: Prop
           <FieldError>{shown.objects}</FieldError>
         </div>
       </div>
-      <div className="flex items-center justify-between gap-2">
-        {quota ? (
+      {/* StudentHub's form actions (DESIGN_SYSTEM §10.3): together on the right, the
+          primary one last; on phones a full-width column with the primary one on top. */}
+      <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+        {quota && (
           <Button
             type="button"
-            variant="ghost"
-            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+            variant="destructive"
+            className="w-full sm:w-auto"
             disabled={busy}
             onClick={() => void clear()}
           >
             {t('quota.remove')}
           </Button>
-        ) : (
-          <span />
         )}
-        <Button type="submit" loading={busy}>
+        <Button type="submit" loading={busy} className="w-full sm:w-auto">
           {t('quota.save')}
         </Button>
       </div>

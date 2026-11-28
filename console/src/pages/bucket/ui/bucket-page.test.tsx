@@ -177,7 +177,7 @@ describe('bucket page', () => {
     expect(new URLSearchParams(history.location.search).get('key')).toBe('2026/cat.jpg')
     expect(new URLSearchParams(history.location.search).get('prefix')).toBe('2026/')
 
-    await user.click(screen.getByRole('button', { name: 'Close object details' }))
+    await user.click(screen.getByRole('button', { name: 'Close' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(new URLSearchParams(history.location.search).get('key')).toBeNull()
     expect(new URLSearchParams(history.location.search).get('prefix')).toBe('2026/')

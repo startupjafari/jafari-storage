@@ -787,7 +787,6 @@ export const kk: Messages = {
     modified: 'Өзгертілген',
     storageClass: 'Класы',
     objectCount: { other: '{count} нысан' },
-    closeDetails: 'Нысан мәліметтерін жабу',
     copyKey: 'Кілтті көшіру',
     detailFailed: 'Нысанды жүктеу мүмкін болмады',
     detailSections: 'Нысан мәліметтері',

@@ -786,7 +786,6 @@ export const en = {
     modified: 'Modified',
     storageClass: 'Class',
     objectCount: { one: '{count} object', other: '{count} objects' },
-    closeDetails: 'Close object details',
     copyKey: 'Copy key',
     detailFailed: 'Could not load the object',
     detailSections: 'Object details',

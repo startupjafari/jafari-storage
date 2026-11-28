@@ -950,7 +950,6 @@ export const ru: Messages = {
       many: '{count} объектов',
       other: '{count} объекта',
     },
-    closeDetails: 'Закрыть сведения об объекте',
     copyKey: 'Скопировать ключ',
     detailFailed: 'Не удалось загрузить объект',
     detailSections: 'Сведения об объекте',

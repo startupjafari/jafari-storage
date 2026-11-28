@@ -1,23 +1,18 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { File, X } from 'lucide-react'
+import { File } from 'lucide-react'
 import { api, keys } from 'shared/api/endpoints'
 import type { ObjectDetail, ObjectEntry } from 'shared/api/types'
 import {
   Badge,
-  Button,
   Bytes,
   Code,
   CopyButton,
   ErrorState,
   Facts,
   None,
+  Modal,
   RelativeTime,
-  Sheet,
-  SheetClose,
-  SheetContent,
-  SheetDescription,
-  SheetTitle,
   Skeleton,
   Tabs,
   TabsContent,
@@ -26,17 +21,15 @@ import {
   type BadgeProps,
 } from 'shared/ui'
 import { formatBytes } from 'shared/lib/format'
-import { useMediaQuery } from 'shared/lib/use-media-query'
 import { useI18n } from 'shared/i18n'
 import { cn } from 'shared/lib/utils'
 
-// The object's details: a Sheet over the browser (StudentHub's drawer: from the right from
-// `lg`, a bottom sheet below it), so the table keeps the page's full width and height. The
-// header says which object it is; the details are split into tabs instead of one tall column.
+// The object's details: a modal window over the browser (StudentHub's Modal), so the table
+// keeps the page's full width and height. The window's title says which object it is, "Copy
+// key" is its header action; the details are split into tabs, and the window keeps one
+// height while they switch (`height="stable"`).
 
 type DetailTab = 'overview' | 'metadata' | 'storage' | 'renditions'
-
-const WIDE = '(min-width: 64rem)'
 
 export function ObjectSheet({
   bucket,
@@ -46,37 +39,33 @@ export function ObjectSheet({
   onClose,
 }: {
   bucket: string
-  /** The object shown; kept while the sheet slides out after `open` turns false. */
   objectKey: string | undefined
   open: boolean
   /** The object's row in the listing, when it is on the current page. */
   entry: ObjectEntry | undefined
   onClose: () => void
 }) {
-  const wide = useMediaQuery(WIDE)
-  const content = useRef<HTMLDivElement>(null)
+  const { t } = useI18n()
+  if (!open || !objectKey) return null
+  const name = objectKey.split('/').filter(Boolean).pop() ?? objectKey
   return (
-    <Sheet open={open} onOpenChange={(next) => !next && onClose()}>
-      <SheetContent
-        side={wide ? 'right' : 'bottom'}
-        hideClose
-        // Focus lands on the sheet itself, not on its first button (a ring on "Copy key"
-        // would read as the suggested action); Tab moves on from there.
-        ref={content}
-        onOpenAutoFocus={(event) => {
-          event.preventDefault()
-          content.current?.focus()
-        }}
-        className={cn(
-          'gap-0 overflow-hidden p-0 outline-none',
-          wide ? 'max-w-xl' : 'h-[88dvh] pt-2 pb-[env(safe-area-inset-bottom)]',
-        )}
-      >
-        {objectKey && (
-          <ObjectSheetBody key={objectKey} bucket={bucket} objectKey={objectKey} entry={entry} />
-        )}
-      </SheetContent>
-    </Sheet>
+    <Modal
+      onClose={onClose}
+      title={
+        <span className="flex min-w-0 items-center gap-2">
+          <File className="size-4 shrink-0 text-primary" aria-hidden />
+          <span className="truncate" title={name}>
+            {name}
+          </span>
+        </span>
+      }
+      headerAction={<CopyButton text={objectKey} label={t('objects.copyKey')} />}
+      size="xl"
+      height="stable"
+      bodyClassName="overflow-hidden p-0"
+    >
+      <ObjectSheetBody key={objectKey} bucket={bucket} objectKey={objectKey} entry={entry} />
+    </Modal>
   )
 }
 
@@ -96,44 +85,19 @@ function ObjectSheetBody({
     queryFn: () => api.object(bucket, objectKey),
   })
   const d = detail.data
-  const name = objectKey.split('/').filter(Boolean).pop() ?? objectKey
   const size = d?.size ?? entry?.size
   const modified = d?.lastModified ?? entry?.lastModified
   const storageClass = d?.attributes?.storage_class ?? entry?.storageClass
 
   return (
     <>
-      <div className="flex flex-col gap-3 border-b border-border px-5 pt-4 pb-3">
-        <div className="flex items-start gap-3">
-          <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-            <File className="size-5" aria-hidden />
-          </span>
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <SheetTitle className="truncate text-base leading-tight" title={name}>
-              {name}
-            </SheetTitle>
-            <SheetDescription className="font-mono text-xs break-all">{objectKey}</SheetDescription>
-          </div>
-          <SheetClose asChild>
-            <Button
-              variant="ghost"
-              size="sm"
-              icon
-              className="-mr-1.5 shrink-0"
-              aria-label={t('objects.closeDetails')}
-            >
-              <X className="size-4" aria-hidden />
-            </Button>
-          </SheetClose>
-        </div>
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2 text-xs text-muted-foreground">
-          {size !== undefined && <Bytes value={size} />}
-          {storageClass && <Badge variant="secondary">{storageClass}</Badge>}
-          {modified && <RelativeTime iso={modified} />}
-          <span className="ml-auto">
-            <CopyButton text={objectKey} label={t('objects.copyKey')} />
-          </span>
-        </div>
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b border-border px-5 py-3 text-xs text-muted-foreground">
+        <span className="min-w-0 basis-full font-mono break-all text-foreground/80">
+          {objectKey}
+        </span>
+        {size !== undefined && <Bytes value={size} />}
+        {storageClass && <Badge variant="secondary">{storageClass}</Badge>}
+        {modified && <RelativeTime iso={modified} />}
       </div>
       {detail.isPending ? (
         <div className="px-5 py-4">
