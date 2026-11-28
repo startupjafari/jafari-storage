@@ -639,11 +639,15 @@ export function TablePagination({
         <span className="tabular-nums">
           {t('ui.rows', { count: total })} · {t('ui.page', { page: current, pages })}
         </span>
+        {/* The size select is the scale's `sm` and as wide as its value (at least 5rem, so
+            20 → 100 does not move the row), and nothing in the row squeezes it: a fixed
+            4.75rem with `lg` padding left "1…" of 100, and a longer "per page" label (Russian,
+            Kazakh) took the rest. */}
         {limitOptions && onLimitChange && (
-          <label className="flex items-center gap-2">
+          <label className="flex shrink-0 items-center gap-2">
             <span className="whitespace-nowrap">{t('ui.perPage')}</span>
             <Select value={String(limit)} onValueChange={(v) => onLimitChange(Number(v))}>
-              <SelectTrigger className="h-8 w-[4.75rem] text-sm">
+              <SelectTrigger size="sm" className="w-auto min-w-20 shrink-0 tabular-nums">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -781,10 +785,10 @@ export function TableCursorPagination({
           {t('ui.rows', { count: rows })} · {t('ui.pageOnly', { page })}
         </span>
         {limit !== undefined && limitOptions && onLimitChange && (
-          <label className="flex items-center gap-2">
+          <label className="flex shrink-0 items-center gap-2">
             <span className="whitespace-nowrap">{t('ui.perPage')}</span>
             <Select value={String(limit)} onValueChange={(v) => onLimitChange(Number(v))}>
-              <SelectTrigger className="h-8 w-[4.75rem] text-sm">
+              <SelectTrigger size="sm" className="w-auto min-w-20 shrink-0 tabular-nums">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
