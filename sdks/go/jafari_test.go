@@ -134,4 +134,44 @@ func TestEndToEnd(t *testing.T) {
 	if len(hits) == 0 || hits[0].Key != "a b.txt" {
 		t.Fatal("search", hits)
 	}
+
+	for _, k := range []string{"p1.txt", "p2.txt", "p3.txt"} {
+		if err := c.PutObject(ctx, bucket, "pages/"+k, []byte("paged words"), "text/plain"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var all []SearchResult
+	for i := 0; i < 100 && len(all) < 3; i++ {
+		if all, err = c.SearchAll(ctx, "paged", SearchOptions{Bucket: bucket, Mode: "keyword", Limit: 2}); err != nil {
+			t.Fatal(err)
+		}
+		if len(all) < 3 {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	if len(all) != 3 {
+		t.Fatal("search pages", all)
+	}
+	firstPage, err := c.SearchPage(ctx, "paged", SearchOptions{Bucket: bucket, Mode: "text", Limit: 2})
+	if err != nil || len(firstPage.Results) != 2 || firstPage.Next == "" {
+		t.Fatal(firstPage, err)
+	}
+	last, err := c.SearchPage(ctx, "paged", SearchOptions{Bucket: bucket, Mode: "text", Limit: 2, After: firstPage.Next})
+	if err != nil || len(last.Results) != 1 || last.Next != "" {
+		t.Fatal(last, err)
+	}
+
+	if caps["features"].(map[string]any)["objectHealth"] != true {
+		t.Fatal("objectHealth not advertised")
+	}
+	passport, err := c.ObjectHealth(ctx, bucket, "a b.txt", "")
+	if err != nil || passport["status"] != "healthy" || passport["readable"] != true {
+		t.Fatal(passport, err)
+	}
+	if copies := passport["copies"].(map[string]any); copies["minimum"].(float64) < 1 {
+		t.Fatal(passport)
+	}
+	if _, err := c.ObjectHealth(ctx, bucket, "missing.txt", ""); err == nil || err.(*Error).Status != 404 {
+		t.Fatal("missing object", err)
+	}
 }
