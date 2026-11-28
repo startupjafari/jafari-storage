@@ -3,7 +3,8 @@
 Jafari Storage does **not** claim full Amazon S3 compatibility. This table
 lists what is implemented, how it is verified, and what is missing.
 
-**Verified with:** AWS SDK for Rust (`aws-sdk-s3` 1.162, `tests/s3-compatibility`),
+**Verified with:** AWS SDK for Rust (`aws-sdk-s3` 1.162 and `aws-sdk-sts`
+1.129, `tests/s3-compatibility`),
 the Ceph s3-tests suite (boto3), AWS CLI, rclone, the MinIO client and
 StudentHub's `minio` 8.0.7 (see [Test suites](#test-suites)). Addressing is
 **path style** (`http://host:9000/bucket/key`) everywhere and, for the base
@@ -26,6 +27,7 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 | `STREAMING-UNSIGNED-PAYLOAD-TRAILER` | ✅ | Default for current AWS SDKs |
 | Signature Version 2 (header or presigned) | ⛔ | Rejected on purpose. boto3: set `Config(signature_version="s3v4")` for presigning |
 | SigV4a (ECDSA) | ⛔ | |
+| Temporary credentials (`X-Amz-Security-Token`) | ✅ | Credentials from [STS](#sts-assumerolewithwebidentity): the session token as a header, presigned query parameter or POST form field (which the POST policy must cover). Without the token `InvalidAccessKeyId`, with another token `InvalidToken`, after expiry `ExpiredToken`, after revocation `InvalidAccessKeyId`. Long-term keys sent with a token get `InvalidToken`. JTP accepts them too |
 | Anonymous access / public buckets | ✅ | Only where a bucket policy allows `Principal: "*"`; unsigned bodies must be plain or carry a literal SHA-256 (no aws-chunked) |
 | Virtual-hosted-style addressing | ✅ | `bucket.<domain>` for each configured base domain (`server.virtual_host_domains`; any port, case-insensitive, longest domain wins); path style keeps working on every host and is the only style when none is configured. SigV4 headers, presigned URLs, POST policies and CORS work in both styles. A host label that is not a valid bucket name answers `InvalidBucketName`. Bucket hosts take precedence over the `/jtp/` routes, so such keys stay objects. Needs wildcard DNS (and a wildcard certificate for TLS) |
 
@@ -99,10 +101,10 @@ documented limitations · ⛔ answers `501 NotImplemented` · — not applicable
 |---|---|
 | `Version` | `2012-10-17`, `2008-10-17` |
 | `Effect` | `Allow`, `Deny` (an explicit deny always wins) |
-| `Principal` | `"*"`, `{"AWS": "*"}`, `{"AWS": ["<access key id>", …]}`. ARNs, `Service`, `Federated`, `CanonicalUser` and `NotPrincipal` are rejected |
+| `Principal` | `"*"`, `{"AWS": "*"}`, `{"AWS": ["<access key id>", …]}`, role ARNs `arn:jafari:iam::<tenant>:role/<name>` (every STS session of the role) and assumed-role ARNs `arn:jafari:sts::<tenant>:assumed-role/<role>/<session name>`. Other ARNs, `Service`, `Federated`, `CanonicalUser` and `NotPrincipal` are rejected |
 | `Action` / `NotAction` | `s3:*`-style names with `*` and `?` wildcards (case-insensitive) |
 | `Resource` / `NotResource` | `arn:aws:s3:::<this bucket>` and `arn:aws:s3:::<this bucket>/<key pattern>` with wildcards |
-| `Condition` | `StringEquals`, `StringNotEquals`, `StringEqualsIgnoreCase`, `StringNotEqualsIgnoreCase`, `StringLike`, `StringNotLike` on `aws:Referer`, `aws:UserAgent`, `s3:prefix`; `IpAddress` / `NotIpAddress` on `aws:SourceIp` (IPv4/IPv6 CIDR); `Bool` on `aws:SecureTransport`. Other keys, operators and `…IfExists` are rejected |
+| `Condition` | `StringEquals`, `StringNotEquals`, `StringEqualsIgnoreCase`, `StringNotEqualsIgnoreCase`, `StringLike`, `StringNotLike` on `aws:Referer`, `aws:UserAgent`, `s3:prefix`, `aws:PrincipalArn` (the role ARN of an STS session; absent for access keys); `IpAddress` / `NotIpAddress` on `aws:SourceIp` (IPv4/IPv6 CIDR); `Bool` on `aws:SecureTransport`. Other keys, operators and `…IfExists` are rejected |
 
 Decision order: a bucket-scoped key stays inside its scope; an explicit
 `Deny` refuses; an `Allow` or the key's role permits; anything else is
@@ -117,6 +119,32 @@ or when `server.trust_forwarded_for` is set and the proxy sends
 
 Verified with StudentHub's provisioning code (`minio` 8.0.7
 `setBucketPolicy` / `getBucketPolicy` with its public-read policy).
+
+## STS (AssumeRoleWithWebIdentity)
+
+With `[sts] enabled = true` the data-plane listener also answers the AWS
+STS Query API at `/`, so `aws sts assume-role-with-web-identity`,
+`AWS_WEB_IDENTITY_TOKEN_FILE` + `AWS_ROLE_ARN` in the SDKs and similar
+tooling work against Jafari Storage (point the STS endpoint at the node's
+base URL, not at a virtual-hosted bucket host).
+
+| Feature | Status | Notes |
+|---|---|---|
+| `AssumeRoleWithWebIdentity` (`POST /` form, `GET /?Action=…`) | ✅ | Unsigned, as in AWS; `Version=2011-06-15`. Verified with `aws-sdk-sts` |
+| `RoleArn` | ✅ | `arn:jafari:iam::<tenant>:role/<name>` (standalone: tenant `ten_default`, which may be left empty), the same with `arn:aws:`, or the bare RBAC role name |
+| `RoleSessionName`, `WebIdentityToken`, `DurationSeconds` | ✅ | 2–64 characters of `[\w+=,.@-]`; JWTs up to 20,000 characters; duration within `sts.min_duration_secs`–`sts.max_duration_secs` (default 1 h) |
+| Response | ✅ | `Credentials` (`AccessKeyId` `JT…`, `SecretAccessKey`, `SessionToken`, `Expiration`), `SubjectFromWebIdentityToken`, `AssumedRoleUser` (`arn:jafari:sts::<tenant>:assumed-role/<role>/<session>`, `<role>:<session>`), `Audience`, `Provider` (the issuer) |
+| Errors | ✅ | `ErrorResponse` XML: `InvalidIdentityToken`, `ExpiredTokenException`, `IDPCommunicationError`, `AccessDenied` (403), `ValidationError`, `MissingAction`, `InvalidAction`, `Throttling` (with `Retry-After`) |
+| Session policies (`Policy`, `PolicyArns`), `ProviderId` | ⛔ | Refused with `ValidationError` rather than ignored: scope the RBAC role instead |
+| `AssumeRole`, `GetSessionToken`, `GetCallerIdentity`, `AssumeRoleWithSAML` | ⛔ | `InvalidAction` |
+| Source identity, session tags, transitive tags | — | Not issued |
+
+Who may assume which role is configuration (`sts.subject_roles`,
+`sts.group_roles`) and, with `sts.use_bindings`, the RBAC bindings of the
+user (`oidc-user`) and its groups (`oidc-group`). The credentials act with
+the role's permissions alone (no access-key role, no bucket scope) plus
+bucket policies. Sessions are listed and revoked through
+`/admin/v1/sts/sessions` (see [SECURITY.md](../../SECURITY.md)).
 
 ## Lifecycle
 

@@ -44,7 +44,7 @@ processes later without changing the core.
 | `storage-backends` | S3-compatible client for external backends (AWS S3, R2, MinIO, another Jafari node) | core, telemetry |
 | `storage-cluster` | Placement: rendezvous placement across zones, the signed internal API, `TieredBlobStore`, replication and erasure coding, rebalancing, self-healing, orphan sweeps, residency, migrations, storage-class tiering | core, engine, cache, backends, auth |
 | `storage-metadata` | `SqliteMetadataStore` and `PgMetadataStore`: schema, paired migrations, transactional operations, full-text index | core |
-| `storage-auth` | SigV4 (header, presigned, `aws-chunked`), sealed secrets, credential cache, policies, RBAC evaluation, OpenID Connect (JWKS, ID tokens) | core |
+| `storage-auth` | SigV4 (header, presigned, `aws-chunked`), sealed secrets, credential cache (access keys and STS sessions), policies, RBAC evaluation, OpenID Connect (JWKS, ID tokens), STS (`AssumeRoleWithWebIdentity`) | core |
 | `storage-s3` | S3 routing, operation handlers, XML, error mapping | core, auth, checksum |
 | `storage-media` | Media Engine: sandboxed libvips/FFmpeg processes (prlimit, network namespace, timeouts, pixel limits), bounded image/video profiles, BlurHash/ThumbHash | — |
 | `storage-jtp` | JTP resources (relations, graph, deletion plans, intents, manifests, delivery, chunks/delta, resumable uploads, prefetch, search, health passports) authenticated through the S3 gateway | core, auth, s3 |
@@ -368,6 +368,8 @@ large, since the size of a replaced version is unknown there).
 * **Authentication:** AWS SigV4 only (header, presigned, and all three
   `aws-chunked` streaming variants). Signatures are compared in constant time;
   the clock-skew window and presign expiry are enforced; SigV2 is refused.
+  Credentials are long-term access keys or temporary credentials from the
+  STS endpoint (below), which also need their session token.
 * **Secrets at rest:** SigV4 needs the plaintext secret, so secrets are
   sealed with AES-256-GCM under a 256-bit master key, with the access key id as
   associated data. The master key comes from the environment or a 0600 file.
@@ -426,6 +428,47 @@ ones (`owner`, `read-write`, `read-only`) are the roles access keys carry in
 migration). A unit test checks that their seeded permissions grant exactly
 what the access-key roles grant.
 
+### STS (temporary credentials)
+
+`[sts]` turns on `AssumeRoleWithWebIdentity` on the data-plane listener.
+The data router sends `POST /` (and `GET /?Action=…`) to
+`storage-api/src/sts.rs` instead of S3 (path-style S3 has no operation
+there; `GET /` without `Action` stays `ListBuckets`). The handler applies
+the per-address block and an STS rate limit, reads at most
+`sts.max_request_bytes`, and calls `storage-auth::sts`:
+
+```text
+form ── parse_request (Action, Version, RoleArn, RoleSessionName,
+        WebIdentityToken, DurationSeconds; Policy/PolicyArns/ProviderId refused)
+     ── parse_role_arn → RBAC role name
+     ── OidcProvider::validate_web_identity (same JWKS/discovery code as
+        the admin sign-in, built with `OidcProvider::validator`)
+     ── assumable roles: sts.subject_roles[user] ∪ sts.group_roles[groups]
+        (∪ roles bound to oidc-user/oidc-group with sts.use_bindings)
+     ── CredentialStore::issue_session → StsStore::insert_sts_session
+        (per-subject active limit checked in the same transaction)
+     ── AssumeRoleWithWebIdentityResponse XML
+```
+
+Migration 0016 adds `sts_sessions` (the `StsStore` port, a supertrait of
+`MetadataStore`): access key id (`JT` + 18 characters; long-term keys are
+`JS…`), the sealed secret, the SHA-256 of the session token, tenant, user,
+role, issuer, subject, user claim, a JSON snapshot of the groups, session
+name, created/expiry/revocation times; listed by id with cursors, indexed
+by subject + expiry, by expiry (maintenance deletes expired rows in batches
+of 1000 every 5 minutes) and by role. Revocation sets `revoked_at`.
+
+The credential cache resolves `JT…` ids from `sts_sessions` (falling back
+to access keys, so a bootstrap key with that shape keeps working). Their
+`Principal` has no access-key role and no bucket scope; its grants are the
+current permissions of the assumed role, and `Principal::session` carries
+the role ARN and the assumed-role ARN that bucket policies can name.
+`Credentials::check_session` verifies the token (constant time) and the
+expiry for every SigV4 path — header, presigned, POST policy — and so for
+JTP. Admin routes: `GET /admin/v1/sts/sessions` (`admin:Read`), `DELETE
+/admin/v1/sts/sessions/{id}` and `POST /admin/v1/sts/sessions/revoke`
+(`admin:ManageStsSessions`).
+
 `storage-auth::rbac` owns the vocabulary (every `S3Action` and the
 `AdminAction` groups) and evaluation. On the data plane the credential
 cache resolves a key's bindings together with its secret, and
@@ -451,8 +494,8 @@ exchanges for an in-memory session token (SHA-256 hashed, bounded maps,
 
 | Kind | Examples | Written |
 |---|---|---|
-| Administrative actions | `access-key.create/enable/disable/delete`, `bucket.create/delete`, `bucket.versioning.put`, `bucket.cors.put/delete`, `rbac.role.create/update/delete`, `rbac.binding.create/delete`, `admin.session.create` (OIDC sign-in) | synchronously, before the response |
-| Failures and denials | `s3.auth` (bad key, bad signature, …), `s3.access` (authenticated but not allowed), `admin.auth` (bad token, failed OIDC callback), `admin.access` (OIDC session without the permission) | counted in memory per (action, address, actor, reason) and written every 10 s as one entry with `detail.count` |
+| Administrative actions | `access-key.create/enable/disable/delete`, `bucket.create/delete`, `bucket.versioning.put`, `bucket.cors.put/delete`, `rbac.role.create/update/delete`, `rbac.binding.create/delete`, `admin.session.create` (OIDC sign-in), `sts.session.create` (temporary credentials issued), `sts.session.revoke` | synchronously, before the response |
+| Failures and denials | `s3.auth` (bad key, bad signature, bad or expired session token, …), `s3.access` (authenticated but not allowed), `admin.auth` (bad token, failed OIDC callback), `admin.access` (OIDC session without the permission), `sts.auth` (refused web identity token), `sts.access` (role not assumable) | counted in memory per (action, address, actor, reason) and written every 10 s as one entry with `detail.count` |
 
 Aggregating failures keeps the table small under credential-guessing
 traffic; the number of groups per interval is bounded (overflow lands in one
