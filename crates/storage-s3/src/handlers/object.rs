@@ -120,6 +120,7 @@ pub async fn get_object(call: Call<'_>, head: bool) -> Result<Response, S3Error>
                 version: out.version,
                 range: out.range,
                 content_length: out.content_length,
+                restore: out.restore,
             },
             Some(Body::from_stream(stream)),
         )

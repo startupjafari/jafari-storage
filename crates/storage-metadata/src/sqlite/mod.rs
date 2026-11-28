@@ -4,6 +4,7 @@ mod erasure;
 mod journal;
 mod placement;
 mod rbac;
+mod restore;
 mod rows;
 mod search;
 

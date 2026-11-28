@@ -889,7 +889,20 @@ impl PlacementStore for SqliteMetadataStore {
         .fetch_one(&self.reader)
         .await
         .map_err(db)?;
-        Ok(BlobTierRefs { classes, other })
+        let restored: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM version_segments s
+                              JOIN object_restores r ON r.version_seq = s.version_seq
+                            WHERE s.blob_id = ?)",
+        )
+        .bind(blob_id.as_str())
+        .fetch_one(&self.reader)
+        .await
+        .map_err(db)?;
+        Ok(BlobTierRefs {
+            classes,
+            other,
+            restored,
+        })
     }
 }
 

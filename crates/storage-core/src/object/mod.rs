@@ -92,6 +92,8 @@ pub struct GetObjectOutput {
     pub range: Option<ByteRange>,
     pub content_length: u64,
     pub body: ByteStream,
+    /// Restore of an archived version (`x-amz-restore`).
+    pub restore: Option<crate::restore::RestoreState>,
 }
 
 #[derive(Debug, Clone)]
@@ -100,6 +102,8 @@ pub struct HeadObjectOutput {
     pub version: ObjectVersion,
     pub range: Option<ByteRange>,
     pub content_length: u64,
+    /// Restore of an archived version (`x-amz-restore`).
+    pub restore: Option<crate::restore::RestoreState>,
 }
 
 #[derive(Debug, Clone)]
@@ -232,7 +236,7 @@ impl StorageCore {
 
     /// Resolve the version addressed by a read request, applying S3's
     /// delete-marker semantics.
-    async fn resolve_version(
+    pub(crate) async fn resolve_version(
         &self,
         bucket: &Bucket,
         key: &str,
@@ -284,11 +288,13 @@ impl StorageCore {
             .evaluate(&version.etag, version.last_modified)?;
         let range = input.range.map(|r| r.resolve(version.size)).transpose()?;
         let content_length = range.map_or(version.size, |r| r.len());
+        let restore = self.restore_state(&version).await?;
         Ok(HeadObjectOutput {
             bucket,
             version,
             range,
             content_length,
+            restore,
         })
     }
 
@@ -298,6 +304,7 @@ impl StorageCore {
         input: GetObjectInput,
     ) -> Result<GetObjectOutput> {
         let head = self.head_object(ctx, &input).await?;
+        self.check_readable(&head.version, head.restore.as_ref())?;
         let body = self.open_version(&head.version, head.range)?;
         Ok(GetObjectOutput {
             bucket: head.bucket,
@@ -305,6 +312,7 @@ impl StorageCore {
             range: head.range,
             content_length: head.content_length,
             body,
+            restore: head.restore,
         })
     }
 
@@ -439,6 +447,9 @@ impl StorageCore {
                 StorageError::NotModified { .. } => StorageError::PreconditionFailed,
                 other => other,
             })?;
+        // An archived source that must be restored first is not copied
+        // (even when only its class would change), as in S3.
+        self.ensure_readable(&source).await?;
         Ok(source)
     }
 

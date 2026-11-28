@@ -42,11 +42,12 @@ pub enum S3Action {
     DeleteObjectTagging,
     AbortMultipartUpload,
     ListMultipartUploadParts,
+    RestoreObject,
 }
 
 impl S3Action {
     /// Every action, in vocabulary order.
-    pub const ALL: [S3Action; 26] = [
+    pub const ALL: [S3Action; 27] = [
         Self::ListAllMyBuckets,
         Self::CreateBucket,
         Self::DeleteBucket,
@@ -73,6 +74,7 @@ impl S3Action {
         Self::DeleteObjectTagging,
         Self::AbortMultipartUpload,
         Self::ListMultipartUploadParts,
+        Self::RestoreObject,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -103,6 +105,7 @@ impl S3Action {
             Self::DeleteObjectTagging => "s3:DeleteObjectTagging",
             Self::AbortMultipartUpload => "s3:AbortMultipartUpload",
             Self::ListMultipartUploadParts => "s3:ListMultipartUploadParts",
+            Self::RestoreObject => "s3:RestoreObject",
         }
     }
 
@@ -164,6 +167,7 @@ impl S3Action {
                 | Self::DeleteObjectTagging
                 | Self::AbortMultipartUpload
                 | Self::ListMultipartUploadParts
+                | Self::RestoreObject
         )
     }
 }
@@ -253,6 +257,10 @@ mod tests {
         assert!(authorize(&rw, S3Action::DeleteBucket, Some("b"), None).is_err());
         let owner = principal(Role::Owner, None);
         assert!(authorize(&owner, S3Action::DeleteBucket, Some("b"), None).is_ok());
+        // A restore changes state: writers may, readers may not.
+        assert!(authorize(&rw, S3Action::RestoreObject, Some("b"), Some("k")).is_ok());
+        assert!(authorize(&ro, S3Action::RestoreObject, Some("b"), Some("k")).is_err());
+        assert!(S3Action::RestoreObject.is_object_level());
     }
 
     #[test]

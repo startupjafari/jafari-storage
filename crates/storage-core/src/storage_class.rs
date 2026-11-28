@@ -6,13 +6,18 @@
 //! external backend of the backend registry (Portable Objects): objects of
 //! that class — written in it, copied into it or moved there by a
 //! lifecycle transition — have their data moved to the backend by the
-//! tiering worker, and are read back from it transparently. No class needs
-//! `RestoreObject`; archive classes behave like instant-retrieval ones.
+//! tiering worker, and are read back from it transparently.
+//!
+//! The *archive* classes (`GLACIER`, `DEEP_ARCHIVE`) accept `RestoreObject`.
+//! By default they read instantly like every other class and a restore
+//! completes at once; classes the operator lists as *restore required*
+//! behave like Amazon S3's: their objects are readable only while a
+//! restore is valid (see [`crate::restore`]).
 //!
 //! The classes form Amazon S3's transition waterfall: lifecycle rules only
 //! ever move an object to a *colder* class (higher [`rank`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
@@ -73,6 +78,14 @@ pub fn rank(name: &str) -> u8 {
     info(name).map_or(0, |c| c.rank)
 }
 
+/// Archive classes: the ones Amazon S3 restores with `RestoreObject`
+/// (`GLACIER_IR` is instant retrieval and refuses a restore, as in S3).
+pub const ARCHIVE: &[&str] = &["GLACIER", "DEEP_ARCHIVE"];
+
+pub fn is_archive(name: &str) -> bool {
+    ARCHIVE.contains(&name)
+}
+
 /// Where the data of a class lives.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase", tag = "kind", content = "backend")]
@@ -91,6 +104,8 @@ fn invalid_class(name: &str) -> StorageError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorageClasses {
     classes: BTreeMap<String, ClassTier>,
+    /// Archive classes whose objects must be restored before they are read.
+    restore_required: BTreeSet<String>,
 }
 
 impl Default for StorageClasses {
@@ -102,6 +117,7 @@ impl Default for StorageClasses {
                 .filter(|c| c.name != STANDARD)
                 .map(|c| (c.name.to_owned(), ClassTier::Local))
                 .collect(),
+            restore_required: BTreeSet::new(),
         }
     }
 }
@@ -111,7 +127,38 @@ impl StorageClasses {
     pub fn standard_only() -> Self {
         Self {
             classes: BTreeMap::new(),
+            restore_required: BTreeSet::new(),
         }
+    }
+
+    /// Make reads of objects in these archive classes (any case) require a
+    /// restore first (Amazon S3's archive behaviour). Only archive classes
+    /// qualify.
+    pub fn with_restore_required<'a>(
+        mut self,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> std::result::Result<Self, String> {
+        for name in names {
+            let name = name.trim().to_ascii_uppercase();
+            if !is_archive(&name) {
+                return Err(format!(
+                    "storage class {name:?} cannot require a restore (archive classes: {})",
+                    ARCHIVE.join(", ")
+                ));
+            }
+            self.restore_required.insert(name);
+        }
+        Ok(self)
+    }
+
+    /// Objects of `name` are readable only while a restore is valid.
+    pub fn requires_restore(&self, name: &str) -> bool {
+        self.restore_required.contains(name)
+    }
+
+    /// The classes that require a restore, for status pages.
+    pub fn restore_required(&self) -> impl Iterator<Item = &str> {
+        self.restore_required.iter().map(String::as_str)
     }
 
     /// From configuration: class name (any case) → `"local"`, `"off"`
@@ -153,7 +200,10 @@ impl StorageClasses {
             };
             classes.insert(name, tier);
         }
-        Ok(Self { classes })
+        Ok(Self {
+            classes,
+            restore_required: BTreeSet::new(),
+        })
     }
 
     /// Whether objects may be written in (or transitioned to) `name`.
@@ -264,5 +314,31 @@ mod tests {
         assert!(StorageClasses::from_config([("STANDARD", "local")]).is_err());
         assert!(StorageClasses::from_config([("COLD", "local")]).is_err());
         assert!(StorageClasses::from_config([("GLACIER", " ")]).is_err());
+    }
+
+    #[test]
+    fn restore_required_only_for_archive_classes() {
+        assert!(is_archive("GLACIER") && is_archive("DEEP_ARCHIVE"));
+        assert!(!is_archive("GLACIER_IR") && !is_archive(STANDARD));
+        let classes = StorageClasses::default();
+        assert!(!classes.requires_restore("GLACIER"), "instant by default");
+        let classes = classes
+            .with_restore_required(["glacier", " DEEP_ARCHIVE "])
+            .unwrap();
+        assert!(classes.requires_restore("GLACIER"));
+        assert!(classes.requires_restore("DEEP_ARCHIVE"));
+        assert!(!classes.requires_restore("GLACIER_IR"));
+        assert_eq!(
+            classes.restore_required().collect::<Vec<_>>(),
+            ["DEEP_ARCHIVE", "GLACIER"]
+        );
+        for refused in ["GLACIER_IR", "STANDARD", "STANDARD_IA", "COLD"] {
+            assert!(
+                StorageClasses::default()
+                    .with_restore_required([refused])
+                    .is_err(),
+                "{refused}"
+            );
+        }
     }
 }

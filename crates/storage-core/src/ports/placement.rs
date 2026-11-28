@@ -413,6 +413,9 @@ pub struct BlobTierRefs {
     pub classes: Vec<String>,
     /// Renditions or multipart parts use it too.
     pub other: bool,
+    /// A version using it has a restore (running, or completed and not
+    /// yet cleaned up): its node copies are the restored data.
+    pub restored: bool,
 }
 
 #[async_trait]
