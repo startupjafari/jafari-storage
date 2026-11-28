@@ -483,7 +483,8 @@ networkPolicy:
   enabled: false
   s3:
     # Peers allowed to reach port 9000 (NetworkPolicyPeer list). Empty:
-    # anyone.
+    # anyone. When set, the chart's own pods and its helm test pod are
+    # allowed as well.
     from: []
   admin:
     # Peers allowed to reach port 9001, e.g. the monitoring namespace:

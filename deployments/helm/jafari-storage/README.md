@@ -311,7 +311,7 @@ server reads as unknown `JAFARI_*` configuration keys and refuses to start.
 | `sidecars` | list | `[]` | Additional containers (templated). |
 | `podDisruptionBudget` | object | `enabled: null` (= when replicaCount > 1), `maxUnavailable: 1` | `enabled`, `maxUnavailable`, `minAvailable` (wins when set). |
 | `metrics.serviceMonitor` | object | disabled | Prometheus Operator ServiceMonitor for `/metrics` on the admin Service: `namespace`, `labels`, `annotations`, `interval`, `scrapeTimeout`, `honorLabels`, `relabelings`, `metricRelabelings`, `tlsConfig`. |
-| `networkPolicy` | object | disabled | `s3.from` (empty = anyone), `admin.from` (own pods and the test pod always allowed), `egress.allowAll` (default true) and `egress.extra` (with allowAll=false, DNS and the release's pods are allowed). |
+| `networkPolicy` | object | disabled | `s3.from` (empty = anyone; when set, the release's pods and the test pod are added), `admin.from` (own pods and the test pod always allowed), `egress.allowAll` (default true) and `egress.extra` (with allowAll=false, DNS and the release's pods are allowed). |
 | `tests` | object | enabled, `curlimages/curl:8.23.0` | `helm test` pod: `enabled`, `image.{repository,tag,pullPolicy}`, `resources`. |
 
 ## Development

@@ -65,6 +65,16 @@ expect_failure "tls.server.enabled=true needs tls.server.secretName" --set tls.s
 expect_failure "must exceed config.server.shutdown_grace_secs" --set terminationGracePeriodSeconds=30
 expect_failure "secrets.masterKey must be the base64 encoding of exactly 32 bytes" --set secrets.masterKey=Zm9v
 
+echo "== NetworkPolicy"
+# A restricted S3 port must still admit the release's pods and its helm
+# test pod (it checks /jtp/v1/health through the S3 Service).
+if ! helm template ci "$CHART" -f "$CHART/ci/tls-ingress-values.yaml" -s templates/networkpolicy.yaml |
+  grep -A8 -- '- port: s3' | grep -qF 'app.kubernetes.io/instance: ci'; then
+  echo "networkPolicy.s3.from does not admit the release's own pods" >&2
+  exit 1
+fi
+echo "restricted S3 port admits the release's pods"
+
 echo "== stable pod template"
 # Generated secrets differ on every render; the pod template (checksum
 # annotations) must not, or every upgrade and GitOps sync rolls the pods.
