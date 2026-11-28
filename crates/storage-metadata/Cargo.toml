@@ -29,5 +29,9 @@ tokio.workspace = true
 name = "metadata"
 harness = false
 
+[[bench]]
+name = "ann"
+harness = false
+
 [lints]
 workspace = true

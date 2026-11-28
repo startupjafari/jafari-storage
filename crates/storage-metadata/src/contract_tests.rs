@@ -395,6 +395,7 @@ contract_tests!(
     erasure_registry,
     leases_have_one_holder_under_contention,
     full_text_and_vectors,
+    vector_index_follows_the_store,
     variants_keep_their_own_format,
     tier_moves_follow_storage_classes,
     rbac_roles_bindings_and_lookups,
@@ -2494,4 +2495,211 @@ async fn full_text_and_vectors(backend: Backend) {
     let stats = store.search_index_stats(None).await.unwrap();
     assert_eq!(stats.embedded, 0);
     assert_eq!(stats.documents, 4 + u64::from(folds));
+}
+
+/// Deterministic vectors around a few centres (16 dimensions).
+fn test_vector(seed: u64) -> Vec<f32> {
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut next = || {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32 - 0.5
+    };
+    let centre = seed % 8;
+    let mut v: Vec<f32> = (0..16)
+        .map(|i| if i as u64 % 8 == centre { 2.0 } else { 0.0 } + next())
+        .collect();
+    storage_core::search::normalize(&mut v);
+    v
+}
+
+fn vector_doc(
+    tenant: &str,
+    bucket: &str,
+    key: &str,
+    seq: i64,
+) -> storage_core::ports::SearchDocument {
+    let mut doc = search_doc(bucket, key, seq, "text");
+    doc.tenant_id = TenantId::from_raw(tenant);
+    doc
+}
+
+fn vector_filter(tenant: &str, buckets: &[&str]) -> storage_core::ports::SearchFilter {
+    let mut f = filter(buckets);
+    f.tenant_id = TenantId::from_raw(tenant);
+    f
+}
+
+/// Exact top `k` keys of a filter (the reference for the graph).
+async fn exact_keys(
+    store: &Arc<dyn MetadataStore>,
+    f: &storage_core::ports::SearchFilter,
+    q: &[f32],
+    k: usize,
+) -> Vec<String> {
+    let mut scored: Vec<(f32, String)> = store
+        .vector_candidates(f, "m", 100_000)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|c| (storage_core::search::cosine(q, &c.vector), c.hit.key))
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored.into_iter().take(k).map(|(_, key)| key).collect()
+}
+
+async fn vector_index_follows_the_store(backend: Backend) {
+    use storage_core::ann::{AnnConfig, VectorIndexes};
+    let (store, _raw) = open_store(&backend).await;
+    // Tenant A: 240 vectors in two buckets and 10 in a small one; tenant B
+    // holds the very same vectors under its own buckets.
+    for (tenant, prefix) in [("ten_a", "a"), ("ten_b", "b")] {
+        for i in 0..250u64 {
+            let bucket = match i {
+                0..120 => format!("{prefix}1"),
+                120..240 => format!("{prefix}2"),
+                _ => format!("{prefix}3"),
+            };
+            store
+                .upsert_search_document(
+                    &vector_doc(tenant, &bucket, &format!("k/{i:03}"), 1),
+                    Some(("m", &test_vector(i))),
+                )
+                .await
+                .unwrap();
+        }
+    }
+    let config = AnnConfig {
+        threshold: 100,
+        check_interval: std::time::Duration::ZERO,
+        ..AnnConfig::default()
+    };
+    let ann = VectorIndexes::new(config.clone(), store.clone());
+    let fa = vector_filter("ten_a", &["a1", "a2", "a3"]);
+    let q = test_vector(1_000_003);
+
+    // The first query schedules the build and is answered exactly.
+    assert!(ann.search(&fa, "m", &q, 10).await.unwrap().is_none());
+    ann.settle().await;
+    let hits = ann.search(&fa, "m", &q, 10).await.unwrap().expect("graph");
+    let keys: Vec<String> = hits.iter().map(|h| h.key.clone()).collect();
+    let exact = exact_keys(&store, &fa, &q, 10).await;
+    let overlap = keys.iter().filter(|k| exact.contains(k)).count();
+    assert!(overlap >= 9, "{keys:?} vs {exact:?}");
+    assert!(hits.windows(2).all(|w| w[0].score >= w[1].score));
+    assert!(
+        hits.iter()
+            .all(|h| ["a1", "a2", "a3"].contains(&h.bucket_id.as_str()))
+    );
+
+    // Tenant isolation: tenant B's graph never proposes A's documents, even
+    // for a filter naming A's buckets (no graph match → exact → nothing).
+    let fb = vector_filter("ten_b", &["b1", "b2"]);
+    ann.search(&fb, "m", &q, 10).await.unwrap();
+    ann.settle().await;
+    let hits = ann.search(&fb, "m", &q, 10).await.unwrap().expect("graph");
+    assert_eq!(hits.len(), 10);
+    assert!(
+        hits.iter()
+            .all(|h| ["b1", "b2"].contains(&h.bucket_id.as_str()))
+    );
+    let foreign = vector_filter("ten_b", &["a1", "a2"]);
+    assert!(ann.search(&foreign, "m", &q, 10).await.unwrap().is_none());
+    assert!(
+        store
+            .vector_candidates(&foreign, "m", 100)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Bucket filter inside the graph; prefix filter on the re-read rows.
+    let a2 = vector_filter("ten_a", &["a2"]);
+    let hits = ann.search(&a2, "m", &q, 10).await.unwrap().expect("graph");
+    assert_eq!(hits.len(), 10);
+    assert!(hits.iter().all(|h| h.bucket_id.as_str() == "a2"));
+    let mut prefixed = fa.clone();
+    prefixed.prefix = Some("k/2".into());
+    let hits = ann
+        .search(&prefixed, "m", &q, 10)
+        .await
+        .unwrap()
+        .expect("graph");
+    assert!(!hits.is_empty() && hits.iter().all(|h| h.key.starts_with("k/2")));
+
+    // Threshold switching: the small bucket (10 vectors) is searched exactly.
+    let a3 = vector_filter("ten_a", &["a3"]);
+    assert!(ann.search(&a3, "m", &q, 10).await.unwrap().is_none());
+
+    // Deletes are never returned; new and re-embedded documents are found.
+    let top = ann.search(&fa, "m", &q, 3).await.unwrap().expect("graph");
+    for hit in &top {
+        store
+            .delete_search_document(&hit.bucket_id, &hit.key)
+            .await
+            .unwrap();
+    }
+    let hits = ann.search(&fa, "m", &q, 10).await.unwrap().expect("graph");
+    assert_eq!(hits.len(), 10);
+    assert!(hits.iter().all(|h| top.iter().all(|t| t.key != h.key)));
+    store
+        .upsert_search_document(&vector_doc("ten_a", "a1", "new", 1), Some(("m", &q)))
+        .await
+        .unwrap();
+    store
+        .upsert_search_document(&vector_doc("ten_a", "a2", "k/200", 2), Some(("m", &q)))
+        .await
+        .unwrap();
+    let hits = ann.search(&fa, "m", &q, 10).await.unwrap().expect("graph");
+    let first: Vec<&str> = hits[..2].iter().map(|h| h.key.as_str()).collect();
+    assert!(
+        first.contains(&"new") && first.contains(&"k/200"),
+        "{first:?}"
+    );
+    assert!((hits[0].score - 1.0).abs() < 1e-5);
+
+    // A restart rebuilds the graph from the stored vectors.
+    ann.settle().await;
+    let restarted = VectorIndexes::new(config.clone(), store.clone());
+    assert_eq!(restarted.warm("m").await.unwrap(), 2);
+    let again = restarted
+        .search(&fa, "m", &q, 10)
+        .await
+        .unwrap()
+        .expect("graph");
+    let before: Vec<&str> = hits.iter().map(|h| h.key.as_str()).collect();
+    let after: Vec<&str> = again.iter().map(|h| h.key.as_str()).collect();
+    assert!(
+        after.iter().filter(|k| before.contains(k)).count() >= 9,
+        "{before:?} vs {after:?}"
+    );
+    let stats = restarted.stats();
+    assert_eq!(stats.len(), 2);
+    assert!(stats.iter().all(|s| s.state == "ready" && s.vectors >= 240));
+    assert!(restarted.used_bytes() > 0);
+
+    // Shrinking well below the threshold drops the graph (exact search).
+    for i in 0..250u64 {
+        let bucket = match i {
+            0..120 => "a1",
+            120..240 => "a2",
+            _ => "a3",
+        };
+        store
+            .delete_search_document(&BucketId::from_raw(bucket), &format!("k/{i:03}"))
+            .await
+            .unwrap();
+    }
+    assert!(restarted.search(&fa, "m", &q, 10).await.unwrap().is_none());
+    restarted.settle().await;
+    assert!(restarted.search(&fa, "m", &q, 10).await.unwrap().is_none());
+    assert_eq!(
+        store
+            .vector_count(&TenantId::from_raw("ten_a"), "m")
+            .await
+            .unwrap(),
+        1
+    );
 }

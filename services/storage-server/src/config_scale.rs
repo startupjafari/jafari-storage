@@ -183,6 +183,56 @@ pub struct SearchSection {
     pub max_content_bytes: u64,
     /// Index existing objects at start-up (skips unchanged entries).
     pub reindex_on_start: bool,
+    /// Approximate nearest-neighbour graphs for large vector sets.
+    pub ann: AnnSection,
+}
+
+/// HNSW graphs for semantic search (`[search.ann]`). They live in memory
+/// and are rebuilt from the stored vectors at start-up.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AnnSection {
+    pub enabled: bool,
+    /// A tenant's graph is built from this many vectors, and a query uses
+    /// it when its buckets hold at least this many (exact search below).
+    pub threshold: u64,
+    /// Memory for all graphs together (including one being rebuilt).
+    pub max_bytes: u64,
+    /// Links per node (layer 0 keeps twice as many).
+    pub m: usize,
+    pub ef_construction: usize,
+    pub ef_search: usize,
+    /// Full rebuild period (purges deletions no query has come across).
+    pub rebuild_interval_secs: u64,
+}
+
+impl Default for AnnSection {
+    fn default() -> Self {
+        let core = storage_core::ann::AnnConfig::default();
+        Self {
+            enabled: true,
+            threshold: core.threshold,
+            max_bytes: core.max_bytes,
+            m: core.m,
+            ef_construction: core.ef_construction,
+            ef_search: core.ef_search,
+            rebuild_interval_secs: core.rebuild_interval.as_secs(),
+        }
+    }
+}
+
+impl AnnSection {
+    pub fn to_core(&self) -> storage_core::ann::AnnConfig {
+        storage_core::ann::AnnConfig {
+            threshold: self.threshold,
+            max_bytes: self.max_bytes,
+            m: self.m,
+            ef_construction: self.ef_construction,
+            ef_search: self.ef_search,
+            rebuild_interval: std::time::Duration::from_secs(self.rebuild_interval_secs),
+            ..storage_core::ann::AnnConfig::default()
+        }
+    }
 }
 
 impl Default for SearchSection {
@@ -197,6 +247,7 @@ impl Default for SearchSection {
             http_timeout_secs: 30,
             max_content_bytes: 1024 * 1024,
             reindex_on_start: true,
+            ann: AnnSection::default(),
         }
     }
 }
@@ -325,6 +376,21 @@ pub(super) fn validate(config: &super::Config) -> anyhow::Result<()> {
     }
     if !(16..=4096).contains(&s.dims) {
         bail!("search.dims must be between 16 and 4096");
+    }
+    let a = &s.ann;
+    if !(1..=100_000).contains(&a.threshold) {
+        // Below the threshold queries are scored exactly over every vector
+        // of their buckets, so it also bounds the work of an exact query.
+        bail!("search.ann.threshold must be between 1 and 100000");
+    }
+    if !(4..=64).contains(&a.m) {
+        bail!("search.ann.m must be between 4 and 64");
+    }
+    if !(a.m..=2000).contains(&a.ef_construction) || !(10..=2000).contains(&a.ef_search) {
+        bail!("search.ann: m <= ef_construction <= 2000 and 10 <= ef_search <= 2000");
+    }
+    if a.rebuild_interval_secs < 60 {
+        bail!("search.ann.rebuild_interval_secs must be at least 60");
     }
     Ok(())
 }

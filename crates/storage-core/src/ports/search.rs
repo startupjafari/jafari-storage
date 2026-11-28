@@ -55,7 +55,21 @@ pub struct SearchHit {
 
 #[derive(Debug, Clone)]
 pub struct VectorCandidate {
+    /// Row id of the document (stable while the key stays indexed).
+    pub doc_id: i64,
     pub hit: SearchHit,
+    pub vector: Vec<f32>,
+}
+
+/// An embedded document as the approximate nearest-neighbour index reads
+/// it: every upsert gives the row a new, store-wide increasing
+/// `vector_seq`, so an index catches up by reading changes after the last
+/// sequence it has seen.
+#[derive(Debug, Clone)]
+pub struct VectorChange {
+    pub doc_id: i64,
+    pub seq: i64,
+    pub bucket_id: BucketId,
     pub vector: Vec<f32>,
 }
 
@@ -98,4 +112,51 @@ pub trait SearchStore: Send + Sync + 'static {
         limit: u32,
     ) -> Result<Vec<VectorCandidate>>;
     async fn search_index_stats(&self, tenant_id: Option<&TenantId>) -> Result<SearchIndexStats>;
+
+    /// Documents of the tenant embedded with `model` whose `vector_seq` is
+    /// greater than `after_seq`, in sequence order. Sequences become
+    /// visible in order: once a reader sees `seq`, no document with a
+    /// smaller sequence can appear later.
+    async fn vector_changes(
+        &self,
+        tenant_id: &TenantId,
+        model: &str,
+        after_seq: i64,
+        limit: u32,
+    ) -> Result<Vec<VectorChange>>;
+    /// Number of the tenant's documents embedded with `model`.
+    async fn vector_count(&self, tenant_id: &TenantId, model: &str) -> Result<u64>;
+    /// The tenant's documents embedded with `model` among `ids` (at most
+    /// 1 000), in no particular order. Ids of other tenants, other models
+    /// or deleted documents are absent.
+    async fn vectors_by_id(
+        &self,
+        tenant_id: &TenantId,
+        model: &str,
+        ids: &[i64],
+    ) -> Result<Vec<VectorCandidate>>;
+    /// Tenants with documents embedded with `model`, and how many.
+    async fn vector_tenants(&self, model: &str) -> Result<Vec<(TenantId, u64)>>;
+}
+
+impl SearchFilter {
+    /// The filter's conditions applied to a hit of the filter's tenant (the
+    /// same semantics as the stores' SQL: byte prefixes, exact intent).
+    pub fn matches(&self, hit: &SearchHit) -> bool {
+        self.buckets.contains(&hit.bucket_id)
+            && self
+                .prefix
+                .as_deref()
+                .is_none_or(|p| hit.key.starts_with(p))
+            && self.content_type.as_deref().is_none_or(|c| {
+                hit.content_type
+                    .as_deref()
+                    .unwrap_or_default()
+                    .starts_with(c)
+            })
+            && self
+                .intent
+                .as_deref()
+                .is_none_or(|i| hit.intent.as_deref() == Some(i))
+    }
 }

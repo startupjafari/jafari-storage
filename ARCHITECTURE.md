@@ -674,7 +674,8 @@ integration point for the Intent engine, the media workers and indexing.
   `jafari_cluster_nodes` (`state` = live/registered),
   `jafari_cluster_verified_total`, `jafari_cluster_auth_failures_total`,
   `jafari_migration_bytes_total`, `jafari_search_indexed_total`,
-  `jafari_search_queries_total` (`mode`).
+  `jafari_search_queries_total` (`mode`),
+  `jafari_search_vector_queries_total` (`path` = ann/exact), `jafari_search_ann_bytes`.
 * Storage-class tiers: `jafari_lifecycle_transitions_total`,
   `jafari_tier_moves_total` (`outcome` = moved/retried),
   `jafari_tier_bytes_total`, `jafari_tier_residency_skips_total`,
@@ -920,9 +921,52 @@ words, metadata, tags and extracted text, with an FTS5 index (SQLite) or a
 weighted `tsvector` (PostgreSQL), plus an optional embedding. The outbox
 subscriber `SearchIndexer` re-reads what is latest for every object event,
 so delivery order and repetition do not matter. Semantic queries compare
-the query embedding with the tenant's vectors (brute force over the most
-recent `max_vector_candidates`); hybrid queries fuse both rankings by
-reciprocal rank. Authorization filters the buckets before the query.
+the query embedding with the tenant's vectors; hybrid queries fuse both
+rankings by reciprocal rank. Authorization filters the buckets before the
+query.
+
+**Exact and approximate vector search.** Below `search.ann.threshold`
+vectors (default 10 000) in the queried buckets, every candidate is scored
+exactly (brute force over the most recent `max_vector_candidates`). Above
+it, `storage_core::ann::VectorIndexes` answers from an HNSW graph
+(`ann/hnsw.rs`; M = 16, 2M links on layer 0, `ef_construction` 200,
+`ef_search` 128, neighbour-selection heuristic, cosine on normalised
+vectors):
+
+* **One graph per (tenant, model)**, built in the background once the
+  tenant holds `threshold` vectors (queries stay exact meanwhile). The graph
+  filters by bucket during traversal (bucket ids are interned per node);
+  every proposed id is re-read by `(tenant, model, id)`, checked against the
+  whole filter (buckets, prefix, content type, intent) and re-scored from
+  the stored vector. A stale graph can therefore cost recall but never
+  return another tenant's document, a deleted one or one outside the
+  caller's buckets. Filters the graph cannot apply widen the candidate set
+  (×4 up to 2 000) and fall back to exact search when matches stay short.
+* **Incremental.** Every upsert of a search document takes a new
+  store-wide `vector_seq` (migration 0015: a one-row clock in SQLite, a
+  sequence behind a transaction-scoped advisory lock in PostgreSQL, so
+  sequences become visible in order). Before answering, a graph applies the
+  changes after the last sequence it has seen — a changed vector
+  tombstones the old node. Deleted documents are tombstoned when a query
+  finds them gone, and a count check (every minute) notices the rest.
+* **Rebuilds** run in the background when tombstones exceed a quarter of
+  the live nodes, when the store holds more than 10 % fewer vectors than
+  the graph, and every `rebuild_interval_secs` (6 h); the old graph serves
+  until the new one is installed. A graph whose tenant shrinks below half
+  the threshold is dropped.
+* **Memory.** Graphs are not persisted: they are rebuilt from the stored
+  vectors at start-up (`warm`; exact search until ready). All graphs
+  together, including one being rebuilt, stay within `search.ann.max_bytes`
+  (about 1.7 KiB per 384-dimension vector); a tenant that does not fit is
+  searched exactly. `/admin/v1/search` reports each graph's state, size and
+  tombstones.
+
+Why a small in-house HNSW rather than a crate: `hnsw_rs` brings ~100
+`unsafe` blocks, exported C symbols, `mmap-rs`, `rayon` and `env_logger`;
+`instant-distance` cannot insert incrementally; rust-cv `hnsw` is
+unmaintained (2021), uses integer distances and lacks the selection
+heuristic. Ours is ~400 lines of safe Rust with tombstones and filtered
+search, tested for recall@10 ≥ 0.95 against exact search.
 
 ### Console
 

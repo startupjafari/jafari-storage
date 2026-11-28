@@ -359,6 +359,19 @@ http_timeout_secs = 30
 max_content_bytes = 1048576   # text content read from objects up to this size
 reindex_on_start = true
 
+# Approximate nearest-neighbour (HNSW) graphs for semantic search over large
+# vector sets. In memory only, rebuilt from the stored vectors at start-up;
+# one graph per tenant and embedding model. Queries whose buckets hold fewer
+# than `threshold` vectors are scored exactly.
+[search.ann]
+enabled = true
+threshold = 10000             # vectors (1-100000)
+max_bytes = 1073741824        # all graphs together (≈ 1.7 KiB per 384-dim vector)
+m = 16                        # links per node (layer 0: 2m)
+ef_construction = 200
+ef_search = 128               # higher = better recall, slower queries
+rebuild_interval_secs = 21600 # full rebuild (purges deletions)
+
 [portable]
 migration_interval_secs = 10
 migration_budget_secs = 30
