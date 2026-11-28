@@ -322,6 +322,10 @@ describe('overview dashboard', () => {
         .getAttribute('href'),
     ).toContain('/console/buckets/photos')
     expect(within(panel).getByText(/is at 95% of its quota/)).toBeInTheDocument()
+    expect(within(panel).getByRole('link', { name: /Open bucket/ })).toHaveAttribute(
+      'href',
+      '/console/buckets/photos?tab=quota',
+    )
     expect(screen.getByText('1 damaged')).toBeInTheDocument()
   })
 })

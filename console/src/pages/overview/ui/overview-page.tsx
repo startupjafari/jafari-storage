@@ -534,6 +534,8 @@ function Attention({
         }),
         to: '/buckets/$bucket',
         params: { bucket: b.name },
+        // Straight to the bucket's quota tab: that is what needs the attention.
+        search: { tab: 'quota' },
         linkLabel: 'overview.attention.openBucket',
       })
     }
