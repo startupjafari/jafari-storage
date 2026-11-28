@@ -6,21 +6,8 @@ import { api, keys } from 'shared/api/endpoints'
 import { ApiError, errorMessage } from 'shared/api/client'
 import { setToken, signOutReason } from 'shared/api/auth'
 import type { AuthConfig } from 'shared/api/types'
-import { LOCALE_FLAG, MENU_LOCALES } from 'shared/config/preferences'
-import { LOCALE_INFO, useI18n, type Key, type Locale } from 'shared/i18n'
-import {
-  AuthSplitLayout,
-  Button,
-  FieldError,
-  Flag,
-  Input,
-  Label,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from 'shared/ui'
+import { useI18n, type Key } from 'shared/i18n'
+import { AuthSplitLayout, Button, FieldError, Input, Label } from 'shared/ui'
 import type { LoginRedirect } from '../model/login-redirect'
 
 /** A node that does not answer the sign-in options (older versions) only knows the token. */
@@ -113,7 +100,6 @@ export function SignIn({ login }: { login?: LoginRedirect }) {
         ) : (
           <PasswordForm oidc={oidc} onToken={tokenLogin ? () => setTokenMode(true) : undefined} />
         )}
-        <LanguageRow />
       </div>
     </AuthSplitLayout>
   )
@@ -355,35 +341,6 @@ function TokenForm({ onBack, oidc }: { onBack?: () => void; oidc: AuthConfig['oi
           </button>
         )}
       </form>
-    </div>
-  )
-}
-
-/** The interface language, before anyone is signed in: a flag and the language's own name. */
-function LanguageRow() {
-  const { t, locale, setLocale } = useI18n()
-  return (
-    <div className="flex justify-center">
-      <Select value={locale} onValueChange={(v) => setLocale(v as Locale)}>
-        <SelectTrigger
-          size="sm"
-          aria-label={t('language.label')}
-          lang={locale}
-          className="w-auto gap-1.5 border-transparent bg-transparent shadow-none"
-        >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {MENU_LOCALES.map((l) => (
-            <SelectItem key={l} value={l} lang={l}>
-              <span className="flex items-center gap-2">
-                <Flag code={LOCALE_FLAG[l]} />
-                {LOCALE_INFO[l].name}
-              </span>
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
     </div>
   )
 }

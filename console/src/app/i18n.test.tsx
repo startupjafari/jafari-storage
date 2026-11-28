@@ -150,18 +150,16 @@ describe('language switch', () => {
     ).toBeInTheDocument()
   })
 
-  it('is on the sign-in page too', async () => {
+  it('is not offered on the sign-in page, which uses the remembered language', async () => {
+    setLocale('ru', false)
     mockApi({ 'GET /admin/v1/info': apiError(401, 'Unauthorized', 'invalid token') })
     const user = userEvent.setup()
     renderAt('/')
-    expect(await screen.findByLabelText('Admin token')).toBeInTheDocument()
-    await user.click(screen.getByRole('combobox', { name: 'Language' }))
-    await user.click(await screen.findByRole('option', { name: 'Русский' }))
-    const input = screen.getByLabelText('Токен администратора')
+    const input = await screen.findByLabelText('Токен администратора')
+    expect(screen.queryByRole('combobox', { name: 'Язык' })).not.toBeInTheDocument()
     await user.type(input, 'wrong')
     await user.click(screen.getByRole('button', { name: 'Войти' }))
     expect(await screen.findByText('Этот токен не принят.')).toBeInTheDocument()
-    expect(window.localStorage.getItem('jafari.console.locale')).toBe('ru')
   })
 })
 
