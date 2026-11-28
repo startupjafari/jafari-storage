@@ -203,7 +203,7 @@ function PasswordForm({ oidc, onToken }: { oidc: AuthConfig['oidc']; onToken?: (
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-1">
-        <h1 className="text-2xl font-semibold">{t('signIn.formTitle')}</h1>
+        <h2 className="text-2xl font-semibold">{t('signIn.formTitle')}</h2>
         <p className="text-sm text-muted-foreground">{t('signIn.formSubtitlePassword')}</p>
       </div>
 
@@ -303,9 +303,9 @@ function TokenForm({ onBack, oidc }: { onBack?: () => void; oidc: AuthConfig['oi
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-1">
-        <h1 className="text-2xl font-semibold">
+        <h2 className="text-2xl font-semibold">
           {onBack ? t('signIn.tokenTitle') : t('signIn.formTitle')}
-        </h1>
+        </h2>
         <p className="text-sm text-muted-foreground">
           {oidc ? t('signIn.formSubtitleOidc') : t('signIn.formSubtitle')}
         </p>
