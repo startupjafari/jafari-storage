@@ -338,7 +338,7 @@ function AuditRow({ event, onOpen }: { event: AuditEvent; onOpen: () => void }) 
   return (
     <TableRow onClick={onOpen} className="cursor-pointer hover:bg-muted/40">
       <TableCell className="text-muted-foreground">
-        <RelativeTime iso={event.occurredAt} />
+        <RelativeTime iso={event.occurredAt} className="max-md:whitespace-normal" />
       </TableCell>
       <TableCell>
         <TableText value={event.action} className="font-mono text-xs" />
