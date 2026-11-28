@@ -1,8 +1,13 @@
-import type { ComponentProps } from 'react';
-import { cn } from 'shared/lib/utils';
-import { FIELD_SIZE, type ControlSize } from './control-size';
+import type { ComponentProps } from 'react'
+import { cn } from 'shared/lib/utils'
+import { FIELD_SIZE, type ControlSize } from './control-size'
 
-function Input({ className, type, size = 'lg', ...props }: Omit<ComponentProps<'input'>, 'size'> & { size?: ControlSize }) {
+function Input({
+  className,
+  type,
+  size = 'lg',
+  ...props
+}: Omit<ComponentProps<'input'>, 'size'> & { size?: ControlSize }) {
   return (
     <input
       type={type}
@@ -17,7 +22,7 @@ function Input({ className, type, size = 'lg', ...props }: Omit<ComponentProps<'
       )}
       {...props}
     />
-  );
+  )
 }
 
-export { Input };
+export { Input }

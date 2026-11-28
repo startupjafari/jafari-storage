@@ -7,7 +7,7 @@
 // component renders with markup (see i18n/rich.tsx). An object with `other`
 // is a plural: forms by Intl.PluralRules category, `{count}` is the number.
 
-import type { Catalog } from './core';
+import type { Catalog } from './core'
 
 export const en = {
   app: {
@@ -154,7 +154,8 @@ export const en = {
     formTitle: 'Sign in to the console',
     formSubtitle: 'Enter the admin token of this node to continue.',
     brandTitle: 'Object storage that understands your data',
-    brandSubtitle: 'S3-compatible storage with encryption at rest, replication across nodes, search and adaptive media delivery, all managed from one console.',
+    brandSubtitle:
+      'S3-compatible storage with encryption at rest, replication across nodes, search and adaptive media delivery, all managed from one console.',
     copyright: '© {year} Jafari Technologies',
     tokenLabel: 'Admin token',
     submit: 'Sign in',
@@ -164,12 +165,14 @@ export const en = {
     apiDisabled: 'The admin API is disabled on this node.',
     failed: 'Could not sign in.',
     hint: "The node's admin token, the value of <code>JAFARI_ADMIN__TOKEN</code>. It is kept only in this tab's session storage and is gone when the tab closes.",
-    formSubtitleOidc: 'Sign in with your organisation account, or enter the admin token of this node.',
+    formSubtitleOidc:
+      'Sign in with your organisation account, or enter the admin token of this node.',
     formSubtitleOidcOnly: 'Sign in with your organisation account to continue.',
     oidcButton: 'Sign in with {name}',
     or: 'or',
     oidcExchanging: 'Finishing sign-in…',
-    oidcDenied: 'You signed in, but your account has no role on this node. Ask an administrator to bind a role to your user or one of your groups.',
+    oidcDenied:
+      'You signed in, but your account has no role on this node. Ask an administrator to bind a role to your user or one of your groups.',
     oidcFailed: 'Signing in with your organisation account failed. Try again.',
     oidcExpired: 'The sign-in took too long or its link was already used. Try again.',
     oidcIdp: 'The identity provider did not complete the sign-in.',
@@ -323,16 +326,21 @@ export const en = {
     modeExplain: {
       performance: 'Plenty of headroom: requests and background work run at full speed.',
       balanced: 'Some load: background work is paced so that requests stay fast.',
-      protection: 'High load: background work is held back and new transfers are limited to keep the node responsive.',
+      protection:
+        'High load: background work is held back and new transfers are limited to keep the node responsive.',
       critical: 'Overloaded: only essential traffic is let through until pressure drops.',
       recovery: 'Pressure is dropping: limits are lifted step by step.',
     },
     governorMode: 'Governor mode:',
     load: 'Load',
-    loadSubtitle: 'The governor watches CPU, memory, disk and latency, and slows background work when the node is busy.',
+    loadSubtitle:
+      'The governor watches CPU, memory, disk and latency, and slows background work when the node is busy.',
     unknownMode: 'Unknown mode.',
     inModeFor: 'In this mode for {duration}',
-    modeChanges: { one: '{count} mode change since start.', other: '{count} mode changes since start.' },
+    modeChanges: {
+      one: '{count} mode change since start.',
+      other: '{count} mode changes since start.',
+    },
     overallPressure: 'Overall pressure',
     cpu: 'CPU',
     memory: 'Memory',
@@ -354,7 +362,8 @@ export const en = {
     diskFree: '{size} free',
     attention: {
       title: 'Needs attention',
-      subtitle: 'Problems found on this node, newest checks first. Each links to where it can be fixed.',
+      subtitle:
+        'Problems found on this node, newest checks first. Each links to where it can be fixed.',
       allClear: 'All clear',
       allClearBody: 'No damaged data, failed jobs or migrations, unreachable nodes or full quotas.',
       blob: 'A blob is <b>{health}</b>',
@@ -364,7 +373,10 @@ export const en = {
         one: '{count} more damaged blob (see Integrity below)',
         other: '{count} more damaged blobs (see Integrity below)',
       },
-      nodesDown: { one: '{count} node not answering: {ids}', other: '{count} nodes not answering: {ids}' },
+      nodesDown: {
+        one: '{count} node not answering: {ids}',
+        other: '{count} nodes not answering: {ids}',
+      },
       jobsFailed: {
         one: '{count} background job failed (thumbnails, renditions, expiry…)',
         other: '{count} background jobs failed (thumbnails, renditions, expiry…)',
@@ -375,8 +387,10 @@ export const en = {
       },
       quota: 'Bucket <code>{name}</code> is at {percent} of its quota',
       disk: "The node's disk is {percent} full",
-      critical: 'The node is overloaded (governor in critical mode): only essential traffic is let through until pressure drops.',
-      protection: 'The node is under high load (governor in protection mode): background work is held back.',
+      critical:
+        'The node is overloaded (governor in critical mode): only essential traffic is let through until pressure drops.',
+      protection:
+        'The node is under high load (governor in protection mode): background work is held back.',
       openObject: 'Open object',
       openCluster: 'Open cluster',
       reviewJobs: 'Review jobs',
@@ -425,13 +439,16 @@ export const en = {
 
   buckets: {
     title: 'Buckets',
-    subtitle: 'Where objects live. Open a bucket to browse it and set its quota, residency and lifecycle.',
+    subtitle:
+      'Where objects live. Open a bucket to browse it and set its quota, residency and lifecycle.',
     filterPlaceholder: 'Filter by name',
     filterLabel: 'Filter buckets by name',
     all: 'All buckets',
-    allSubtitle: "Sizes are what clients stored (before compression). Quotas cap a bucket's size or object count.",
+    allSubtitle:
+      "Sizes are what clients stored (before compression). Quotas cap a bucket's size or object count.",
     emptyTitle: 'No buckets yet',
-    emptyDescription: 'Buckets are created with any S3 client, for example {command}. They show up here right away.',
+    emptyDescription:
+      'Buckets are created with any S3 client, for example {command}. They show up here right away.',
     noMatch: 'No bucket matches “{filter}”',
     noMatchDescription: 'Check the spelling, or clear the filter to see every bucket.',
     clearFilter: 'Clear filter',
@@ -470,12 +487,14 @@ export const en = {
     noQuota: 'No quota',
     quota: {
       title: 'Quota',
-      subtitle: "A cap on this bucket's size or object count. Uploads that would pass it are refused.",
+      subtitle:
+        "A cap on this bucket's size or object count. Uploads that would pass it are refused.",
       clear: 'Bucket <code>{bucket}</code> will have no size or object limit.',
     },
     residency: {
       title: 'Residency',
-      subtitle: "The jurisdictions (countries or regions) where copies of this bucket's data may be kept.",
+      subtitle:
+        "The jurisdictions (countries or regions) where copies of this bucket's data may be kept.",
       editRule: 'Edit rule',
       addRule: 'Add rule',
       allowed: 'Allowed jurisdictions',
@@ -508,7 +527,8 @@ export const en = {
     },
     lifecycle: {
       title: 'Lifecycle',
-      subtitle: 'Rules that expire old objects and versions. They run on their own; here you can preview or run them now.',
+      subtitle:
+        'Rules that expire old objects and versions. They run on their own; here you can preview or run them now.',
       preview: 'Preview (dry run)',
       applyNow: 'Apply now',
       running: 'Running…',
@@ -540,14 +560,16 @@ export const en = {
       failed: 'Lifecycle run failed',
       confirmTitle: 'Apply lifecycle rules now?',
       confirm: 'Apply',
-      confirmBody: 'Objects and versions matched by the rules of <code>{bucket}</code> are deleted now. This cannot be undone.',
+      confirmBody:
+        'Objects and versions matched by the rules of <code>{bucket}</code> are deleted now. This cannot be undone.',
       confirmNote: 'Preview with a dry run first if unsure.',
     },
   },
 
   objects: {
     title: 'Objects',
-    subtitle: 'Folders are key prefixes ending in “/”. Select an object to see its metadata and where its data is kept.',
+    subtitle:
+      'Folders are key prefixes ending in “/”. Select an object to see its metadata and where its data is kept.',
     folder: 'Folder',
     emptyFolder: 'This folder is empty',
     emptyBucket: 'This bucket is empty',
@@ -582,7 +604,8 @@ export const en = {
     tags: 'Tags',
     noTags: 'No tags.',
     segments: 'Segments ({count})',
-    segmentsHint: "The stored pieces of this object's data and every place a copy of each piece is kept.",
+    segmentsHint:
+      "The stored pieces of this object's data and every place a copy of each piece is kept.",
     noData: 'No data (empty object or delete marker).',
     encrypted: 'encrypted',
     plaintext: 'plaintext',
@@ -596,7 +619,8 @@ export const en = {
 
   accessKeys: {
     title: 'Access keys',
-    subtitle: 'S3 credentials for applications and people. Each key has a role and can be limited to some buckets.',
+    subtitle:
+      'S3 credentials for applications and people. Each key has a role and can be limited to some buckets.',
     create: 'Create key',
     keys: 'Keys',
     keysSubtitle:
@@ -651,14 +675,16 @@ export const en = {
 
   roles: {
     title: 'Roles & bindings',
-    subtitle: 'Who may do what: roles are sets of permissions, bindings give a role to an access key, an OIDC user or an OIDC group.',
+    subtitle:
+      'Who may do what: roles are sets of permissions, bindings give a role to an access key, an OIDC user or an OIDC group.',
     roles: 'Roles',
     rolesSubtitle: 'Built-in roles are fixed; create custom roles for anything in between.',
     create: 'Create role',
     emptyTitle: 'No roles',
     emptyDescription: 'The node lists its built-in roles here; none were returned.',
     name: 'Name',
-    nameHint: 'Lowercase letters, digits, dots, dashes and underscores; it cannot be changed later.',
+    nameHint:
+      'Lowercase letters, digits, dots, dashes and underscores; it cannot be changed later.',
     namePlaceholder: 'e.g. media-uploader',
     kind: 'Type',
     builtin: 'built-in',
@@ -666,7 +692,8 @@ export const en = {
     description: 'Description',
     descriptionHint: 'What the role is for, so others recognise it.',
     permissions: 'Permissions',
-    permissionsHint: 'Each permission allows one action or a pattern (a trailing * matches the rest). Data-plane actions can be limited to a bucket and a key prefix.',
+    permissionsHint:
+      'Each permission allows one action or a pattern (a trailing * matches the rest). Data-plane actions can be limited to a bucket and a key prefix.',
     more: { one: '+{count} more', other: '+{count} more' },
     edit: 'Edit',
     save: 'Save role',
@@ -699,30 +726,36 @@ export const en = {
     deleteFailed: 'Could not delete the role',
     deleteTitle: 'Delete role?',
     deleteConfirm: 'Delete role',
-    deleteBody: 'Role <code>{name}</code> is removed. A role that is still bound cannot be deleted: remove its bindings first.',
+    deleteBody:
+      'Role <code>{name}</code> is removed. A role that is still bound cannot be deleted: remove its bindings first.',
     bindings: 'Bindings',
-    bindingsSubtitle: 'A binding gives a role to an access key, an OIDC user (its subject) or an OIDC group.',
+    bindingsSubtitle:
+      'A binding gives a role to an access key, an OIDC user (its subject) or an OIDC group.',
     filterRole: 'Filter by role',
     allRoles: 'All roles',
     bind: 'Bind role',
     noBindingsTitle: 'No bindings yet',
     noBindingsForRole: 'Nobody is bound to {role}',
-    noBindingsDescription: 'Access keys keep their own role without a binding. Bind roles to give people who sign in with OIDC, or keys that need more, their permissions.',
+    noBindingsDescription:
+      'Access keys keep their own role without a binding. Bind roles to give people who sign in with OIDC, or keys that need more, their permissions.',
     principal: 'Principal',
     role: 'Role',
     boundBy: 'Bound by',
     unbind: 'Remove binding',
     unbindLabel: 'Remove binding of {role} from {principal}',
     unbindTitle: 'Remove binding?',
-    unbindBody: '<code>{principal}</code> loses the permissions of role <code>{role}</code> at once.',
+    unbindBody:
+      '<code>{principal}</code> loses the permissions of role <code>{role}</code> at once.',
     unbound: 'Role {role} removed from {principal}',
     unbindFailed: 'Could not remove the binding',
     bindTitle: 'Bind role',
     bindDescription: 'The principal gets the role’s permissions at once.',
     principalKind: 'Principal type',
     principalId: 'Principal',
-    principalHintKey: 'The access key ID, e.g. JSAK…. The key keeps its own role; the binding adds to it.',
-    principalHintUser: 'The user’s subject as the identity provider sends it (the configured user claim, “sub” by default).',
+    principalHintKey:
+      'The access key ID, e.g. JSAK…. The key keeps its own role; the binding adds to it.',
+    principalHintUser:
+      'The user’s subject as the identity provider sends it (the configured user claim, “sub” by default).',
     principalHintGroup: 'The group name exactly as it appears in the groups claim of the ID token.',
     errorRole: 'Choose a role.',
     errorPrincipal: 'Enter the principal.',
@@ -758,7 +791,8 @@ export const en = {
     editor: {
       titleNew: 'New intent policy',
       titleVersion: 'New version of {name}',
-      description: 'Stored versions never change: saving adds a new version that takes effect for new uploads.',
+      description:
+        'Stored versions never change: saving adds a new version that takes effect for new uploads.',
       store: 'Store version',
       name: 'Intent name',
       nameHint: 'a-z, 0-9 and -, e.g. invoices',
@@ -782,7 +816,8 @@ export const en = {
       emptyFiltered: 'No jobs in state “{state}”',
       emptyAll: 'No jobs yet',
       emptyFilteredDescription: 'Pick another state, or “all”.',
-      emptyAllDescription: 'Jobs appear when objects with an intent that needs work (renditions, expiry) are uploaded.',
+      emptyAllDescription:
+        'Jobs appear when objects with an intent that needs work (renditions, expiry) are uploaded.',
       id: 'ID',
       object: 'Object',
       intent: 'Intent',
@@ -815,7 +850,8 @@ export const en = {
       '30d': 'Last 30 days',
     },
     events: 'Events',
-    eventsSubtitle: 'Success, failure (the action broke) or denied (no permission or a bad credential).',
+    eventsSubtitle:
+      'Success, failure (the action broke) or denied (no permission or a bad credential).',
     emptyTitle: 'No events match these filters',
     emptyFiltered: 'Widen the time window or clear the filters.',
     emptyAll: 'Nothing has happened in this time window yet.',
@@ -832,7 +868,8 @@ export const en = {
 
   encryption: {
     title: 'Encryption',
-    subtitle: 'Data on disk is encrypted. Rotate the master key here and see which key protects how much data.',
+    subtitle:
+      'Data on disk is encrypted. Rotate the master key here and see which key protects how much data.',
     rewrap: 'Re-wrap old data keys',
     rotate: 'Rotate key',
     newData: 'New data',
@@ -862,7 +899,8 @@ export const en = {
     current: 'current',
     older: 'older, re-wrap pending',
     storage: 'Storage',
-    storageSubtitle: 'Data as clients sent it, and what is actually written to disk after compression.',
+    storageSubtitle:
+      'Data as clients sent it, and what is actually written to disk after compression.',
     data: 'Data',
     onDisk: 'On disk',
     noData: 'No data yet.',
@@ -883,7 +921,8 @@ export const en = {
 
   cluster: {
     title: 'Cluster',
-    subtitle: 'The nodes that keep copies of the data, whether they are up, and where copies live. Refreshes every 10 s.',
+    subtitle:
+      'The nodes that keep copies of the data, whether they are up, and where copies live. Refreshes every 10 s.',
     feature: 'Placement (cluster)',
     notConfigured:
       'This node runs standalone: it keeps one copy of every blob on its own disk. Enable placement in the node configuration to run several nodes together.',
@@ -898,13 +937,17 @@ export const en = {
     timeoutHint: 'Nodes time out after {secs} s',
     standaloneHint: 'This node works on its own',
     hintTitle: 'Copies and quorum.',
-    hintReplicas: { one: 'Each blob is stored on {count} node.', other: 'Each blob is stored on {count} nodes.' },
+    hintReplicas: {
+      one: 'Each blob is stored on {count} node.',
+      other: 'Each blob is stored on {count} nodes.',
+    },
     hintQuorum: {
       one: 'An upload is confirmed as soon as {count} copy is written (the write quorum); the remaining copies are made in the background.',
       other:
         'An upload is confirmed as soon as {count} copies are written (the write quorum); the remaining copies are made in the background.',
     },
-    hintDrain: '<b>Drain</b> a node before taking it away: it keeps serving reads while its copies move elsewhere.',
+    hintDrain:
+      '<b>Drain</b> a node before taking it away: it keeps serving reads while its copies move elsewhere.',
     nodes: 'Nodes ({count})',
     nodesSubtitle: 'A node is “down” when it has not sent a heartbeat within the node timeout.',
     noNodesTitle: 'No nodes registered',
@@ -923,7 +966,8 @@ export const en = {
     notSet: 'not set',
     nodeTimeout: 'Node timeout',
     locations: 'Copies per location',
-    locationsSubtitle: 'Where copies of blobs are kept: on nodes (node:…) or on external backends (backend:…).',
+    locationsSubtitle:
+      'Where copies of blobs are kept: on nodes (node:…) or on external backends (backend:…).',
     noLocationsTitle: 'No placement records yet',
     noLocationsDescription: 'They appear as soon as data is stored.',
     location: 'Location',
@@ -939,9 +983,11 @@ export const en = {
       drain: 'Drain',
       remove: 'Remove',
       activate: 'Activate',
-      drainExplain: 'The node keeps serving reads but receives no new copies; its data moves to other nodes.',
+      drainExplain:
+        'The node keeps serving reads but receives no new copies; its data moves to other nodes.',
       removeFromActive: 'The node leaves the cluster. Drain it first so that no copies are lost.',
-      removeFromDraining: 'The node leaves the cluster. Make sure draining has moved its copies away first.',
+      removeFromDraining:
+        'The node leaves the cluster. Make sure draining has moved its copies away first.',
       activateFromDraining: 'The node receives new copies again.',
       activateFromRemoved: 'The node rejoins the cluster and receives new copies.',
       confirmDrain: 'Drain node {id}?',
@@ -954,11 +1000,13 @@ export const en = {
 
   backends: {
     title: 'Backends',
-    subtitle: 'External S3-compatible buckets (AWS S3, R2, MinIO, another Jafari node) that can hold copies of your data.',
+    subtitle:
+      'External S3-compatible buckets (AWS S3, R2, MinIO, another Jafari node) that can hold copies of your data.',
     add: 'Add backend',
     addFirst: 'Add the first backend',
     placementOffTitle: 'Placement is not configured on this node.',
-    placementOff: 'Backends can be listed but not added or checked until placement is enabled in the node configuration.',
+    placementOff:
+      'Backends can be listed but not added or checked until placement is enabled in the node configuration.',
     whatTitle: 'What are backends for?',
     what: 'A backend is a bucket at another provider. Use it as an off-site copy, to move cold data out of the cluster (tiering), or to keep data in a given jurisdiction. Data gets there through <b>migrations</b>.',
     list: 'Backends',
@@ -1003,11 +1051,13 @@ export const en = {
       bucket: 'Bucket is required.',
       jurisdiction: 'Jurisdiction: 1-32 of a-z, 0-9 and - (e.g. eu, kz).',
       credentials: 'Access key and secret key are required.',
-      unreachable: 'The backend could not be reached: {detail}. Fix the settings, or tick “Skip connectivity check”.',
+      unreachable:
+        'The backend could not be reached: {detail}. Fix the settings, or tick “Skip connectivity check”.',
       createFailed: 'Could not add the backend',
     },
     createTitle: 'Add backend',
-    createDescription: 'The node checks that it can reach the bucket with these credentials before saving.',
+    createDescription:
+      'The node checks that it can reach the bucket with these credentials before saving.',
     added: 'Backend {name} added',
     kind: 'Kind',
     endpoint: 'Endpoint',
@@ -1033,7 +1083,8 @@ export const en = {
     title: 'Migrations',
     subtitle: "Copy, move or bring back a bucket's data between this cluster and a backend.",
     start: 'Start migration',
-    placementOff: 'Migrations cannot be started until placement is enabled in the node configuration.',
+    placementOff:
+      'Migrations cannot be started until placement is enabled in the node configuration.',
     modes: {
       copy: 'Copy the data to the backend. The copies on this cluster’s nodes stay (an extra off-site copy).',
       move: 'Copy the data to the backend, then remove the copies on this cluster’s nodes (tiering out).',
@@ -1044,7 +1095,8 @@ export const en = {
       'Running migrations refresh every 3 seconds. A migration can be paused, resumed, cancelled or rolled back.',
     feature: 'Placement (migrations)',
     emptyTitle: 'No migrations yet',
-    emptyDescription: 'Start one to copy or move a bucket (or a folder of it) to a <link>backend</link>.',
+    emptyDescription:
+      'Start one to copy or move a bucket (or a folder of it) to a <link>backend</link>.',
     startFirst: 'Start the first migration',
     migration: 'Migration',
     mode: 'Mode',
@@ -1118,7 +1170,8 @@ export const en = {
     typeQuery: 'Type a query to search',
     typeQueryDescription: 'Results link straight to the object in its bucket.',
     index: 'Index',
-    indexSubtitle: 'What has been indexed so far. Reindex after changing the embedder or if results look stale.',
+    indexSubtitle:
+      'What has been indexed so far. Reindex after changing the embedder or if results look stale.',
     reindex: 'Reindex',
     reindexStarted: 'Reindex started in the background',
     reindexFailed: 'Could not start the reindex',
@@ -1164,10 +1217,10 @@ export const en = {
     entries: { one: '{count} entry', other: '{count} entries' },
     usedOf: '{tier} used',
   },
-} as const;
+} as const
 
 /** The shape of every catalogue. */
-export type Messages = Catalog<typeof en>;
+export type Messages = Catalog<typeof en>
 
 // The reference catalogue must satisfy its own shape.
-en satisfies Messages;
+en satisfies Messages

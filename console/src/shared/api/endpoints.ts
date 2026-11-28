@@ -1,6 +1,6 @@
 // Typed wrappers over the admin API, one function per endpoint.
 
-import { request } from './client';
+import { request } from './client'
 import type {
   AccessKey,
   AuditOutcome,
@@ -49,10 +49,10 @@ import type {
   SearchStatus,
   Usage,
   UsageEntry,
-} from './types';
+} from './types'
 
-const V1 = '/admin/v1';
-const seg = encodeURIComponent;
+const V1 = '/admin/v1'
+const seg = encodeURIComponent
 
 export const api = {
   // ---- sign-in and identity
@@ -60,7 +60,11 @@ export const api = {
   authConfig: () => request<AuthConfig>(`${V1}/auth/config`, { noSignOutOn401: true }),
   /** Exchange the one-time code of an OIDC sign-in for a session token. */
   createSession: (code: string) =>
-    request<Session>(`${V1}/auth/session`, { method: 'POST', json: { code }, noSignOutOn401: true }),
+    request<Session>(`${V1}/auth/session`, {
+      method: 'POST',
+      json: { code },
+      noSignOutOn401: true,
+    }),
   whoami: () => request<WhoAmI>(`${V1}/auth/whoami`),
   /** Ends an OIDC session on the server; with the admin token it changes nothing. */
   logout: () => request<void>(`${V1}/auth/logout`, { method: 'POST', noSignOutOn401: true }),
@@ -110,7 +114,8 @@ export const api = {
     request<CreatedKey>(`${V1}/access-keys`, { method: 'POST', json: body }),
   setAccessKeyStatus: (id: string, status: 'active' | 'disabled') =>
     request<void>(`${V1}/access-keys/${seg(id)}`, { method: 'PATCH', json: { status } }),
-  deleteAccessKey: (id: string) => request<void>(`${V1}/access-keys/${seg(id)}`, { method: 'DELETE' }),
+  deleteAccessKey: (id: string) =>
+    request<void>(`${V1}/access-keys/${seg(id)}`, { method: 'DELETE' }),
 
   // ---- roles and bindings
   rbacActions: () => request<RbacVocabulary>(`${V1}/rbac/actions`),
@@ -123,11 +128,11 @@ export const api = {
     request<RbacRole>(`${V1}/roles/${seg(name)}`, { method: 'PUT', json: body }),
   deleteRole: (name: string) => request<void>(`${V1}/roles/${seg(name)}`, { method: 'DELETE' }),
   bindings: (params: {
-    role?: string;
-    principalKind?: PrincipalKind;
-    principalId?: string;
-    after?: number;
-    limit?: number;
+    role?: string
+    principalKind?: PrincipalKind
+    principalId?: string
+    after?: number
+    limit?: number
   }) => request<BindingsPage>(`${V1}/bindings`, { query: { ...params } }),
   createBinding: (body: { role: string; principalKind: PrincipalKind; principalId: string }) =>
     request<RoleBinding>(`${V1}/bindings`, { method: 'POST', json: body }),
@@ -135,12 +140,12 @@ export const api = {
 
   // ---- audit
   audit: (params: {
-    since?: string;
-    action?: string;
-    actorId?: string;
-    outcome?: AuditOutcome;
-    limit?: number;
-    before?: number;
+    since?: string
+    action?: string
+    actorId?: string
+    outcome?: AuditOutcome
+    limit?: number
+    before?: number
   }) => request<AuditPage>(`${V1}/audit`, { query: { ...params } }),
 
   // ---- intents and jobs
@@ -182,8 +187,12 @@ export const api = {
 
   // ---- migrations
   migrations: () => request<{ migrations: Migration[] }>(`${V1}/migrations`),
-  startMigration: (body: { bucket: string; prefix: string; backend: string; mode: MigrationMode }) =>
-    request<Migration>(`${V1}/migrations`, { method: 'POST', json: body }),
+  startMigration: (body: {
+    bucket: string
+    prefix: string
+    backend: string
+    mode: MigrationMode
+  }) => request<Migration>(`${V1}/migrations`, { method: 'POST', json: body }),
   controlMigration: (id: string, action: MigrationAction) =>
     request<Migration | undefined>(`${V1}/migrations/${seg(id)}/${action}`, { method: 'POST' }),
 
@@ -195,9 +204,14 @@ export const api = {
   searchStatus: () => request<SearchStatus>(`${V1}/search`),
   reindex: () =>
     request<{ started: boolean } | ReindexReport>(`${V1}/search/reindex`, { method: 'POST' }),
-  search: (params: { q: string; mode?: SearchMode; bucket?: string; prefix?: string; limit?: number }) =>
-    request<{ results: SearchHit[] }>(`${V1}/search/query`, { query: { ...params } }),
-};
+  search: (params: {
+    q: string
+    mode?: SearchMode
+    bucket?: string
+    prefix?: string
+    limit?: number
+  }) => request<{ results: SearchHit[] }>(`${V1}/search/query`, { query: { ...params } }),
+}
 
 /** Query keys, grouped so a mutation can invalidate a whole area. */
 export const keys = {
@@ -212,7 +226,8 @@ export const keys = {
   integrity: ['integrity'] as const,
   buckets: ['buckets'] as const,
   residency: (bucket: string) => ['residency', bucket] as const,
-  objects: (bucket: string, prefix: string, after: string) => ['objects', bucket, prefix, after] as const,
+  objects: (bucket: string, prefix: string, after: string) =>
+    ['objects', bucket, prefix, after] as const,
   objectsOf: (bucket: string) => ['objects', bucket] as const,
   object: (bucket: string, key: string) => ['object', bucket, key] as const,
   accessKeys: ['access-keys'] as const,
@@ -228,4 +243,4 @@ export const keys = {
   cache: ['cache'] as const,
   searchStatus: ['search-status'] as const,
   search: (params: unknown) => ['search', params] as const,
-};
+}

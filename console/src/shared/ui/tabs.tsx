@@ -1,17 +1,17 @@
-import type { ComponentProps } from 'react';
-import { Tabs as TabsPrimitive } from 'radix-ui';
-import { useScrollRow } from 'shared/lib/use-scroll-row';
-import { cn } from 'shared/lib/utils';
+import type { ComponentProps } from 'react'
+import { Tabs as TabsPrimitive } from 'radix-ui'
+import { useScrollRow } from 'shared/lib/use-scroll-row'
+import { cn } from 'shared/lib/utils'
 
 // StudentHub's Tabs (shared/ui/tabs.tsx, radix-ui), in the same visual language as
 // SegmentedTabs: a visible track `bg-muted/50` and a raised active tab `bg-background`.
 // On phones the tab list scrolls.
-const Tabs = TabsPrimitive.Root;
+const Tabs = TabsPrimitive.Root
 
 function TabsList({ className, style, ...props }: ComponentProps<typeof TabsPrimitive.List>) {
   // A long tab list drags with the mouse, fades at its edges and knows it scrolls
   // (lib/use-scroll-row). Touch scrolling is native.
-  const row = useScrollRow<HTMLDivElement>();
+  const row = useScrollRow<HTMLDivElement>()
   return (
     <TabsPrimitive.List
       data-slot="tabs-list"
@@ -25,7 +25,7 @@ function TabsList({ className, style, ...props }: ComponentProps<typeof TabsPrim
       {...props}
       ref={row.ref}
     />
-  );
+  )
 }
 
 function TabsTrigger({ className, ...props }: ComponentProps<typeof TabsPrimitive.Trigger>) {
@@ -38,11 +38,17 @@ function TabsTrigger({ className, ...props }: ComponentProps<typeof TabsPrimitiv
       )}
       {...props}
     />
-  );
+  )
 }
 
 function TabsContent({ className, ...props }: ComponentProps<typeof TabsPrimitive.Content>) {
-  return <TabsPrimitive.Content data-slot="tabs-content" className={cn('mt-4 outline-none', className)} {...props} />;
+  return (
+    <TabsPrimitive.Content
+      data-slot="tabs-content"
+      className={cn('mt-4 outline-none', className)}
+      {...props}
+    />
+  )
 }
 
-export { Tabs, TabsList, TabsTrigger, TabsContent };
+export { Tabs, TabsList, TabsTrigger, TabsContent }

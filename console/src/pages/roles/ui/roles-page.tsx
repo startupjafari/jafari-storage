@@ -1,19 +1,26 @@
-import { useId, useState, type FormEvent, type ReactNode } from 'react';
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Eye, Link2, Pencil, Plus, Trash2, UserCog } from 'lucide-react';
-import { api, keys } from 'shared/api/endpoints';
-import type { Permission, PermissionInput, PrincipalKind, RbacAction, RbacRole, RoleBinding } from 'shared/api/types';
-import { Page, PageHeader } from 'shared/ui/page-header';
-import { SectionPanel } from 'shared/ui/section-panel';
-import { Badge } from 'shared/ui/badge';
-import { Button } from 'shared/ui/button';
-import { Input } from 'shared/ui/input';
-import { Field } from 'shared/ui/field';
-import { Label } from 'shared/ui/label';
-import { FieldError } from 'shared/ui/field-error';
-import { SegmentedTabs } from 'shared/ui/segmented-tabs';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from 'shared/ui/select';
-import { EmptyState } from 'shared/ui/empty-state';
+import { useId, useState, type FormEvent, type ReactNode } from 'react'
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Eye, Link2, Pencil, Plus, Trash2, UserCog } from 'lucide-react'
+import { api, keys } from 'shared/api/endpoints'
+import type {
+  Permission,
+  PermissionInput,
+  PrincipalKind,
+  RbacAction,
+  RbacRole,
+  RoleBinding,
+} from 'shared/api/types'
+import { Page, PageHeader } from 'shared/ui/page-header'
+import { SectionPanel } from 'shared/ui/section-panel'
+import { Badge } from 'shared/ui/badge'
+import { Button } from 'shared/ui/button'
+import { Input } from 'shared/ui/input'
+import { Field } from 'shared/ui/field'
+import { Label } from 'shared/ui/label'
+import { FieldError } from 'shared/ui/field-error'
+import { SegmentedTabs } from 'shared/ui/segmented-tabs'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from 'shared/ui/select'
+import { EmptyState } from 'shared/ui/empty-state'
 import {
   ActionLabel,
   Table,
@@ -24,43 +31,47 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from 'shared/ui/table';
-import { ErrorState, LoadingState } from 'shared/ui/query-state';
-import { Code, Hint, None, RelativeTime } from 'shared/ui/legacy-data';
-import { ConfirmDialog, Modal } from 'shared/ui/legacy-dialog';
-import { useToast } from 'shared/ui/legacy-toast';
-import { useI18n, type Key } from 'shared/i18n';
+} from 'shared/ui/table'
+import { ErrorState, LoadingState } from 'shared/ui/query-state'
+import { Code, Hint, None, RelativeTime } from 'shared/ui/legacy-data'
+import { ConfirmDialog, Modal } from 'shared/ui/legacy-dialog'
+import { useToast } from 'shared/ui/legacy-toast'
+import { useI18n, type Key } from 'shared/i18n'
 
-const PAGE = 100;
+const PAGE = 100
 /** Roles offered in the binding dialog and the filter. */
-const ROLE_CHOICES = 500;
+const ROLE_CHOICES = 500
 /** Shown per role in the list; the rest is counted. */
-const SUMMARY = 4;
+const SUMMARY = 4
 /** Radix select items cannot have an empty value. */
-const ANY = '*any*';
-const KINDS: PrincipalKind[] = ['access-key', 'oidc-user', 'oidc-group'];
-const NAME = /^[a-z0-9][a-z0-9._-]{0,62}$/;
+const ANY = '*any*'
+const KINDS: PrincipalKind[] = ['access-key', 'oidc-user', 'oidc-group']
+const NAME = /^[a-z0-9][a-z0-9._-]{0,62}$/
 
-const code = (chunks: ReactNode) => <Code>{chunks}</Code>;
-const strong = (chunks: ReactNode) => <strong className="font-medium text-foreground">{chunks}</strong>;
+const code = (chunks: ReactNode) => <Code>{chunks}</Code>
+const strong = (chunks: ReactNode) => (
+  <strong className="font-medium text-foreground">{chunks}</strong>
+)
 
 /** `bucket/prefix*`, or nothing for an unscoped permission. */
 function scopeOf(p: Permission | PermissionInput): string | null {
-  if (!p.bucket && !p.prefix) return null;
-  return `${p.bucket ?? '*'}/${p.prefix ?? ''}*`;
+  if (!p.bucket && !p.prefix) return null
+  return `${p.bucket ?? '*'}/${p.prefix ?? ''}*`
 }
 
 export function RolesPage() {
-  const { t, rich } = useI18n();
-  const [dialog, setDialog] = useState<{ mode: 'create' } | { mode: 'edit' | 'view'; role: RbacRole } | null>(null);
-  const [binding, setBinding] = useState(false);
+  const { t, rich } = useI18n()
+  const [dialog, setDialog] = useState<
+    { mode: 'create' } | { mode: 'edit' | 'view'; role: RbacRole } | null
+  >(null)
+  const [binding, setBinding] = useState(false)
   const roles = useInfiniteQuery({
     queryKey: keys.roles,
     queryFn: ({ pageParam }) => api.roles({ after: pageParam ?? undefined, limit: PAGE }),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next ?? undefined,
-  });
-  const list = roles.data?.pages.flatMap((p) => p.roles) ?? [];
+  })
+  const list = roles.data?.pages.flatMap((p) => p.roles) ?? []
 
   return (
     <Page>
@@ -84,7 +95,12 @@ export function RolesPage() {
         ) : roles.isError ? (
           <ErrorState className="m-4" error={roles.error} onRetry={() => void roles.refetch()} />
         ) : list.length === 0 ? (
-          <EmptyState className="m-4" icon={<UserCog />} title={t('roles.emptyTitle')} description={t('roles.emptyDescription')} />
+          <EmptyState
+            className="m-4"
+            icon={<UserCog />}
+            title={t('roles.emptyTitle')}
+            description={t('roles.emptyDescription')}
+          />
         ) : (
           <>
             <TableContainer label={t('roles.roles')}>
@@ -113,7 +129,12 @@ export function RolesPage() {
             </TableContainer>
             {roles.hasNextPage && (
               <div className="flex justify-end border-t border-border px-4 py-2.5">
-                <Button variant="outline" size="sm" onClick={() => void roles.fetchNextPage()} loading={roles.isFetchingNextPage}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void roles.fetchNextPage()}
+                  loading={roles.isFetchingNextPage}
+                >
                   {t('common.loadMore')}
                 </Button>
               </div>
@@ -132,34 +153,38 @@ export function RolesPage() {
       )}
       {binding && <BindingDialog onClose={() => setBinding(false)} />}
     </Page>
-  );
+  )
 }
 
 function RoleRow({ role, onOpen }: { role: RbacRole; onOpen: (mode: 'edit' | 'view') => void }) {
-  const { t, rich } = useI18n();
-  const toast = useToast();
-  const queryClient = useQueryClient();
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const { t, rich } = useI18n()
+  const toast = useToast()
+  const queryClient = useQueryClient()
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const remove = useMutation({
     mutationFn: () => api.deleteRole(role.name),
     onSuccess: () => {
-      toast.success(t('roles.deleted', { name: role.name }));
-      void queryClient.invalidateQueries({ queryKey: keys.roles });
+      toast.success(t('roles.deleted', { name: role.name }))
+      void queryClient.invalidateQueries({ queryKey: keys.roles })
     },
     onError: (error) => toast.error(error, t('roles.deleteFailed')),
     onSettled: () => setConfirmDelete(false),
-  });
-  const shown = role.permissions.slice(0, SUMMARY);
-  const more = role.permissions.length - shown.length;
+  })
+  const shown = role.permissions.slice(0, SUMMARY)
+  const more = role.permissions.length - shown.length
   return (
     <TableRow className="align-top">
       <TableCell>
         <Code>{role.name}</Code>
       </TableCell>
       <TableCell className="hidden sm:table-cell">
-        <Badge variant={role.builtin ? 'secondary' : 'info'}>{role.builtin ? t('roles.builtin') : t('roles.custom')}</Badge>
+        <Badge variant={role.builtin ? 'secondary' : 'info'}>
+          {role.builtin ? t('roles.builtin') : t('roles.custom')}
+        </Badge>
       </TableCell>
-      <TableCell className="hidden max-w-72 break-words lg:table-cell">{role.description ?? <None />}</TableCell>
+      <TableCell className="hidden max-w-72 break-words lg:table-cell">
+        {role.description ?? <None />}
+      </TableCell>
       <TableCell className="hidden md:table-cell">
         {role.permissions.length === 0 ? (
           <None />
@@ -168,23 +193,37 @@ function RoleRow({ role, onOpen }: { role: RbacRole; onOpen: (mode: 'edit' | 'vi
             {shown.map((p, i) => (
               <li key={i} className="flex flex-wrap items-center gap-1.5">
                 <Code>{p.action}</Code>
-                {scopeOf(p) && <span className="text-xs break-all text-muted-foreground">{scopeOf(p)}</span>}
+                {scopeOf(p) && (
+                  <span className="text-xs break-all text-muted-foreground">{scopeOf(p)}</span>
+                )}
               </li>
             ))}
-            {more > 0 && <li className="text-xs text-muted-foreground">{t('roles.more', { count: more })}</li>}
+            {more > 0 && (
+              <li className="text-xs text-muted-foreground">{t('roles.more', { count: more })}</li>
+            )}
           </ul>
         )}
       </TableCell>
       <TableCell>
         <TableActions>
           {role.builtin ? (
-            <Button variant="outline" size="sm" onClick={() => onOpen('view')} aria-label={t('roles.viewRole', { name: role.name })}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => onOpen('view')}
+              aria-label={t('roles.viewRole', { name: role.name })}
+            >
               <Eye aria-hidden />
               <ActionLabel>{t('common.view')}</ActionLabel>
             </Button>
           ) : (
             <>
-              <Button variant="outline" size="sm" onClick={() => onOpen('edit')} aria-label={t('roles.editRole', { name: role.name })}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => onOpen('edit')}
+                aria-label={t('roles.editRole', { name: role.name })}
+              >
                 <Pencil aria-hidden />
                 <ActionLabel>{t('roles.edit')}</ActionLabel>
               </Button>
@@ -215,74 +254,117 @@ function RoleRow({ role, onOpen }: { role: RbacRole; onOpen: (mode: 'edit' | 'vi
         )}
       </TableCell>
     </TableRow>
-  );
+  )
 }
 
 interface Row {
-  action: string;
-  bucket: string;
-  prefix: string;
+  action: string
+  bucket: string
+  prefix: string
 }
 
-const emptyRow = (): Row => ({ action: '', bucket: '', prefix: '' });
+const emptyRow = (): Row => ({ action: '', bucket: '', prefix: '' })
 
-function RoleDialog({ mode, role, onClose }: { mode: 'create' | 'edit' | 'view'; role?: RbacRole; onClose: () => void }) {
-  const { t, e } = useI18n();
-  const toast = useToast();
-  const queryClient = useQueryClient();
-  const vocabulary = useQuery({ queryKey: keys.rbacActions, queryFn: api.rbacActions, staleTime: Infinity });
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState(role?.description ?? '');
+function RoleDialog({
+  mode,
+  role,
+  onClose,
+}: {
+  mode: 'create' | 'edit' | 'view'
+  role?: RbacRole
+  onClose: () => void
+}) {
+  const { t, e } = useI18n()
+  const toast = useToast()
+  const queryClient = useQueryClient()
+  const vocabulary = useQuery({
+    queryKey: keys.rbacActions,
+    queryFn: api.rbacActions,
+    staleTime: Infinity,
+  })
+  const [name, setName] = useState('')
+  const [description, setDescription] = useState(role?.description ?? '')
   const [rows, setRows] = useState<Row[]>(() =>
     role?.permissions.length
-      ? role.permissions.map((p) => ({ action: p.action, bucket: p.bucket ?? '', prefix: p.prefix ?? '' }))
+      ? role.permissions.map((p) => ({
+          action: p.action,
+          bucket: p.bucket ?? '',
+          prefix: p.prefix ?? '',
+        }))
       : [emptyRow()],
-  );
-  const [tried, setTried] = useState(false);
-  const ids = { form: useId(), name: useId(), desc: useId(), perms: useId(), nameError: useId(), permsError: useId() };
-  const readOnly = mode === 'view';
-  const actions = vocabulary.data?.actions ?? [];
-  const byName = new Map(actions.map((a) => [a.name, a]));
-  const scopable = (action: string) => byName.get(action)?.scopable ?? false;
+  )
+  const [tried, setTried] = useState(false)
+  const ids = {
+    form: useId(),
+    name: useId(),
+    desc: useId(),
+    perms: useId(),
+    nameError: useId(),
+    permsError: useId(),
+  }
+  const readOnly = mode === 'view'
+  const actions = vocabulary.data?.actions ?? []
+  const byName = new Map(actions.map((a) => [a.name, a]))
+  const scopable = (action: string) => byName.get(action)?.scopable ?? false
 
   const nameError: Key | null =
-    mode !== 'create' ? null : !name.trim() ? 'roles.errorNameEmpty' : !NAME.test(name.trim()) ? 'roles.errorName' : null;
+    mode !== 'create'
+      ? null
+      : !name.trim()
+        ? 'roles.errorNameEmpty'
+        : !NAME.test(name.trim())
+          ? 'roles.errorName'
+          : null
   const permsError: Key | null =
-    rows.length === 0 ? 'roles.errorNoPermissions' : rows.some((r) => !r.action) ? 'roles.errorAction' : null;
+    rows.length === 0
+      ? 'roles.errorNoPermissions'
+      : rows.some((r) => !r.action)
+        ? 'roles.errorAction'
+        : null
 
   const permissions = (): PermissionInput[] =>
     rows.map((r) => {
-      const p: PermissionInput = { action: r.action };
-      if (scopable(r.action) && r.bucket.trim()) p.bucket = r.bucket.trim();
-      if (scopable(r.action) && r.prefix) p.prefix = r.prefix;
-      return p;
-    });
+      const p: PermissionInput = { action: r.action }
+      if (scopable(r.action) && r.bucket.trim()) p.bucket = r.bucket.trim()
+      if (scopable(r.action) && r.prefix) p.prefix = r.prefix
+      return p
+    })
 
   const save = useMutation({
     mutationFn: () => {
-      const desc = description.trim() || undefined;
+      const desc = description.trim() || undefined
       return mode === 'create'
         ? api.createRole({ name: name.trim(), description: desc, permissions: permissions() })
-        : api.updateRole(role?.name ?? '', { description: desc, permissions: permissions() });
+        : api.updateRole(role?.name ?? '', { description: desc, permissions: permissions() })
     },
     onSuccess: (saved) => {
-      void queryClient.invalidateQueries({ queryKey: keys.roles });
-      toast.success(mode === 'create' ? t('roles.createdToast', { name: saved.name }) : t('roles.saved', { name: saved.name }));
-      onClose();
+      void queryClient.invalidateQueries({ queryKey: keys.roles })
+      toast.success(
+        mode === 'create'
+          ? t('roles.createdToast', { name: saved.name })
+          : t('roles.saved', { name: saved.name }),
+      )
+      onClose()
     },
-    onError: (error) => toast.error(error, mode === 'create' ? t('roles.createFailed') : t('roles.saveFailed')),
-  });
+    onError: (error) =>
+      toast.error(error, mode === 'create' ? t('roles.createFailed') : t('roles.saveFailed')),
+  })
 
   function submit(event: FormEvent) {
-    event.preventDefault();
-    setTried(true);
-    if (nameError || permsError) return;
-    save.mutate();
+    event.preventDefault()
+    setTried(true)
+    if (nameError || permsError) return
+    save.mutate()
   }
 
-  const update = (i: number, patch: Partial<Row>) => setRows((all) => all.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const update = (i: number, patch: Partial<Row>) =>
+    setRows((all) => all.map((r, j) => (j === i ? { ...r, ...patch } : r)))
   const title =
-    mode === 'create' ? t('roles.createTitle') : mode === 'edit' ? t('roles.editTitle', { name: role?.name ?? '' }) : t('roles.viewTitle', { name: role?.name ?? '' });
+    mode === 'create'
+      ? t('roles.createTitle')
+      : mode === 'edit'
+        ? t('roles.editTitle', { name: role?.name ?? '' })
+        : t('roles.viewTitle', { name: role?.name ?? '' })
 
   return (
     <Modal
@@ -316,9 +398,13 @@ function RoleDialog({ mode, role, onClose }: { mode: 'create' | 'edit' | 'view';
               <li key={i} className="flex flex-wrap items-center gap-2">
                 <Code>{p.action}</Code>
                 {byName.get(p.action) && (
-                  <span className="text-xs text-muted-foreground">{e('plane', byName.get(p.action)?.plane ?? '')}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {e('plane', byName.get(p.action)?.plane ?? '')}
+                  </span>
                 )}
-                {scopeOf(p) && <span className="text-xs break-all text-muted-foreground">{scopeOf(p)}</span>}
+                {scopeOf(p) && (
+                  <span className="text-xs break-all text-muted-foreground">{scopeOf(p)}</span>
+                )}
               </li>
             ))}
           </ul>
@@ -347,15 +433,28 @@ function RoleDialog({ mode, role, onClose }: { mode: 'create' | 'edit' | 'view';
             </Field>
           )}
           <Field id={ids.desc} label={t('roles.description')} hint={t('roles.descriptionHint')}>
-            <Input id={ids.desc} value={description} onChange={(ev) => setDescription(ev.target.value)} maxLength={512} />
+            <Input
+              id={ids.desc}
+              value={description}
+              onChange={(ev) => setDescription(ev.target.value)}
+              maxLength={512}
+            />
           </Field>
-          <div role="group" aria-labelledby={`${ids.perms}-label`} className="flex min-w-0 flex-col gap-3">
+          <div
+            role="group"
+            aria-labelledby={`${ids.perms}-label`}
+            className="flex min-w-0 flex-col gap-3"
+          >
             <div className="flex items-center justify-between gap-2">
               <Label id={`${ids.perms}-label`}>{t('roles.permissions')}</Label>
-              <FieldError id={ids.permsError}>{tried && permsError ? t(permsError) : null}</FieldError>
+              <FieldError id={ids.permsError}>
+                {tried && permsError ? t(permsError) : null}
+              </FieldError>
             </div>
             <p className="text-xs text-muted-foreground">{t('roles.permissionsHint')}</p>
-            {vocabulary.isError && <ErrorState error={vocabulary.error} onRetry={() => void vocabulary.refetch()} />}
+            {vocabulary.isError && (
+              <ErrorState error={vocabulary.error} onRetry={() => void vocabulary.refetch()} />
+            )}
             {rows.map((row, i) => (
               <PermissionRow
                 key={i}
@@ -368,7 +467,13 @@ function RoleDialog({ mode, role, onClose }: { mode: 'create' | 'edit' | 'view';
                 onRemove={() => setRows((all) => all.filter((_, j) => j !== i))}
               />
             ))}
-            <Button type="button" variant="outline" size="sm" className="self-start" onClick={() => setRows((all) => [...all, emptyRow()])}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="self-start"
+              onClick={() => setRows((all) => [...all, emptyRow()])}
+            >
               <Plus aria-hidden />
               {t('roles.addPermission')}
             </Button>
@@ -376,7 +481,7 @@ function RoleDialog({ mode, role, onClose }: { mode: 'create' | 'edit' | 'view';
         </form>
       )}
     </Modal>
-  );
+  )
 }
 
 function PermissionRow({
@@ -388,21 +493,25 @@ function PermissionRow({
   onChange,
   onRemove,
 }: {
-  index: number;
-  row: Row;
-  actions: RbacAction[];
-  scopable: boolean;
-  invalid: boolean;
-  onChange: (patch: Partial<Row>) => void;
-  onRemove: () => void;
+  index: number
+  row: Row
+  actions: RbacAction[]
+  scopable: boolean
+  invalid: boolean
+  onChange: (patch: Partial<Row>) => void
+  onRemove: () => void
 }) {
-  const { t, e } = useI18n();
+  const { t, e } = useI18n()
   // A stored action the vocabulary does not list (yet) stays selectable.
-  const known = actions.some((a) => a.name === row.action);
+  const known = actions.some((a) => a.name === row.action)
   return (
     <div className="grid grid-cols-1 gap-2 rounded-xl border border-border p-3 sm:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-center">
       <Select value={row.action} onValueChange={(v) => onChange({ action: v })}>
-        <SelectTrigger size="md" aria-label={t('roles.actionN', { n: index })} aria-invalid={invalid || undefined}>
+        <SelectTrigger
+          size="md"
+          aria-label={t('roles.actionN', { n: index })}
+          aria-invalid={invalid || undefined}
+        >
           <SelectValue placeholder={t('common.choose')} />
         </SelectTrigger>
         <SelectContent>
@@ -435,11 +544,18 @@ function PermissionRow({
         onChange={(ev) => onChange({ prefix: ev.target.value })}
         spellCheck={false}
       />
-      <Button type="button" variant="ghost" size="md" icon aria-label={t('roles.removePermission', { n: index })} onClick={onRemove}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="md"
+        icon
+        aria-label={t('roles.removePermission', { n: index })}
+        onClick={onRemove}
+      >
         <Trash2 aria-hidden />
       </Button>
     </div>
-  );
+  )
 }
 
 /** Every role (one large page) for the binding dialog and the filter. */
@@ -448,22 +564,23 @@ function useRoleChoices() {
     queryKey: [...keys.roles, 'choices'],
     queryFn: () => api.roles({ limit: ROLE_CHOICES }),
     staleTime: 30_000,
-  });
+  })
 }
 
 function BindingsPanel({ onBind }: { onBind: () => void }) {
-  const { t } = useI18n();
-  const [role, setRole] = useState(ANY);
-  const choices = useRoleChoices();
-  const filterId = useId();
-  const filter = role === ANY ? undefined : role;
+  const { t } = useI18n()
+  const [role, setRole] = useState(ANY)
+  const choices = useRoleChoices()
+  const filterId = useId()
+  const filter = role === ANY ? undefined : role
   const bindings = useInfiniteQuery({
     queryKey: keys.bindings({ role: filter }),
-    queryFn: ({ pageParam }) => api.bindings({ role: filter, after: pageParam ?? undefined, limit: PAGE }),
+    queryFn: ({ pageParam }) =>
+      api.bindings({ role: filter, after: pageParam ?? undefined, limit: PAGE }),
     initialPageParam: null as number | null,
     getNextPageParam: (last) => last.next ?? undefined,
-  });
-  const list = bindings.data?.pages.flatMap((p) => p.bindings) ?? [];
+  })
+  const list = bindings.data?.pages.flatMap((p) => p.bindings) ?? []
 
   return (
     <SectionPanel
@@ -476,7 +593,12 @@ function BindingsPanel({ onBind }: { onBind: () => void }) {
             {t('roles.filterRole')}
           </Label>
           <Select value={role} onValueChange={setRole}>
-            <SelectTrigger id={filterId} size="sm" className="w-44" aria-label={t('roles.filterRole')}>
+            <SelectTrigger
+              id={filterId}
+              size="sm"
+              className="w-44"
+              aria-label={t('roles.filterRole')}
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -501,12 +623,18 @@ function BindingsPanel({ onBind }: { onBind: () => void }) {
           <LoadingState shape="table" />
         </div>
       ) : bindings.isError ? (
-        <ErrorState className="m-4" error={bindings.error} onRetry={() => void bindings.refetch()} />
+        <ErrorState
+          className="m-4"
+          error={bindings.error}
+          onRetry={() => void bindings.refetch()}
+        />
       ) : list.length === 0 ? (
         <EmptyState
           className="m-4"
           icon={<Link2 />}
-          title={filter ? t('roles.noBindingsForRole', { role: filter }) : t('roles.noBindingsTitle')}
+          title={
+            filter ? t('roles.noBindingsForRole', { role: filter }) : t('roles.noBindingsTitle')
+          }
           description={t('roles.noBindingsDescription')}
         />
       ) : (
@@ -533,7 +661,12 @@ function BindingsPanel({ onBind }: { onBind: () => void }) {
           </TableContainer>
           {bindings.hasNextPage && (
             <div className="flex justify-end border-t border-border px-4 py-2.5">
-              <Button variant="outline" size="sm" onClick={() => void bindings.fetchNextPage()} loading={bindings.isFetchingNextPage}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void bindings.fetchNextPage()}
+                loading={bindings.isFetchingNextPage}
+              >
                 {t('common.loadMore')}
               </Button>
             </div>
@@ -541,23 +674,23 @@ function BindingsPanel({ onBind }: { onBind: () => void }) {
         </>
       )}
     </SectionPanel>
-  );
+  )
 }
 
 function BindingRow({ b }: { b: RoleBinding }) {
-  const { t, rich, e } = useI18n();
-  const toast = useToast();
-  const queryClient = useQueryClient();
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const { t, rich, e } = useI18n()
+  const toast = useToast()
+  const queryClient = useQueryClient()
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const remove = useMutation({
     mutationFn: () => api.deleteBinding(b.id),
     onSuccess: () => {
-      toast.success(t('roles.unbound', { role: b.role, principal: b.principalId }));
-      void queryClient.invalidateQueries({ queryKey: keys.bindingsAll });
+      toast.success(t('roles.unbound', { role: b.role, principal: b.principalId }))
+      void queryClient.invalidateQueries({ queryKey: keys.bindingsAll })
     },
     onError: (error) => toast.error(error, t('roles.unbindFailed')),
     onSettled: () => setConfirmDelete(false),
-  });
+  })
   return (
     <TableRow>
       <TableCell>
@@ -600,43 +733,50 @@ function BindingRow({ b }: { b: RoleBinding }) {
         )}
       </TableCell>
     </TableRow>
-  );
+  )
 }
 
 const KIND_HINT: Record<PrincipalKind, Key> = {
   'access-key': 'roles.principalHintKey',
   'oidc-user': 'roles.principalHintUser',
   'oidc-group': 'roles.principalHintGroup',
-};
+}
 
 function BindingDialog({ onClose }: { onClose: () => void }) {
-  const { t, e } = useI18n();
-  const toast = useToast();
-  const queryClient = useQueryClient();
-  const choices = useRoleChoices();
-  const [role, setRole] = useState('');
-  const [kind, setKind] = useState<PrincipalKind>('oidc-group');
-  const [principal, setPrincipal] = useState('');
-  const [tried, setTried] = useState(false);
-  const ids = { form: useId(), role: useId(), principal: useId(), roleError: useId(), principalError: useId() };
-  const roleError = !role ? t('roles.errorRole') : null;
-  const principalError = !principal.trim() ? t('roles.errorPrincipal') : null;
+  const { t, e } = useI18n()
+  const toast = useToast()
+  const queryClient = useQueryClient()
+  const choices = useRoleChoices()
+  const [role, setRole] = useState('')
+  const [kind, setKind] = useState<PrincipalKind>('oidc-group')
+  const [principal, setPrincipal] = useState('')
+  const [tried, setTried] = useState(false)
+  const ids = {
+    form: useId(),
+    role: useId(),
+    principal: useId(),
+    roleError: useId(),
+    principalError: useId(),
+  }
+  const roleError = !role ? t('roles.errorRole') : null
+  const principalError = !principal.trim() ? t('roles.errorPrincipal') : null
 
   const create = useMutation({
-    mutationFn: () => api.createBinding({ role, principalKind: kind, principalId: principal.trim() }),
+    mutationFn: () =>
+      api.createBinding({ role, principalKind: kind, principalId: principal.trim() }),
     onSuccess: (b) => {
-      void queryClient.invalidateQueries({ queryKey: keys.bindingsAll });
-      toast.success(t('roles.bound', { role: b.role, principal: b.principalId }));
-      onClose();
+      void queryClient.invalidateQueries({ queryKey: keys.bindingsAll })
+      toast.success(t('roles.bound', { role: b.role, principal: b.principalId }))
+      onClose()
     },
     onError: (error) => toast.error(error, t('roles.bindFailed')),
-  });
+  })
 
   function submit(event: FormEvent) {
-    event.preventDefault();
-    setTried(true);
-    if (roleError || principalError) return;
-    create.mutate();
+    event.preventDefault()
+    setTried(true)
+    if (roleError || principalError) return
+    create.mutate()
   }
 
   return (
@@ -656,7 +796,12 @@ function BindingDialog({ onClose }: { onClose: () => void }) {
       }
     >
       <form id={ids.form} onSubmit={submit} className="flex flex-col gap-5" noValidate>
-        <Field id={ids.role} label={t('roles.role')} error={tried ? roleError : null} errorId={ids.roleError}>
+        <Field
+          id={ids.role}
+          label={t('roles.role')}
+          error={tried ? roleError : null}
+          errorId={ids.roleError}
+        >
           <Select value={role} onValueChange={setRole}>
             <SelectTrigger id={ids.role} aria-invalid={tried && roleError ? true : undefined}>
               <SelectValue placeholder={t('common.choose')} />
@@ -679,7 +824,12 @@ function BindingDialog({ onClose }: { onClose: () => void }) {
             stretch
           />
         </Field>
-        <Field id={ids.principal} label={t('roles.principalId')} error={tried ? principalError : null} errorId={ids.principalError}>
+        <Field
+          id={ids.principal}
+          label={t('roles.principalId')}
+          error={tried ? principalError : null}
+          errorId={ids.principalError}
+        >
           <Input
             id={ids.principal}
             value={principal}
@@ -693,5 +843,5 @@ function BindingDialog({ onClose }: { onClose: () => void }) {
         </Field>
       </form>
     </Modal>
-  );
+  )
 }

@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react';
-import { cn } from 'shared/lib/utils';
+import type { ReactNode } from 'react'
+import { cn } from 'shared/lib/utils'
 
 /**
  * StudentHub's setting switch (the `ToggleSwitch` of widgets/account-settings): an on/off
@@ -11,10 +11,10 @@ export function ToggleSwitch({
   disabled,
   label,
 }: {
-  checked: boolean;
-  onChange: (value: boolean) => void;
-  disabled?: boolean;
-  label: string;
+  checked: boolean
+  onChange: (value: boolean) => void
+  disabled?: boolean
+  label: string
 }) {
   return (
     <button
@@ -36,14 +36,22 @@ export function ToggleSwitch({
         )}
       />
     </button>
-  );
+  )
 }
 
 /**
  * A settings row (StudentHub §10.6 `SettingRow`): name and explanation on the left, the
  * control on the right, rows divided by a line inside one card.
  */
-export function SettingRow({ title, desc, children }: { title: string; desc?: string; children: ReactNode }) {
+export function SettingRow({
+  title,
+  desc,
+  children,
+}: {
+  title: string
+  desc?: string
+  children: ReactNode
+}) {
   return (
     <div className="flex items-center gap-4 border-b border-border py-3.5 last:border-b-0">
       <div className="min-w-0 flex-1">
@@ -52,5 +60,5 @@ export function SettingRow({ title, desc, children }: { title: string; desc?: st
       </div>
       <div className="shrink-0">{children}</div>
     </div>
-  );
+  )
 }

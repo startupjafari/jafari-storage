@@ -1,7 +1,7 @@
-import type { ReactNode } from 'react';
-import { cn } from 'shared/lib/utils';
-import { Label } from './label';
-import { FieldError } from './field-error';
+import type { ReactNode } from 'react'
+import { cn } from 'shared/lib/utils'
+import { Label } from './label'
+import { FieldError } from './field-error'
 
 /**
  * A form field in StudentHub's layout (DESIGN_SYSTEM §10.3): a `flex flex-col gap-2`
@@ -19,13 +19,13 @@ export function Field({
   className,
   children,
 }: {
-  id?: string;
-  label: ReactNode;
-  hint?: ReactNode;
-  error?: ReactNode;
-  errorId?: string;
-  className?: string;
-  children: ReactNode;
+  id?: string
+  label: ReactNode
+  hint?: ReactNode
+  error?: ReactNode
+  errorId?: string
+  className?: string
+  children: ReactNode
 }) {
   return (
     <div className={cn('flex min-w-0 flex-col gap-2', className)}>
@@ -34,5 +34,5 @@ export function Field({
       {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
       <FieldError id={errorId}>{error}</FieldError>
     </div>
-  );
+  )
 }

@@ -1,20 +1,20 @@
-import { useId, useState, type FormEvent, type ReactNode } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { KeyRound, Plus, Trash2 } from 'lucide-react';
-import { api, keys } from 'shared/api/endpoints';
-import type { AccessKey, CreatedKey, Role } from 'shared/api/types';
-import { Page, PageHeader } from 'shared/ui/page-header';
-import { SectionPanel } from 'shared/ui/section-panel';
-import { Badge, type BadgeVariant } from 'shared/ui/badge';
-import { Button } from 'shared/ui/button';
-import { Input } from 'shared/ui/input';
-import { Field } from 'shared/ui/field';
-import { Checkbox } from 'shared/ui/checkbox';
-import { Label } from 'shared/ui/label';
-import { SegmentedTabs } from 'shared/ui/segmented-tabs';
-import { ToggleSwitch } from 'shared/ui/toggle-switch';
-import { Alert } from 'shared/ui/alert';
-import { EmptyState } from 'shared/ui/empty-state';
+import { useId, useState, type FormEvent, type ReactNode } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { KeyRound, Plus, Trash2 } from 'lucide-react'
+import { api, keys } from 'shared/api/endpoints'
+import type { AccessKey, CreatedKey, Role } from 'shared/api/types'
+import { Page, PageHeader } from 'shared/ui/page-header'
+import { SectionPanel } from 'shared/ui/section-panel'
+import { Badge, type BadgeVariant } from 'shared/ui/badge'
+import { Button } from 'shared/ui/button'
+import { Input } from 'shared/ui/input'
+import { Field } from 'shared/ui/field'
+import { Checkbox } from 'shared/ui/checkbox'
+import { Label } from 'shared/ui/label'
+import { SegmentedTabs } from 'shared/ui/segmented-tabs'
+import { ToggleSwitch } from 'shared/ui/toggle-switch'
+import { Alert } from 'shared/ui/alert'
+import { EmptyState } from 'shared/ui/empty-state'
 import {
   ActionLabel,
   Table,
@@ -25,25 +25,31 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from 'shared/ui/table';
-import { QueryView } from 'shared/ui/query-state';
-import { Code, CopyButton, Hint, None, RelativeTime } from 'shared/ui/legacy-data';
-import { ConfirmDialog, Modal } from 'shared/ui/legacy-dialog';
-import { useToast } from 'shared/ui/legacy-toast';
-import { useI18n } from 'shared/i18n';
+} from 'shared/ui/table'
+import { QueryView } from 'shared/ui/query-state'
+import { Code, CopyButton, Hint, None, RelativeTime } from 'shared/ui/legacy-data'
+import { ConfirmDialog, Modal } from 'shared/ui/legacy-dialog'
+import { useToast } from 'shared/ui/legacy-toast'
+import { useI18n } from 'shared/i18n'
 
-const ROLES: Role[] = ['read-write', 'read-only', 'owner'];
+const ROLES: Role[] = ['read-write', 'read-only', 'owner']
 
-const strong = (chunks: ReactNode) => <strong className="font-medium text-foreground">{chunks}</strong>;
-const code = (chunks: ReactNode) => <Code>{chunks}</Code>;
+const strong = (chunks: ReactNode) => (
+  <strong className="font-medium text-foreground">{chunks}</strong>
+)
+const code = (chunks: ReactNode) => <Code>{chunks}</Code>
 
-const ROLE_TONE: Record<Role, BadgeVariant> = { owner: 'default', 'read-write': 'info', 'read-only': 'secondary' };
+const ROLE_TONE: Record<Role, BadgeVariant> = {
+  owner: 'default',
+  'read-write': 'info',
+  'read-only': 'secondary',
+}
 
 export function AccessKeysPage() {
-  const { t, rich } = useI18n();
-  const list = useQuery({ queryKey: keys.accessKeys, queryFn: api.accessKeys });
-  const [creating, setCreating] = useState(false);
-  const [created, setCreated] = useState<CreatedKey | null>(null);
+  const { t, rich } = useI18n()
+  const list = useQuery({ queryKey: keys.accessKeys, queryFn: api.accessKeys })
+  const [creating, setCreating] = useState(false)
+  const [created, setCreated] = useState<CreatedKey | null>(null)
 
   return (
     <Page>
@@ -85,10 +91,18 @@ export function AccessKeysPage() {
                     <TableRow>
                       <TableHead>{t('accessKeys.id')}</TableHead>
                       <TableHead>{t('accessKeys.role')}</TableHead>
-                      <TableHead className="hidden sm:table-cell">{t('accessKeys.status')}</TableHead>
-                      <TableHead className="hidden md:table-cell">{t('accessKeys.buckets')}</TableHead>
-                      <TableHead className="hidden lg:table-cell">{t('accessKeys.description')}</TableHead>
-                      <TableHead className="hidden xl:table-cell">{t('accessKeys.created')}</TableHead>
+                      <TableHead className="hidden sm:table-cell">
+                        {t('accessKeys.status')}
+                      </TableHead>
+                      <TableHead className="hidden md:table-cell">
+                        {t('accessKeys.buckets')}
+                      </TableHead>
+                      <TableHead className="hidden lg:table-cell">
+                        {t('accessKeys.description')}
+                      </TableHead>
+                      <TableHead className="hidden xl:table-cell">
+                        {t('accessKeys.created')}
+                      </TableHead>
                       <TableHead>
                         <span className="sr-only">{t('common.actions')}</span>
                       </TableHead>
@@ -110,41 +124,43 @@ export function AccessKeysPage() {
         <CreateKeyDialog
           onClose={() => setCreating(false)}
           onCreated={(k) => {
-            setCreating(false);
-            setCreated(k);
+            setCreating(false)
+            setCreated(k)
           }}
         />
       )}
       {created && <SecretDialog created={created} onClose={() => setCreated(null)} />}
     </Page>
-  );
+  )
 }
 
 function KeyRow({ k }: { k: AccessKey }) {
-  const { t, rich, e } = useI18n();
-  const toast = useToast();
-  const queryClient = useQueryClient();
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const active = k.status === 'active';
+  const { t, rich, e } = useI18n()
+  const toast = useToast()
+  const queryClient = useQueryClient()
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const active = k.status === 'active'
   const toggle = useMutation({
     mutationFn: () => api.setAccessKeyStatus(k.accessKeyId, active ? 'disabled' : 'active'),
     onSuccess: () => {
       toast.success(
-        active ? t('accessKeys.disabled', { id: k.accessKeyId }) : t('accessKeys.enabled', { id: k.accessKeyId }),
-      );
-      void queryClient.invalidateQueries({ queryKey: keys.accessKeys });
+        active
+          ? t('accessKeys.disabled', { id: k.accessKeyId })
+          : t('accessKeys.enabled', { id: k.accessKeyId }),
+      )
+      void queryClient.invalidateQueries({ queryKey: keys.accessKeys })
     },
     onError: (error) => toast.error(error, t('accessKeys.changeFailed')),
-  });
+  })
   const remove = useMutation({
     mutationFn: () => api.deleteAccessKey(k.accessKeyId),
     onSuccess: () => {
-      toast.success(t('accessKeys.deleted', { id: k.accessKeyId }));
-      void queryClient.invalidateQueries({ queryKey: keys.accessKeys });
+      toast.success(t('accessKeys.deleted', { id: k.accessKeyId }))
+      void queryClient.invalidateQueries({ queryKey: keys.accessKeys })
     },
     onError: (error) => toast.error(error, t('accessKeys.deleteFailed')),
     onSettled: () => setConfirmDelete(false),
-  });
+  })
   return (
     <TableRow className={!active ? 'text-muted-foreground' : undefined}>
       <TableCell>
@@ -157,9 +173,15 @@ function KeyRow({ k }: { k: AccessKey }) {
         <Badge variant={active ? 'success' : 'secondary'}>{e('keyStatus', k.status)}</Badge>
       </TableCell>
       <TableCell className="hidden md:table-cell">
-        {k.bucketScope?.length ? k.bucketScope.join(t('common.listSeparator')) : <None>{t('accessKeys.allBuckets')}</None>}
+        {k.bucketScope?.length ? (
+          k.bucketScope.join(t('common.listSeparator'))
+        ) : (
+          <None>{t('accessKeys.allBuckets')}</None>
+        )}
       </TableCell>
-      <TableCell className="hidden max-w-64 break-words lg:table-cell">{k.description ?? <None />}</TableCell>
+      <TableCell className="hidden max-w-64 break-words lg:table-cell">
+        {k.description ?? <None />}
+      </TableCell>
       <TableCell className="hidden text-muted-foreground xl:table-cell">
         <RelativeTime iso={k.createdAt} />
       </TableCell>
@@ -174,7 +196,12 @@ function KeyRow({ k }: { k: AccessKey }) {
               label={t('common.enabledFor', { name: k.accessKeyId })}
             />
           </span>
-          <Button variant="destructive" size="sm" onClick={() => setConfirmDelete(true)} disabled={remove.isPending}>
+          <Button
+            variant="destructive"
+            size="sm"
+            onClick={() => setConfirmDelete(true)}
+            disabled={remove.isPending}
+          >
             <Trash2 aria-hidden />
             <ActionLabel>{t('common.delete')}</ActionLabel>
           </Button>
@@ -193,20 +220,26 @@ function KeyRow({ k }: { k: AccessKey }) {
         )}
       </TableCell>
     </TableRow>
-  );
+  )
 }
 
-function CreateKeyDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (k: CreatedKey) => void }) {
-  const { t } = useI18n();
-  const toast = useToast();
-  const queryClient = useQueryClient();
-  const buckets = useQuery({ queryKey: keys.buckets, queryFn: api.buckets });
-  const [role, setRole] = useState<Role>('read-write');
-  const [description, setDescription] = useState('');
-  const [scope, setScope] = useState<string[]>([]);
-  const descId = useId();
-  const scopeId = useId();
-  const formId = useId();
+function CreateKeyDialog({
+  onClose,
+  onCreated,
+}: {
+  onClose: () => void
+  onCreated: (k: CreatedKey) => void
+}) {
+  const { t } = useI18n()
+  const toast = useToast()
+  const queryClient = useQueryClient()
+  const buckets = useQuery({ queryKey: keys.buckets, queryFn: api.buckets })
+  const [role, setRole] = useState<Role>('read-write')
+  const [description, setDescription] = useState('')
+  const [scope, setScope] = useState<string[]>([])
+  const descId = useId()
+  const scopeId = useId()
+  const formId = useId()
   const create = useMutation({
     mutationFn: () =>
       api.createAccessKey({
@@ -215,16 +248,16 @@ function CreateKeyDialog({ onClose, onCreated }: { onClose: () => void; onCreate
         bucketScope: scope.length ? scope : undefined,
       }),
     onSuccess: (k) => {
-      void queryClient.invalidateQueries({ queryKey: keys.accessKeys });
-      toast.success(t('accessKeys.createdToast', { id: k.accessKeyId }));
-      onCreated(k);
+      void queryClient.invalidateQueries({ queryKey: keys.accessKeys })
+      toast.success(t('accessKeys.createdToast', { id: k.accessKeyId }))
+      onCreated(k)
     },
     onError: (error) => toast.error(error, t('accessKeys.createFailed')),
-  });
+  })
 
   function submit(event: FormEvent) {
-    event.preventDefault();
-    create.mutate();
+    event.preventDefault()
+    create.mutate()
   }
 
   return (
@@ -246,7 +279,11 @@ function CreateKeyDialog({ onClose, onCreated }: { onClose: () => void; onCreate
       <form id={formId} onSubmit={submit} className="flex flex-col gap-5">
         <Field
           label={t('accessKeys.role')}
-          hint={<span className="inline-block first-letter:uppercase">{t(`accessKeys.roles.${role}.hint`)}</span>}
+          hint={
+            <span className="inline-block first-letter:uppercase">
+              {t(`accessKeys.roles.${role}.hint`)}
+            </span>
+          }
         >
           <SegmentedTabs
             items={ROLES.map((r) => ({ value: r, label: t(`accessKeys.roles.${r}.label`) }))}
@@ -256,10 +293,16 @@ function CreateKeyDialog({ onClose, onCreated }: { onClose: () => void; onCreate
             stretch
           />
         </Field>
-        <div role="group" aria-labelledby={`${scopeId}-label`} className="flex min-w-0 flex-col gap-2">
+        <div
+          role="group"
+          aria-labelledby={`${scopeId}-label`}
+          className="flex min-w-0 flex-col gap-2"
+        >
           <Label id={`${scopeId}-label`}>{t('accessKeys.scope')}</Label>
           <p className="text-xs text-muted-foreground">{t('accessKeys.scopeHint')}</p>
-          {buckets.isPending && <span className="text-xs text-muted-foreground">{t('accessKeys.loadingBuckets')}</span>}
+          {buckets.isPending && (
+            <span className="text-xs text-muted-foreground">{t('accessKeys.loadingBuckets')}</span>
+          )}
           {buckets.data && buckets.data.buckets.length === 0 && (
             <span className="text-xs text-muted-foreground">{t('accessKeys.noBuckets')}</span>
           )}
@@ -279,7 +322,11 @@ function CreateKeyDialog({ onClose, onCreated }: { onClose: () => void; onCreate
             </div>
           )}
         </div>
-        <Field id={descId} label={t('accessKeys.description')} hint={t('accessKeys.descriptionHint')}>
+        <Field
+          id={descId}
+          label={t('accessKeys.description')}
+          hint={t('accessKeys.descriptionHint')}
+        >
           <Input
             id={descId}
             value={description}
@@ -290,11 +337,11 @@ function CreateKeyDialog({ onClose, onCreated }: { onClose: () => void; onCreate
         </Field>
       </form>
     </Modal>
-  );
+  )
 }
 
 function SecretDialog({ created, onClose }: { created: CreatedKey; onClose: () => void }) {
-  const { t, e } = useI18n();
+  const { t, e } = useI18n()
   return (
     <Modal
       title={t('accessKeys.secretTitle')}
@@ -310,13 +357,29 @@ function SecretDialog({ created, onClose }: { created: CreatedKey; onClose: () =
       <Alert variant="warning" role="alert" title={t('accessKeys.secretWarnTitle')}>
         {t('accessKeys.secretWarnBody')}
       </Alert>
-      <SecretField label={t('accessKeys.id')} value={created.accessKeyId} copyLabel={t('common.copy')} />
-      <SecretField label={t('accessKeys.secretLabel')} value={created.secretAccessKey} copyLabel={t('accessKeys.copySecret')} />
+      <SecretField
+        label={t('accessKeys.id')}
+        value={created.accessKeyId}
+        copyLabel={t('common.copy')}
+      />
+      <SecretField
+        label={t('accessKeys.secretLabel')}
+        value={created.secretAccessKey}
+        copyLabel={t('accessKeys.copySecret')}
+      />
     </Modal>
-  );
+  )
 }
 
-function SecretField({ label, value, copyLabel }: { label: string; value: string; copyLabel: string }) {
+function SecretField({
+  label,
+  value,
+  copyLabel,
+}: {
+  label: string
+  value: string
+  copyLabel: string
+}) {
   return (
     <div className="flex flex-col gap-1.5">
       <span className="text-xs font-medium text-muted-foreground">{label}</span>
@@ -325,5 +388,5 @@ function SecretField({ label, value, copyLabel }: { label: string; value: string
         <CopyButton text={value} label={copyLabel} />
       </div>
     </div>
-  );
+  )
 }

@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { Link, useRouterState } from '@tanstack/react-router';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useState, type ReactNode } from 'react'
+import { Link, useRouterState } from '@tanstack/react-router'
+import { useQuery } from '@tanstack/react-query'
 import {
   ArrowRightLeft,
   Boxes,
@@ -23,23 +23,23 @@ import {
   X,
   Zap,
   type LucideIcon,
-} from 'lucide-react';
-import { api, keys } from 'shared/api/endpoints';
-import { signOut } from 'shared/api/auth';
-import { useTheme, type ThemeChoice } from 'shared/lib/theme';
-import { LOCALE_INFO, useI18n, type Key, type Locale } from 'shared/i18n';
-import { Flag, type FlagCode } from 'shared/ui/flag';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from 'shared/ui/select';
-import { cn } from 'shared/lib/utils';
-import { formatDateTime } from 'shared/lib/format';
-import { Button } from 'shared/ui/button';
-import { Sheet, SheetClose, SheetContent } from 'shared/ui/sheet';
+} from 'lucide-react'
+import { api, keys } from 'shared/api/endpoints'
+import { signOut } from 'shared/api/auth'
+import { useTheme, type ThemeChoice } from 'shared/lib/theme'
+import { LOCALE_INFO, useI18n, type Key, type Locale } from 'shared/i18n'
+import { Flag, type FlagCode } from 'shared/ui/flag'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from 'shared/ui/select'
+import { cn } from 'shared/lib/utils'
+import { formatDateTime } from 'shared/lib/format'
+import { Button } from 'shared/ui/button'
+import { Sheet, SheetClose, SheetContent } from 'shared/ui/sheet'
 
 interface NavItem {
-  to: string;
-  label: Key;
-  icon: LucideIcon;
-  exact?: boolean;
+  to: string
+  label: Key
+  icon: LucideIcon
+  exact?: boolean
 }
 
 const NAV: { group?: Key; items: NavItem[] }[] = [
@@ -70,16 +70,16 @@ const NAV: { group?: Key; items: NavItem[] }[] = [
       { to: '/cache', label: 'nav.cache', icon: Zap },
     ],
   },
-];
+]
 
 const THEMES: { value: ThemeChoice; label: Key; short: Key; icon: LucideIcon }[] = [
   { value: 'light', label: 'theme.light', short: 'theme.lightShort', icon: Sun },
   { value: 'dark', label: 'theme.dark', short: 'theme.darkShort', icon: Moon },
   { value: 'system', label: 'theme.system', short: 'theme.systemShort', icon: Monitor },
-];
+]
 
 function Brand() {
-  const { t } = useI18n();
+  const { t } = useI18n()
   return (
     <Link
       to="/"
@@ -90,17 +90,18 @@ function Brand() {
       </span>
       <span className="flex min-w-0 flex-col">
         <span className="truncate text-base leading-tight font-bold">Jafari Storage</span>
-        <span className="truncate text-xs leading-tight text-muted-foreground">{t('app.adminConsole')}</span>
+        <span className="truncate text-xs leading-tight text-muted-foreground">
+          {t('app.adminConsole')}
+        </span>
       </span>
     </Link>
-  );
+  )
 }
-
 
 /** Light / dark / system: StudentHub's theme select (account settings), icon and name. */
 export function ThemeSwitch({ className }: { className?: string }) {
-  const { choice, setChoice } = useTheme();
-  const { t } = useI18n();
+  const { choice, setChoice } = useTheme()
+  const { t } = useI18n()
   return (
     <Select value={choice} onValueChange={(v) => setChoice(v as ThemeChoice)}>
       <SelectTrigger aria-label={t('theme.label')} className={cn('h-10 w-44 gap-1.5', className)}>
@@ -117,7 +118,7 @@ export function ThemeSwitch({ className }: { className?: string }) {
         ))}
       </SelectContent>
     </Select>
-  );
+  )
 }
 
 /**
@@ -125,10 +126,14 @@ export function ThemeSwitch({ className }: { className?: string }) {
  * name (endonyms are never translated). Same order as StudentHub.
  */
 export function LanguageSwitch({ className }: { className?: string }) {
-  const { locale, setLocale, t } = useI18n();
+  const { locale, setLocale, t } = useI18n()
   return (
     <Select value={locale} onValueChange={(v) => setLocale(v as Locale)}>
-      <SelectTrigger aria-label={t('language.label')} lang={locale} className={cn('h-10 w-44 gap-1.5', className)}>
+      <SelectTrigger
+        aria-label={t('language.label')}
+        lang={locale}
+        className={cn('h-10 w-44 gap-1.5', className)}
+      >
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -142,19 +147,19 @@ export function LanguageSwitch({ className }: { className?: string }) {
         ))}
       </SelectContent>
     </Select>
-  );
+  )
 }
 
 /** StudentHub's flag codes: Kazakh is the Kazakhstan flag (`kz`). */
-const FLAG: Record<Locale, FlagCode> = { en: 'en', ru: 'ru', kk: 'kz' };
-const MENU_LOCALES: Locale[] = ['ru', 'kk', 'en'];
+const FLAG: Record<Locale, FlagCode> = { en: 'en', ru: 'ru', kk: 'kz' }
+const MENU_LOCALES: Locale[] = ['ru', 'kk', 'en']
 
 function NodeChip() {
-  const { t, e, locale } = useI18n();
-  const info = useQuery({ queryKey: keys.info, queryFn: () => api.info(), staleTime: 30_000 });
-  if (!info.data) return null;
-  const i = info.data;
-  const text = `v${i.version} · ${e('nodeMode', i.mode)} · ${i.region}`;
+  const { t, e, locale } = useI18n()
+  const info = useQuery({ queryKey: keys.info, queryFn: () => api.info(), staleTime: 30_000 })
+  if (!info.data) return null
+  const i = info.data
+  const text = `v${i.version} · ${e('nodeMode', i.mode)} · ${i.region}`
   return (
     <div
       className="flex min-w-0 items-center gap-2 px-1 text-xs text-muted-foreground"
@@ -166,22 +171,33 @@ function NodeChip() {
         {text}
       </span>
     </div>
-  );
+  )
 }
 
 /** Who is signed in: a person (OIDC) by name, or the node's admin token. */
 function Identity() {
-  const { t, locale } = useI18n();
-  const me = useQuery({ queryKey: keys.whoami, queryFn: api.whoami, staleTime: 60_000, retry: false });
-  if (!me.data) return null;
-  const who = me.data;
-  const label = who.kind === 'oidc' ? (who.name ?? who.id ?? t('shell.signedIn')) : t('shell.adminToken');
+  const { t, locale } = useI18n()
+  const me = useQuery({
+    queryKey: keys.whoami,
+    queryFn: api.whoami,
+    staleTime: 60_000,
+    retry: false,
+  })
+  if (!me.data) return null
+  const who = me.data
+  const label =
+    who.kind === 'oidc' ? (who.name ?? who.id ?? t('shell.signedIn')) : t('shell.adminToken')
   const details = [
-    who.roles.length ? t('shell.roles', { roles: who.roles.join(t('common.listSeparator')) }) : null,
+    who.roles.length
+      ? t('shell.roles', { roles: who.roles.join(t('common.listSeparator')) })
+      : null,
     who.expiresAt ? t('shell.sessionUntil', { time: formatDateTime(who.expiresAt, locale) }) : null,
-  ].filter(Boolean);
+  ].filter(Boolean)
   return (
-    <div className="flex min-w-0 items-center gap-2 px-1 text-xs" title={details.join('\n') || undefined}>
+    <div
+      className="flex min-w-0 items-center gap-2 px-1 text-xs"
+      title={details.join('\n') || undefined}
+    >
       {who.kind === 'oidc' ? (
         <UserRound className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
       ) : (
@@ -192,17 +208,17 @@ function Identity() {
         {label}
       </span>
     </div>
-  );
+  )
 }
 
 /** Ends the server session (OIDC) without waiting for it, then forgets the token. */
 function signOutNow() {
-  void api.logout().catch(() => undefined);
-  signOut('manual');
+  void api.logout().catch(() => undefined)
+  signOut('manual')
 }
 
 function SidebarBody({ inSheet = false }: { inSheet?: boolean }) {
-  const { t } = useI18n();
+  const { t } = useI18n()
   return (
     <>
       <div className="flex h-16 shrink-0 items-center justify-between gap-2 px-5">
@@ -215,7 +231,10 @@ function SidebarBody({ inSheet = false }: { inSheet?: boolean }) {
           </SheetClose>
         )}
       </div>
-      <nav aria-label={t('nav.main')} className="flex flex-1 flex-col gap-1 overflow-y-auto px-3 pb-3">
+      <nav
+        aria-label={t('nav.main')}
+        className="flex flex-1 flex-col gap-1 overflow-y-auto px-3 pb-3"
+      >
         {NAV.map((section) => (
           <div key={section.group ?? 'top'} className="flex flex-col gap-0.5">
             {section.group && (
@@ -229,7 +248,9 @@ function SidebarBody({ inSheet = false }: { inSheet?: boolean }) {
                 to={item.to}
                 activeOptions={{ exact: item.exact ?? false }}
                 activeProps={{ className: 'bg-primary/10 text-primary', 'aria-current': 'page' }}
-                inactiveProps={{ className: 'text-muted-foreground hover:bg-muted hover:text-foreground' }}
+                inactiveProps={{
+                  className: 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                }}
                 className="flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium outline-none focus-visible:ring-4 focus-visible:ring-ring/20"
               >
                 <item.icon className="size-[1.125rem] shrink-0" aria-hidden />
@@ -254,7 +275,7 @@ function SidebarBody({ inSheet = false }: { inSheet?: boolean }) {
         </Button>
       </div>
     </>
-  );
+  )
 }
 
 /**
@@ -264,12 +285,12 @@ function SidebarBody({ inSheet = false }: { inSheet?: boolean }) {
  * always spans the page however long the content is.
  */
 export function Shell({ children }: { children: ReactNode }) {
-  const { t } = useI18n();
-  const [menuOpen, setMenuOpen] = useState(false);
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const { t } = useI18n()
+  const [menuOpen, setMenuOpen] = useState(false)
+  const pathname = useRouterState({ select: (s) => s.location.pathname })
 
   // Close the mobile menu after navigating.
-  useEffect(() => setMenuOpen(false), [pathname]);
+  useEffect(() => setMenuOpen(false), [pathname])
 
   return (
     <div className="flex min-h-dvh w-full bg-muted/30">
@@ -301,7 +322,11 @@ export function Shell({ children }: { children: ReactNode }) {
           </Button>
           <Brand />
         </header>
-        <main id="main" tabIndex={-1} className="flex min-w-0 flex-1 flex-col p-4 outline-none md:p-6">
+        <main
+          id="main"
+          tabIndex={-1}
+          className="flex min-w-0 flex-1 flex-col p-4 outline-none md:p-6"
+        >
           {children}
         </main>
       </div>
@@ -310,10 +335,12 @@ export function Shell({ children }: { children: ReactNode }) {
           title={t('nav.navigation')}
           onOpenAutoFocus={(e) => {
             // Start on the current page's link rather than the first control.
-            const current = (e.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>('[aria-current="page"]');
+            const current = (e.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>(
+              '[aria-current="page"]',
+            )
             if (current) {
-              e.preventDefault();
-              current.focus();
+              e.preventDefault()
+              current.focus()
             }
           }}
         >
@@ -321,5 +348,5 @@ export function Shell({ children }: { children: ReactNode }) {
         </SheetContent>
       </Sheet>
     </div>
-  );
+  )
 }

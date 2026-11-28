@@ -1,8 +1,12 @@
-import type { ComponentProps } from 'react';
-import { cn } from 'shared/lib/utils';
+import type { ComponentProps } from 'react'
+import { cn } from 'shared/lib/utils'
 
 // Content surface: bg-card separated by a ring, not a shadow (StudentHub §5.2).
-export function Card({ className, size = 'default', ...props }: ComponentProps<'div'> & { size?: 'default' | 'sm' }) {
+export function Card({
+  className,
+  size = 'default',
+  ...props
+}: ComponentProps<'div'> & { size?: 'default' | 'sm' }) {
   return (
     <div
       data-slot="card"
@@ -13,9 +17,11 @@ export function Card({ className, size = 'default', ...props }: ComponentProps<'
       )}
       {...props}
     />
-  );
+  )
 }
 
 export function CardContent({ className, ...props }: ComponentProps<'div'>) {
-  return <div data-slot="card-content" className={cn('px-(--card-spacing)', className)} {...props} />;
+  return (
+    <div data-slot="card-content" className={cn('px-(--card-spacing)', className)} {...props} />
+  )
 }

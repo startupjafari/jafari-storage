@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react';
-import { cn } from 'shared/lib/utils';
+import type { ReactNode } from 'react'
+import { cn } from 'shared/lib/utils'
 
 /**
  * A titled section: a header with the title and a one-line explanation (why
@@ -18,23 +18,26 @@ export function SectionPanel({
   actionsInline = false,
   id,
 }: {
-  title: ReactNode;
-  subtitle: ReactNode;
-  actions?: ReactNode;
-  icon?: ReactNode;
-  bodyClassName?: string;
-  className?: string;
-  children: ReactNode;
+  title: ReactNode
+  subtitle: ReactNode
+  actions?: ReactNode
+  icon?: ReactNode
+  bodyClassName?: string
+  className?: string
+  children: ReactNode
   /** No padding around the body: tables and lists that reach the edges. */
-  flush?: boolean;
+  flush?: boolean
   /** Keep small actions (an icon button) beside the title on phones too. */
-  actionsInline?: boolean;
-  id?: string;
+  actionsInline?: boolean
+  id?: string
 }) {
   return (
     <section
       id={id}
-      className={cn('flex min-w-0 flex-col overflow-hidden rounded-xl bg-card text-sm text-card-foreground ring-1 ring-foreground/10', className)}
+      className={cn(
+        'flex min-w-0 flex-col overflow-hidden rounded-xl bg-card text-sm text-card-foreground ring-1 ring-foreground/10',
+        className,
+      )}
     >
       <div
         className={cn(
@@ -53,9 +56,14 @@ export function SectionPanel({
         </div>
         {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
       </div>
-      <div className={cn(flush ? 'flex min-w-0 flex-1 flex-col' : 'flex min-w-0 flex-1 flex-col gap-3 px-4 py-3', bodyClassName)}>
+      <div
+        className={cn(
+          flush ? 'flex min-w-0 flex-1 flex-col' : 'flex min-w-0 flex-1 flex-col gap-3 px-4 py-3',
+          bodyClassName,
+        )}
+      >
         {children}
       </div>
     </section>
-  );
+  )
 }

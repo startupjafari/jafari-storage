@@ -1,11 +1,15 @@
-import type { ComponentProps } from 'react';
-import { cn } from 'shared/lib/utils';
-import { AREA_SIZE, type ControlSize } from './control-size';
+import type { ComponentProps } from 'react'
+import { cn } from 'shared/lib/utils'
+import { AREA_SIZE, type ControlSize } from './control-size'
 
 // StudentHub's textarea (shared/ui/textarea.tsx), styled as Input: the same radius,
 // border, hover and focus. The size sets the minimum height and padding; the height then
 // grows with rows/className without getting in the way of resizing.
-function Textarea({ className, size = 'md', ...props }: ComponentProps<'textarea'> & { size?: ControlSize }) {
+function Textarea({
+  className,
+  size = 'md',
+  ...props
+}: ComponentProps<'textarea'> & { size?: ControlSize }) {
   return (
     <textarea
       data-slot="textarea"
@@ -16,7 +20,7 @@ function Textarea({ className, size = 'md', ...props }: ComponentProps<'textarea
       )}
       {...props}
     />
-  );
+  )
 }
 
-export { Textarea };
+export { Textarea }

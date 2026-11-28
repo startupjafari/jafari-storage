@@ -1,6 +1,6 @@
-import { useState, type ReactNode } from 'react';
-import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
+import { useState, type ReactNode } from 'react'
+import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import {
   Activity,
   Boxes,
@@ -11,26 +11,39 @@ import {
   RefreshCw,
   TriangleAlert,
   Wrench,
-} from 'lucide-react';
-import { api, keys } from 'shared/api/endpoints';
-import { isNotConfigured } from 'shared/api/client';
-import type { CacheTierStats, Cluster, GovernorMode, Info, Integrity, Usage } from 'shared/api/types';
-import { Page, PageHeader } from 'shared/ui/page-header';
-import { MetricTile } from 'shared/ui/metric-tile';
-import { SectionPanel } from 'shared/ui/section-panel';
-import { Badge, type BadgeVariant } from 'shared/ui/badge';
-import { Button, buttonVariants } from 'shared/ui/button';
-import { Progress, usageTone } from 'shared/ui/progress';
-import { Alert } from 'shared/ui/alert';
-import { ErrorState, LoadingState, NotConfigured, QueryView } from 'shared/ui/query-state';
-import { Code, Facts, Hint, RelativeTime, Stat } from 'shared/ui/legacy-data';
-import { ConfirmDialog } from 'shared/ui/legacy-dialog';
-import { useToast } from 'shared/ui/legacy-toast';
-import { formatBytes, formatDuration, formatNumber, formatPercent, hitRate } from 'shared/lib/format';
-import { useI18n, type Key } from 'shared/i18n';
-import { cn } from 'shared/lib/utils';
+} from 'lucide-react'
+import { api, keys } from 'shared/api/endpoints'
+import { isNotConfigured } from 'shared/api/client'
+import type {
+  CacheTierStats,
+  Cluster,
+  GovernorMode,
+  Info,
+  Integrity,
+  Usage,
+} from 'shared/api/types'
+import { Page, PageHeader } from 'shared/ui/page-header'
+import { MetricTile } from 'shared/ui/metric-tile'
+import { SectionPanel } from 'shared/ui/section-panel'
+import { Badge, type BadgeVariant } from 'shared/ui/badge'
+import { Button, buttonVariants } from 'shared/ui/button'
+import { Progress, usageTone } from 'shared/ui/progress'
+import { Alert } from 'shared/ui/alert'
+import { ErrorState, LoadingState, NotConfigured, QueryView } from 'shared/ui/query-state'
+import { Code, Facts, Hint, RelativeTime, Stat } from 'shared/ui/legacy-data'
+import { ConfirmDialog } from 'shared/ui/legacy-dialog'
+import { useToast } from 'shared/ui/legacy-toast'
+import {
+  formatBytes,
+  formatDuration,
+  formatNumber,
+  formatPercent,
+  hitRate,
+} from 'shared/lib/format'
+import { useI18n, type Key } from 'shared/i18n'
+import { cn } from 'shared/lib/utils'
 
-const REFRESH = 10_000;
+const REFRESH = 10_000
 
 export const MODE_TONE: Record<GovernorMode, BadgeVariant> = {
   performance: 'success',
@@ -38,37 +51,70 @@ export const MODE_TONE: Record<GovernorMode, BadgeVariant> = {
   protection: 'warning',
   critical: 'destructive',
   recovery: 'warning',
-};
+}
 
-const KNOWN_MODES: readonly string[] = ['performance', 'balanced', 'protection', 'critical', 'recovery'];
+const KNOWN_MODES: readonly string[] = [
+  'performance',
+  'balanced',
+  'protection',
+  'critical',
+  'recovery',
+]
 
-const code = (chunks: ReactNode) => <Code>{chunks}</Code>;
-const bold = (chunks: ReactNode) => <strong className="font-medium">{chunks}</strong>;
+const code = (chunks: ReactNode) => <Code>{chunks}</Code>
+const bold = (chunks: ReactNode) => <strong className="font-medium">{chunks}</strong>
 
 export function OverviewPage() {
-  const { t, rich } = useI18n();
-  const queryClient = useQueryClient();
-  const info = useQuery({ queryKey: keys.info, queryFn: () => api.info(), refetchInterval: REFRESH });
-  const usage = useQuery({ queryKey: keys.usage, queryFn: api.usage, refetchInterval: REFRESH });
-  const governor = useQuery({ queryKey: keys.governor, queryFn: api.governor, refetchInterval: REFRESH });
+  const { t, rich } = useI18n()
+  const queryClient = useQueryClient()
+  const info = useQuery({
+    queryKey: keys.info,
+    queryFn: () => api.info(),
+    refetchInterval: REFRESH,
+  })
+  const usage = useQuery({ queryKey: keys.usage, queryFn: api.usage, refetchInterval: REFRESH })
+  const governor = useQuery({
+    queryKey: keys.governor,
+    queryFn: api.governor,
+    refetchInterval: REFRESH,
+  })
   const integrity = useQuery({
     queryKey: keys.integrity,
     queryFn: () => api.integrity(undefined, 20),
     refetchInterval: REFRESH,
-  });
-  const cache = useQuery({ queryKey: keys.cache, queryFn: api.cache, refetchInterval: REFRESH });
-  const cluster = useQuery({ queryKey: keys.cluster, queryFn: api.cluster, refetchInterval: REFRESH });
-  const encryption = useQuery({ queryKey: keys.encryption, queryFn: api.encryption, refetchInterval: REFRESH });
-  const jobs = useQuery({ queryKey: keys.jobs({ summary: true }), queryFn: () => api.jobs({ limit: 1 }), refetchInterval: REFRESH });
-  const migrations = useQuery({ queryKey: keys.migrations, queryFn: api.migrations, refetchInterval: REFRESH });
+  })
+  const cache = useQuery({ queryKey: keys.cache, queryFn: api.cache, refetchInterval: REFRESH })
+  const cluster = useQuery({
+    queryKey: keys.cluster,
+    queryFn: api.cluster,
+    refetchInterval: REFRESH,
+  })
+  const encryption = useQuery({
+    queryKey: keys.encryption,
+    queryFn: api.encryption,
+    refetchInterval: REFRESH,
+  })
+  const jobs = useQuery({
+    queryKey: keys.jobs({ summary: true }),
+    queryFn: () => api.jobs({ limit: 1 }),
+    refetchInterval: REFRESH,
+  })
+  const migrations = useQuery({
+    queryKey: keys.migrations,
+    queryFn: api.migrations,
+    refetchInterval: REFRESH,
+  })
 
-  const objects = usage.data?.buckets.reduce((n, b) => n + b.objects, 0);
-  const logical = usage.data?.buckets.reduce((n, b) => n + b.bytes, 0);
-  const enc = encryption.data;
-  const saved = enc && enc.logicalBytes > 0 ? Math.max(0, 1 - enc.storedBytes / enc.logicalBytes) : null;
-  const damaged = integrity.data ? integrity.data.summary.corrupted + integrity.data.summary.missing : null;
-  const quotas = usage.data ? usage.data.buckets.filter((b) => b.quota).length : 0;
-  const refreshing = [info, usage, governor, integrity].some((q) => q.isFetching);
+  const objects = usage.data?.buckets.reduce((n, b) => n + b.objects, 0)
+  const logical = usage.data?.buckets.reduce((n, b) => n + b.bytes, 0)
+  const enc = encryption.data
+  const saved =
+    enc && enc.logicalBytes > 0 ? Math.max(0, 1 - enc.storedBytes / enc.logicalBytes) : null
+  const damaged = integrity.data
+    ? integrity.data.summary.corrupted + integrity.data.summary.missing
+    : null
+  const quotas = usage.data ? usage.data.buckets.filter((b) => b.quota).length : 0
+  const refreshing = [info, usage, governor, integrity].some((q) => q.isFetching)
 
   return (
     <Page>
@@ -95,7 +141,11 @@ export function OverviewPage() {
           to="/buckets"
           loading={usage.isPending}
           value={objects === undefined ? '—' : formatNumber(objects)}
-          hint={info.data ? t('overview.versionsKept', { count: info.data.store.objectVersions }) : undefined}
+          hint={
+            info.data
+              ? t('overview.versionsKept', { count: info.data.store.objectVersions })
+              : undefined
+          }
         />
         <MetricTile
           icon={HardDrive}
@@ -106,7 +156,10 @@ export function OverviewPage() {
           hint={
             enc
               ? saved !== null
-                ? t('overview.onDiskSaved', { size: formatBytes(enc.storedBytes), percent: formatPercent(saved, 0) })
+                ? t('overview.onDiskSaved', {
+                    size: formatBytes(enc.storedBytes),
+                    percent: formatPercent(saved, 0),
+                  })
                 : t('overview.onDisk', { size: formatBytes(enc.storedBytes) })
               : undefined
           }
@@ -132,7 +185,11 @@ export function OverviewPage() {
           label={t('overview.dataHealth')}
           loading={integrity.isPending}
           value={
-            damaged === null ? '—' : damaged === 0 ? t('overview.healthy') : t('overview.damaged', { count: damaged })
+            damaged === null
+              ? '—'
+              : damaged === 0
+                ? t('overview.healthy')
+                : t('overview.damaged', { count: damaged })
           }
           valueTone={damaged ? 'text-destructive' : undefined}
           hint={
@@ -152,7 +209,9 @@ export function OverviewPage() {
         integrity={integrity.data}
         cluster={cluster.data}
         failedJobs={jobs.data?.counts.failed ?? 0}
-        failedMigrations={migrations.data?.migrations.filter((m) => m.state === 'failed').length ?? 0}
+        failedMigrations={
+          migrations.data?.migrations.filter((m) => m.state === 'failed').length ?? 0
+        }
         governorMode={governor.data?.mode}
         ready={info.isSuccess && usage.isSuccess && integrity.isSuccess}
       />
@@ -169,7 +228,9 @@ export function OverviewPage() {
             {(g) => (
               <>
                 <p className="text-sm">
-                  {KNOWN_MODES.includes(g.mode) ? t(`overview.modeExplain.${g.mode}`) : t('overview.unknownMode')}{' '}
+                  {KNOWN_MODES.includes(g.mode)
+                    ? t(`overview.modeExplain.${g.mode}`)
+                    : t('overview.unknownMode')}{' '}
                   <span className="text-muted-foreground">
                     {t('overview.inModeFor', { duration: formatDuration(g.sinceSecs) })} ·{' '}
                     {t('overview.modeChanges', { count: g.transitions })}
@@ -178,7 +239,9 @@ export function OverviewPage() {
                 <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="font-medium">{t('overview.overallPressure')}</span>
-                    <span className="tabular-nums text-muted-foreground">{formatPercent(g.pressure, 0)}</span>
+                    <span className="tabular-nums text-muted-foreground">
+                      {formatPercent(g.pressure, 0)}
+                    </span>
                   </div>
                   <Progress
                     label={t('overview.overallPressure')}
@@ -192,7 +255,11 @@ export function OverviewPage() {
                   <Signal label={t('overview.disk')} value={g.signals.disk} />
                   <Stat
                     label={t('overview.latency')}
-                    value={g.signals.latencyMs === null ? '—' : t('units.ms', { n: Math.round(g.signals.latencyMs) })}
+                    value={
+                      g.signals.latencyMs === null
+                        ? '—'
+                        : t('units.ms', { n: Math.round(g.signals.latencyMs) })
+                    }
                   />
                 </div>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
@@ -235,17 +302,17 @@ export function OverviewPage() {
         <ClusterPanel query={cluster} />
       </div>
     </Page>
-  );
+  )
 }
 
 export function ModeBadge({ mode }: { mode: GovernorMode }) {
-  const { t, e } = useI18n();
+  const { t, e } = useI18n()
   return (
     <Badge variant={MODE_TONE[mode] ?? 'secondary'}>
       <span className="sr-only">{t('overview.governorMode')} </span>
       {e('governorMode', mode)}
     </Badge>
-  );
+  )
 }
 
 function Signal({ label, value }: { label: string; value: number | null }) {
@@ -255,7 +322,9 @@ function Signal({ label, value }: { label: string; value: number | null }) {
         <span className="truncate text-xs text-muted-foreground" title={label}>
           {label}
         </span>
-        <span className="shrink-0 text-sm font-semibold tabular-nums">{formatPercent(value, 0)}</span>
+        <span className="shrink-0 text-sm font-semibold tabular-nums">
+          {formatPercent(value, 0)}
+        </span>
       </div>
       <Progress
         label={label}
@@ -264,12 +333,15 @@ function Signal({ label, value }: { label: string; value: number | null }) {
         indicatorClassName={usageTone(value === null ? null : value * 100)}
       />
     </div>
-  );
+  )
 }
 
 function NodeFacts({ i }: { i: Info }) {
-  const { t, e } = useI18n();
-  const used = i.capacity && i.capacity.totalBytes > 0 ? (1 - i.capacity.availableBytes / i.capacity.totalBytes) * 100 : null;
+  const { t, e } = useI18n()
+  const used =
+    i.capacity && i.capacity.totalBytes > 0
+      ? (1 - i.capacity.availableBytes / i.capacity.totalBytes) * 100
+      : null
   return (
     <>
       <Facts
@@ -293,24 +365,28 @@ function NodeFacts({ i }: { i: Info }) {
               })}
             </span>
           </div>
-          <Progress label={t('overview.diskUsed')} value={used} indicatorClassName={usageTone(used)} />
+          <Progress
+            label={t('overview.diskUsed')}
+            value={used}
+            indicatorClassName={usageTone(used)}
+          />
           <span className="text-[0.6875rem] text-muted-foreground">
             {t('overview.diskFree', { size: formatBytes(i.capacity.availableBytes) })}
           </span>
         </div>
       )}
     </>
-  );
+  )
 }
 
 interface Problem {
-  key: string;
-  tone: 'warning' | 'destructive';
-  text: ReactNode;
-  to?: string;
-  search?: Record<string, string | undefined>;
-  params?: Record<string, string>;
-  linkLabel?: Key;
+  key: string
+  tone: 'warning' | 'destructive'
+  text: ReactNode
+  to?: string
+  search?: Record<string, string | undefined>
+  params?: Record<string, string>
+  linkLabel?: Key
 }
 
 /** Problems worth a look, each with a link to where it can be dealt with. */
@@ -324,19 +400,19 @@ function Attention({
   governorMode,
   ready,
 }: {
-  info: Info | undefined;
-  usage: Usage | undefined;
-  integrity: Integrity | undefined;
-  cluster: Cluster | undefined;
-  failedJobs: number;
-  failedMigrations: number;
-  governorMode: GovernorMode | undefined;
-  ready: boolean;
+  info: Info | undefined
+  usage: Usage | undefined
+  integrity: Integrity | undefined
+  cluster: Cluster | undefined
+  failedJobs: number
+  failedMigrations: number
+  governorMode: GovernorMode | undefined
+  ready: boolean
 }) {
-  const { t, rich, e } = useI18n();
-  const problems: Problem[] = [];
+  const { t, rich, e } = useI18n()
+  const problems: Problem[] = []
   for (const b of integrity?.damaged.slice(0, 3) ?? []) {
-    const ref = b.affects[0];
+    const ref = b.affects[0]
     problems.push({
       key: `blob:${b.blobId}`,
       tone: 'destructive',
@@ -345,8 +421,11 @@ function Attention({
           {rich('overview.attention.blob', { health: e('health', b.health), b: bold })}
           {ref ? (
             <>
-              {rich('overview.attention.blobHolds', { object: <Code>{`${ref.bucket}/${ref.key}`}</Code> })}
-              {b.affects.length > 1 && t('overview.attention.andMore', { count: b.affects.length - 1 })}
+              {rich('overview.attention.blobHolds', {
+                object: <Code>{`${ref.bucket}/${ref.key}`}</Code>,
+              })}
+              {b.affects.length > 1 &&
+                t('overview.attention.andMore', { count: b.affects.length - 1 })}
             </>
           ) : null}
         </>
@@ -355,21 +434,29 @@ function Attention({
         ? {
             to: '/buckets/$bucket',
             params: { bucket: ref.bucket },
-            search: { prefix: ref.key.includes('/') ? ref.key.slice(0, ref.key.lastIndexOf('/') + 1) : undefined, key: ref.key },
+            search: {
+              prefix: ref.key.includes('/')
+                ? ref.key.slice(0, ref.key.lastIndexOf('/') + 1)
+                : undefined,
+              key: ref.key,
+            },
             linkLabel: 'overview.attention.openObject',
           }
         : {}),
-    });
+    })
   }
-  const extraDamaged = (integrity?.summary.corrupted ?? 0) + (integrity?.summary.missing ?? 0) - Math.min(3, integrity?.damaged.length ?? 0);
+  const extraDamaged =
+    (integrity?.summary.corrupted ?? 0) +
+    (integrity?.summary.missing ?? 0) -
+    Math.min(3, integrity?.damaged.length ?? 0)
   if (extraDamaged > 0) {
     problems.push({
       key: 'more-damaged',
       tone: 'destructive',
       text: t('overview.attention.moreDamaged', { count: extraDamaged }),
-    });
+    })
   }
-  const down = cluster?.nodes.filter((n) => !n.live && n.state !== 'removed') ?? [];
+  const down = cluster?.nodes.filter((n) => !n.live && n.state !== 'removed') ?? []
   if (down.length > 0) {
     problems.push({
       key: 'nodes-down',
@@ -380,7 +467,7 @@ function Attention({
       }),
       to: '/cluster',
       linkLabel: 'overview.attention.openCluster',
-    });
+    })
   }
   if (failedJobs > 0) {
     problems.push({
@@ -389,7 +476,7 @@ function Attention({
       text: t('overview.attention.jobsFailed', { count: failedJobs }),
       to: '/intents',
       linkLabel: 'overview.attention.reviewJobs',
-    });
+    })
   }
   if (failedMigrations > 0) {
     problems.push({
@@ -398,50 +485,57 @@ function Attention({
       text: t('overview.attention.migrationsFailed', { count: failedMigrations }),
       to: '/migrations',
       linkLabel: 'overview.attention.openMigrations',
-    });
+    })
   }
   for (const b of usage?.buckets ?? []) {
-    const q = b.quota;
-    if (!q || !b.name) continue;
+    const q = b.quota
+    if (!q || !b.name) continue
     const share = Math.max(
       q.maxBytes ? b.bytes / q.maxBytes : 0,
       q.maxObjects ? b.objects / q.maxObjects : 0,
-    );
+    )
     if (share >= 0.9) {
       problems.push({
         key: `quota:${b.name}`,
         tone: share >= 1 ? 'destructive' : 'warning',
-        text: rich('overview.attention.quota', { name: b.name, percent: formatPercent(share, 0), code }),
+        text: rich('overview.attention.quota', {
+          name: b.name,
+          percent: formatPercent(share, 0),
+          code,
+        }),
         to: '/buckets/$bucket',
         params: { bucket: b.name },
         linkLabel: 'overview.attention.openBucket',
-      });
+      })
     }
   }
   if (info?.capacity && info.capacity.totalBytes > 0) {
-    const used = 1 - info.capacity.availableBytes / info.capacity.totalBytes;
+    const used = 1 - info.capacity.availableBytes / info.capacity.totalBytes
     if (used >= 0.9) {
       problems.push({
         key: 'disk',
         tone: used >= 0.97 ? 'destructive' : 'warning',
         text: t('overview.attention.disk', { percent: formatPercent(used, 0) }),
-      });
+      })
     }
   }
   if (governorMode === 'critical' || governorMode === 'protection') {
     problems.push({
       key: 'governor',
       tone: governorMode === 'critical' ? 'destructive' : 'warning',
-      text: governorMode === 'critical' ? t('overview.attention.critical') : t('overview.attention.protection'),
-    });
+      text:
+        governorMode === 'critical'
+          ? t('overview.attention.critical')
+          : t('overview.attention.protection'),
+    })
   }
-  if (!ready) return null;
+  if (!ready) return null
   if (problems.length === 0) {
     return (
       <Alert variant="success" title={t('overview.attention.allClear')}>
         {t('overview.attention.allClearBody')}
       </Alert>
-    );
+    )
   }
   return (
     <SectionPanel
@@ -456,7 +550,9 @@ function Attention({
             <span
               className={cn(
                 'flex size-8 shrink-0 items-center justify-center rounded-lg',
-                p.tone === 'destructive' ? 'bg-destructive/10 text-destructive' : 'bg-warning/15 text-warning',
+                p.tone === 'destructive'
+                  ? 'bg-destructive/10 text-destructive'
+                  : 'bg-warning/15 text-warning',
               )}
             >
               <TriangleAlert className="size-4" aria-hidden />
@@ -478,14 +574,14 @@ function Attention({
         ))}
       </ul>
     </SectionPanel>
-  );
+  )
 }
 
 function IntegrityPanel({ query }: { query: UseQueryResult<Integrity> }) {
-  const { t, rich, e } = useI18n();
-  const toast = useToast();
-  const queryClient = useQueryClient();
-  const [confirm, setConfirm] = useState(false);
+  const { t, rich, e } = useI18n()
+  const toast = useToast()
+  const queryClient = useQueryClient()
+  const [confirm, setConfirm] = useState(false)
   const reconcile = useMutation({
     mutationFn: api.reconcile,
     onSuccess: (r) => {
@@ -497,19 +593,24 @@ function IntegrityPanel({ query }: { query: UseQueryResult<Integrity> }) {
           merged: r.duplicatesMerged,
           bytes: formatBytes(r.bytesReclaimable),
         }),
-      );
-      void queryClient.invalidateQueries({ queryKey: keys.info });
-      void queryClient.invalidateQueries({ queryKey: keys.integrity });
+      )
+      void queryClient.invalidateQueries({ queryKey: keys.info })
+      void queryClient.invalidateQueries({ queryKey: keys.integrity })
     },
     onError: (error) => toast.error(error, t('overview.integrity.failed')),
     onSettled: () => setConfirm(false),
-  });
+  })
   return (
     <SectionPanel
       title={t('overview.integrity.title')}
       subtitle={t('overview.integrity.subtitle')}
       actions={
-        <Button variant="outline" size="sm" onClick={() => setConfirm(true)} loading={reconcile.isPending}>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => setConfirm(true)}
+          loading={reconcile.isPending}
+        >
           <Wrench aria-hidden />
           {t('overview.integrity.reconcileNow')}
         </Button>
@@ -519,8 +620,15 @@ function IntegrityPanel({ query }: { query: UseQueryResult<Integrity> }) {
         {(d) => (
           <>
             <div className="grid grid-cols-2 gap-2">
-              <Stat label={t('overview.integrity.healthy')} value={formatNumber(d.summary.healthy)} tone="text-success" />
-              <Stat label={t('overview.integrity.unverified')} value={formatNumber(d.summary.unverified)} />
+              <Stat
+                label={t('overview.integrity.healthy')}
+                value={formatNumber(d.summary.healthy)}
+                tone="text-success"
+              />
+              <Stat
+                label={t('overview.integrity.unverified')}
+                value={formatNumber(d.summary.unverified)}
+              />
               <Stat
                 label={t('overview.integrity.corrupted')}
                 value={formatNumber(d.summary.corrupted)}
@@ -533,7 +641,9 @@ function IntegrityPanel({ query }: { query: UseQueryResult<Integrity> }) {
               />
             </div>
             <p className="text-xs text-muted-foreground">
-              {rich('overview.integrity.oldestCheck', { time: <RelativeTime iso={d.summary.oldestVerification} /> })}
+              {rich('overview.integrity.oldestCheck', {
+                time: <RelativeTime iso={d.summary.oldestVerification} />,
+              })}
             </p>
             {d.damaged.length > 0 && (
               <ul className="flex flex-col gap-1.5 text-xs">
@@ -562,17 +672,26 @@ function IntegrityPanel({ query }: { query: UseQueryResult<Integrity> }) {
         </ConfirmDialog>
       )}
     </SectionPanel>
-  );
+  )
 }
 
-function CacheTierRow({ name, explain, tier }: { name: string; explain: string; tier: CacheTierStats }) {
-  const { t } = useI18n();
-  const rate = hitRate(tier.hits, tier.misses);
+function CacheTierRow({
+  name,
+  explain,
+  tier,
+}: {
+  name: string
+  explain: string
+  tier: CacheTierStats
+}) {
+  const { t } = useI18n()
+  const rate = hitRate(tier.hits, tier.misses)
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex items-baseline justify-between gap-2">
         <span className="min-w-0 text-xs">
-          <span className="font-medium">{name}</span> <span className="text-muted-foreground">{explain}</span>
+          <span className="font-medium">{name}</span>{' '}
+          <span className="text-muted-foreground">{explain}</span>
         </span>
         <span className="shrink-0 text-right text-sm font-semibold tabular-nums">
           {rate === null ? t('overview.cache.noReads') : formatPercent(rate, 0)}
@@ -584,10 +703,13 @@ function CacheTierRow({ name, explain, tier }: { name: string; explain: string; 
         indicatorClassName="bg-info"
       />
       <span className="text-[0.6875rem] text-muted-foreground tabular-nums">
-        {t('overview.cache.served', { hits: formatNumber(tier.hits), count: tier.hits + tier.misses })}
+        {t('overview.cache.served', {
+          hits: formatNumber(tier.hits),
+          count: tier.hits + tier.misses,
+        })}
       </span>
     </div>
-  );
+  )
 }
 
 function PanelLink({ to, label }: { to: string; label: string }) {
@@ -596,11 +718,15 @@ function PanelLink({ to, label }: { to: string; label: string }) {
       {label}
       <ChevronRight aria-hidden />
     </Link>
-  );
+  )
 }
 
-function CachePanel({ query }: { query: UseQueryResult<{ l1: CacheTierStats; l2: CacheTierStats }> }) {
-  const { t } = useI18n();
+function CachePanel({
+  query,
+}: {
+  query: UseQueryResult<{ l1: CacheTierStats; l2: CacheTierStats }>
+}) {
+  const { t } = useI18n()
   return (
     <SectionPanel
       title={t('nav.cache')}
@@ -611,7 +737,11 @@ function CachePanel({ query }: { query: UseQueryResult<{ l1: CacheTierStats; l2:
         <LoadingState shape="facts" />
       ) : query.isError ? (
         isNotConfigured(query.error) ? (
-          <NotConfigured feature={t('nav.cache')} compact detail={t('overview.cache.notConfigured')} />
+          <NotConfigured
+            feature={t('nav.cache')}
+            compact
+            detail={t('overview.cache.notConfigured')}
+          />
         ) : (
           <ErrorState error={query.error} onRetry={() => void query.refetch()} />
         )
@@ -622,11 +752,11 @@ function CachePanel({ query }: { query: UseQueryResult<{ l1: CacheTierStats; l2:
         </>
       )}
     </SectionPanel>
-  );
+  )
 }
 
 function ClusterPanel({ query }: { query: UseQueryResult<Cluster> }) {
-  const { t } = useI18n();
+  const { t } = useI18n()
   return (
     <SectionPanel
       title={t('nav.cluster')}
@@ -637,7 +767,11 @@ function ClusterPanel({ query }: { query: UseQueryResult<Cluster> }) {
         <LoadingState shape="facts" />
       ) : query.isError ? (
         isNotConfigured(query.error) ? (
-          <NotConfigured feature={t('nav.cluster')} compact detail={t('overview.cluster.notConfigured')} />
+          <NotConfigured
+            feature={t('nav.cluster')}
+            compact
+            detail={t('overview.cluster.notConfigured')}
+          />
         ) : (
           <ErrorState error={query.error} onRetry={() => void query.refetch()} />
         )
@@ -647,7 +781,11 @@ function ClusterPanel({ query }: { query: UseQueryResult<Cluster> }) {
             <Stat
               label={t('overview.cluster.nodesUp')}
               value={`${query.data.nodes.filter((n) => n.live).length} / ${query.data.nodes.length}`}
-              tone={query.data.nodes.some((n) => !n.live && n.state !== 'removed') ? 'text-destructive' : undefined}
+              tone={
+                query.data.nodes.some((n) => !n.live && n.state !== 'removed')
+                  ? 'text-destructive'
+                  : undefined
+              }
             />
             <Stat label={t('overview.cluster.copies')} value={query.data.replicas} />
             <Stat label={t('cluster.writeQuorum')} value={query.data.writeQuorum} />
@@ -656,9 +794,11 @@ function ClusterPanel({ query }: { query: UseQueryResult<Cluster> }) {
             {t('cluster.hintReplicas', { count: query.data.replicas })}{' '}
             {t('cluster.hintQuorum', { count: query.data.writeQuorum })}
           </Hint>
-          {!query.data.enabled && <p className="text-xs text-muted-foreground">{t('overview.cluster.off')}</p>}
+          {!query.data.enabled && (
+            <p className="text-xs text-muted-foreground">{t('overview.cluster.off')}</p>
+          )}
         </>
       )}
     </SectionPanel>
-  );
+  )
 }

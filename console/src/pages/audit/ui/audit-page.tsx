@@ -1,20 +1,28 @@
-import { useId, useState, type FormEvent } from 'react';
-import { useInfiniteQuery } from '@tanstack/react-query';
-import { Filter, RotateCcw, ScrollText } from 'lucide-react';
-import { api, keys } from 'shared/api/endpoints';
-import type { AuditEvent, AuditOutcome } from 'shared/api/types';
-import { Page, PageHeader } from 'shared/ui/page-header';
-import { SectionPanel } from 'shared/ui/section-panel';
-import { Badge, type BadgeVariant } from 'shared/ui/badge';
-import { Button } from 'shared/ui/button';
-import { Input } from 'shared/ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from 'shared/ui/select';
-import { Field } from 'shared/ui/field';
-import { EmptyState } from 'shared/ui/empty-state';
-import { Table, TableBody, TableCell, TableContainer, TableHead, TableHeader, TableRow } from 'shared/ui/table';
-import { ErrorState, LoadingState } from 'shared/ui/query-state';
-import { Code, None, RelativeTime } from 'shared/ui/legacy-data';
-import { useI18n } from 'shared/i18n';
+import { useId, useState, type FormEvent } from 'react'
+import { useInfiniteQuery } from '@tanstack/react-query'
+import { Filter, RotateCcw, ScrollText } from 'lucide-react'
+import { api, keys } from 'shared/api/endpoints'
+import type { AuditEvent, AuditOutcome } from 'shared/api/types'
+import { Page, PageHeader } from 'shared/ui/page-header'
+import { SectionPanel } from 'shared/ui/section-panel'
+import { Badge, type BadgeVariant } from 'shared/ui/badge'
+import { Button } from 'shared/ui/button'
+import { Input } from 'shared/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from 'shared/ui/select'
+import { Field } from 'shared/ui/field'
+import { EmptyState } from 'shared/ui/empty-state'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from 'shared/ui/table'
+import { ErrorState, LoadingState } from 'shared/ui/query-state'
+import { Code, None, RelativeTime } from 'shared/ui/legacy-data'
+import { useI18n } from 'shared/i18n'
 
 /** Actions recorded by the server (storage_core::audit::actions). */
 export const AUDIT_ACTIONS = [
@@ -58,7 +66,7 @@ export const AUDIT_ACTIONS = [
   's3.auth',
   's3.access',
   'admin.auth',
-];
+]
 
 const WINDOWS = [
   { value: 'all', seconds: null },
@@ -66,36 +74,40 @@ const WINDOWS = [
   { value: '24h', seconds: 86400 },
   { value: '7d', seconds: 7 * 86400 },
   { value: '30d', seconds: 30 * 86400 },
-] as const;
+] as const
 
-type Window = (typeof WINDOWS)[number]['value'];
+type Window = (typeof WINDOWS)[number]['value']
 
-const OUTCOMES: AuditOutcome[] = ['success', 'failure', 'denied'];
+const OUTCOMES: AuditOutcome[] = ['success', 'failure', 'denied']
 /** "Any outcome": Radix items cannot have an empty value. */
-const ANY = 'any';
-const OUTCOME_TONE: Record<AuditOutcome, BadgeVariant> = { success: 'success', failure: 'destructive', denied: 'warning' };
-const PAGE = 100;
+const ANY = 'any'
+const OUTCOME_TONE: Record<AuditOutcome, BadgeVariant> = {
+  success: 'success',
+  failure: 'destructive',
+  denied: 'warning',
+}
+const PAGE = 100
 
 interface Filters {
-  action: string;
-  actorId: string;
-  outcome: AuditOutcome | '';
-  window: Window;
+  action: string
+  actorId: string
+  outcome: AuditOutcome | ''
+  window: Window
 }
 
-const EMPTY: Filters = { action: '', actorId: '', outcome: '', window: '24h' };
+const EMPTY: Filters = { action: '', actorId: '', outcome: '', window: '24h' }
 
 function since(window: Window, now: number): string | undefined {
-  const w = WINDOWS.find((x) => x.value === window);
-  return w?.seconds ? new Date(now - w.seconds * 1000).toISOString() : undefined;
+  const w = WINDOWS.find((x) => x.value === window)
+  return w?.seconds ? new Date(now - w.seconds * 1000).toISOString() : undefined
 }
 
 export function AuditPage() {
-  const { t, rich, e } = useI18n();
-  const [draft, setDraft] = useState<Filters>(EMPTY);
+  const { t, rich, e } = useI18n()
+  const [draft, setDraft] = useState<Filters>(EMPTY)
   // Applied filters plus the moment the window was anchored.
-  const [applied, setApplied] = useState({ ...EMPTY, at: Date.now() });
-  const ids = { action: useId(), actor: useId(), outcome: useId(), window: useId(), list: useId() };
+  const [applied, setApplied] = useState({ ...EMPTY, at: Date.now() })
+  const ids = { action: useId(), actor: useId(), outcome: useId(), window: useId(), list: useId() }
 
   const audit = useInfiniteQuery({
     queryKey: keys.audit(applied),
@@ -110,32 +122,33 @@ export function AuditPage() {
       }),
     initialPageParam: null as number | null,
     getNextPageParam: (last) => last.nextBefore ?? undefined,
-  });
-  const events = audit.data?.pages.flatMap((p) => p.events) ?? [];
-  const filtered = applied.action || applied.actorId || applied.outcome || applied.window !== EMPTY.window;
+  })
+  const events = audit.data?.pages.flatMap((p) => p.events) ?? []
+  const filtered =
+    applied.action || applied.actorId || applied.outcome || applied.window !== EMPTY.window
 
   function submit(event: FormEvent) {
-    event.preventDefault();
-    setApplied({ ...draft, at: Date.now() });
+    event.preventDefault()
+    setApplied({ ...draft, at: Date.now() })
   }
 
   function reset() {
-    setDraft(EMPTY);
-    setApplied({ ...EMPTY, at: Date.now() });
+    setDraft(EMPTY)
+    setApplied({ ...EMPTY, at: Date.now() })
   }
 
   return (
     <Page>
-      <PageHeader
-        title={t('audit.title')}
-        subtitle={t('audit.subtitle')}
-      />
+      <PageHeader title={t('audit.title')} subtitle={t('audit.subtitle')} />
       <SectionPanel
         icon={<Filter aria-hidden />}
         title={t('audit.filters')}
         subtitle={rich('audit.filtersSubtitle', { code: (chunks) => <Code>{chunks}</Code> })}
       >
-        <form className="grid grid-cols-1 items-end gap-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,0.9fr)_auto]" onSubmit={submit}>
+        <form
+          className="grid grid-cols-1 items-end gap-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,0.9fr)_auto]"
+          onSubmit={submit}
+        >
           <Field id={ids.action} label={t('audit.action')}>
             <Input
               id={ids.action}
@@ -163,7 +176,9 @@ export function AuditPage() {
           <Field id={ids.outcome} label={t('audit.outcome')}>
             <Select
               value={draft.outcome || ANY}
-              onValueChange={(v) => setDraft({ ...draft, outcome: v === ANY ? '' : (v as AuditOutcome) })}
+              onValueChange={(v) =>
+                setDraft({ ...draft, outcome: v === ANY ? '' : (v as AuditOutcome) })
+              }
             >
               <SelectTrigger id={ids.outcome} size="md">
                 <SelectValue />
@@ -179,7 +194,10 @@ export function AuditPage() {
             </Select>
           </Field>
           <Field id={ids.window} label={t('audit.time')}>
-            <Select value={draft.window} onValueChange={(v) => setDraft({ ...draft, window: v as Window })}>
+            <Select
+              value={draft.window}
+              onValueChange={(v) => setDraft({ ...draft, window: v as Window })}
+            >
               <SelectTrigger id={ids.window} size="md">
                 <SelectValue />
               </SelectTrigger>
@@ -249,9 +267,16 @@ export function AuditPage() {
               </Table>
             </TableContainer>
             <div className="flex items-center justify-between gap-2 border-t border-border px-4 py-2.5">
-              <span className="text-xs text-muted-foreground">{t('audit.shown', { count: events.length })}</span>
+              <span className="text-xs text-muted-foreground">
+                {t('audit.shown', { count: events.length })}
+              </span>
               {audit.hasNextPage && (
-                <Button variant="outline" size="sm" onClick={() => void audit.fetchNextPage()} loading={audit.isFetchingNextPage}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void audit.fetchNextPage()}
+                  loading={audit.isFetchingNextPage}
+                >
                   {t('audit.loadOlder')}
                 </Button>
               )}
@@ -260,12 +285,12 @@ export function AuditPage() {
         )}
       </SectionPanel>
     </Page>
-  );
+  )
 }
 
 function AuditRow({ e }: { e: AuditEvent }) {
-  const { t, e: label } = useI18n();
-  const hasDetail = e.detail !== null && e.detail !== undefined;
+  const { t, e: label } = useI18n()
+  const hasDetail = e.detail !== null && e.detail !== undefined
   return (
     <TableRow className="align-top">
       <TableCell className="whitespace-nowrap text-muted-foreground">
@@ -275,7 +300,9 @@ function AuditRow({ e }: { e: AuditEvent }) {
         <Code>{e.action}</Code>
       </TableCell>
       <TableCell>
-        <Badge variant={OUTCOME_TONE[e.outcome] ?? 'secondary'}>{label('outcome', e.outcome)}</Badge>
+        <Badge variant={OUTCOME_TONE[e.outcome] ?? 'secondary'}>
+          {label('outcome', e.outcome)}
+        </Badge>
       </TableCell>
       <TableCell className="hidden md:table-cell">
         {label('actorKind', e.actor.kind)}
@@ -285,11 +312,17 @@ function AuditRow({ e }: { e: AuditEvent }) {
             <Code>{e.actor.id}</Code>
           </>
         )}
-        {e.actor.sourceIp && <div className="text-xs text-muted-foreground">{e.actor.sourceIp}</div>}
+        {e.actor.sourceIp && (
+          <div className="text-xs text-muted-foreground">{e.actor.sourceIp}</div>
+        )}
       </TableCell>
       <TableCell className="hidden max-w-64 break-all lg:table-cell">
         {e.resource ?? <None />}
-        {e.tenantId && <div className="text-xs text-muted-foreground">{t('audit.tenant', { id: e.tenantId })}</div>}
+        {e.tenantId && (
+          <div className="text-xs text-muted-foreground">
+            {t('audit.tenant', { id: e.tenantId })}
+          </div>
+        )}
       </TableCell>
       <TableCell className="hidden sm:table-cell">
         {hasDetail ? (
@@ -306,5 +339,5 @@ function AuditRow({ e }: { e: AuditEvent }) {
         )}
       </TableCell>
     </TableRow>
-  );
+  )
 }

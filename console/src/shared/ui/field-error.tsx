@@ -1,5 +1,5 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { cn } from 'shared/lib/utils';
+import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { cn } from 'shared/lib/utils'
 
 // A field's error (StudentHub shared/ui/field-error.tsx, DESIGN_SYSTEM §10.3). It sits in
 // the label's row, on the right: a field column whose first child is a label is laid out
@@ -14,49 +14,49 @@ import { cn } from 'shared/lib/utils';
 // call can stay unconditional: <FieldError>{error}</FieldError>.
 
 /** Scroll speed, px per second; plus pauses at both ends (keyframes). */
-const MARQUEE_SPEED = 40;
-const MARQUEE_MIN_SECONDS = 4;
+const MARQUEE_SPEED = 40
+const MARQUEE_MIN_SECONDS = 4
 
 export function FieldError({
   children,
   className,
   id,
 }: {
-  children?: ReactNode;
-  className?: string;
+  children?: ReactNode
+  className?: string
   /** Console addition: lets the control point at the error with `aria-describedby`. */
-  id?: string;
+  id?: string
 }) {
-  const box = useRef<HTMLParagraphElement>(null);
-  const text = useRef<HTMLSpanElement>(null);
-  const [overflow, setOverflow] = useState(0);
-  const visible = Boolean(children);
+  const box = useRef<HTMLParagraphElement>(null)
+  const text = useRef<HTMLSpanElement>(null)
+  const [overflow, setOverflow] = useState(0)
+  const visible = Boolean(children)
 
   useLayoutEffect(() => {
-    const boxEl = box.current;
-    const textEl = text.current;
-    if (!visible || !boxEl || !textEl) return;
+    const boxEl = box.current
+    const textEl = text.current
+    if (!visible || !boxEl || !textEl) return
     const measure = (): void => {
-      const extra = textEl.scrollWidth - boxEl.clientWidth;
-      setOverflow(extra > 1 ? Math.ceil(extra) : 0);
-    };
-    measure();
+      const extra = textEl.scrollWidth - boxEl.clientWidth
+      setOverflow(extra > 1 ? Math.ceil(extra) : 0)
+    }
+    measure()
     // Without ResizeObserver (old browsers, jsdom) measure once when shown.
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(boxEl);
-    observer.observe(textEl);
-    return () => observer.disconnect();
-  }, [visible, children]);
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(boxEl)
+    observer.observe(textEl)
+    return () => observer.disconnect()
+  }, [visible, children])
 
-  if (!visible) return null;
+  if (!visible) return null
   const style =
     overflow > 0
       ? ({
           '--sh-marquee-shift': `-${overflow}px`,
           '--sh-marquee-duration': `${Math.max(MARQUEE_MIN_SECONDS, overflow / MARQUEE_SPEED + 3)}s`,
         } as CSSProperties)
-      : undefined;
+      : undefined
   return (
     <p
       ref={box}
@@ -75,5 +75,5 @@ export function FieldError({
         {children}
       </span>
     </p>
-  );
+  )
 }

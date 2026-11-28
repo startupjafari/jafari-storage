@@ -1,50 +1,50 @@
-import { useId, useState, type FormEvent } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
-import { DatabaseZap, FileText, RefreshCcw, Search as SearchIcon, SearchX } from 'lucide-react';
-import { api, keys } from 'shared/api/endpoints';
-import type { SearchMode } from 'shared/api/types';
-import { Page, PageHeader } from 'shared/ui/page-header';
-import { SectionPanel } from 'shared/ui/section-panel';
-import { Badge } from 'shared/ui/badge';
-import { Button } from 'shared/ui/button';
-import { Input } from 'shared/ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from 'shared/ui/select';
-import { Field } from 'shared/ui/field';
-import { EmptyState } from 'shared/ui/empty-state';
-import { QueryView } from 'shared/ui/query-state';
-import { Bytes, Facts, Hint, None, RelativeTime } from 'shared/ui/legacy-data';
-import { useToast } from 'shared/ui/legacy-toast';
-import { Snippet } from 'shared/lib/snippet';
-import { formatNumber } from 'shared/lib/format';
-import { useI18n } from 'shared/i18n';
+import { useId, useState, type FormEvent } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
+import { DatabaseZap, FileText, RefreshCcw, Search as SearchIcon, SearchX } from 'lucide-react'
+import { api, keys } from 'shared/api/endpoints'
+import type { SearchMode } from 'shared/api/types'
+import { Page, PageHeader } from 'shared/ui/page-header'
+import { SectionPanel } from 'shared/ui/section-panel'
+import { Badge } from 'shared/ui/badge'
+import { Button } from 'shared/ui/button'
+import { Input } from 'shared/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from 'shared/ui/select'
+import { Field } from 'shared/ui/field'
+import { EmptyState } from 'shared/ui/empty-state'
+import { QueryView } from 'shared/ui/query-state'
+import { Bytes, Facts, Hint, None, RelativeTime } from 'shared/ui/legacy-data'
+import { useToast } from 'shared/ui/legacy-toast'
+import { Snippet } from 'shared/lib/snippet'
+import { formatNumber } from 'shared/lib/format'
+import { useI18n } from 'shared/i18n'
 
 interface Params {
-  q: string;
-  mode: SearchMode;
-  bucket: string;
-  prefix: string;
+  q: string
+  mode: SearchMode
+  bucket: string
+  prefix: string
 }
 
-const MODES: SearchMode[] = ['hybrid', 'text', 'semantic'];
+const MODES: SearchMode[] = ['hybrid', 'text', 'semantic']
 /** "All buckets" in the bucket filter: Radix items cannot be empty, and no bucket name has a `*`. */
-const ALL = '*';
+const ALL = '*'
 
 /** The folder part of a key, for linking to the object browser. */
 function folderOf(key: string): string | undefined {
-  const i = key.lastIndexOf('/');
-  return i >= 0 ? key.slice(0, i + 1) : undefined;
+  const i = key.lastIndexOf('/')
+  return i >= 0 ? key.slice(0, i + 1) : undefined
 }
 
 export function SearchPage() {
-  const { t, rich, e, locale } = useI18n();
-  const toast = useToast();
-  const queryClient = useQueryClient();
-  const status = useQuery({ queryKey: keys.searchStatus, queryFn: api.searchStatus });
-  const buckets = useQuery({ queryKey: keys.buckets, queryFn: api.buckets });
-  const [draft, setDraft] = useState<Params>({ q: '', mode: 'hybrid', bucket: '', prefix: '' });
-  const [submitted, setSubmitted] = useState<Params | null>(null);
-  const ids = { q: useId(), mode: useId(), bucket: useId(), prefix: useId() };
+  const { t, rich, e, locale } = useI18n()
+  const toast = useToast()
+  const queryClient = useQueryClient()
+  const status = useQuery({ queryKey: keys.searchStatus, queryFn: api.searchStatus })
+  const buckets = useQuery({ queryKey: keys.buckets, queryFn: api.buckets })
+  const [draft, setDraft] = useState<Params>({ q: '', mode: 'hybrid', bucket: '', prefix: '' })
+  const [submitted, setSubmitted] = useState<Params | null>(null)
+  const ids = { q: useId(), mode: useId(), bucket: useId(), prefix: useId() }
 
   const results = useQuery({
     queryKey: keys.search(submitted),
@@ -57,24 +57,24 @@ export function SearchPage() {
         limit: 50,
       }),
     enabled: submitted !== null,
-  });
+  })
 
   const reindex = useMutation({
     mutationFn: api.reindex,
     onSuccess: () => {
-      toast.success(t('search.reindexStarted'));
-      void queryClient.invalidateQueries({ queryKey: keys.searchStatus });
+      toast.success(t('search.reindexStarted'))
+      void queryClient.invalidateQueries({ queryKey: keys.searchStatus })
     },
     onError: (error) => toast.error(error, t('search.reindexFailed')),
-  });
+  })
 
   function submit(event: FormEvent) {
-    event.preventDefault();
-    if (!draft.q.trim()) return;
-    setSubmitted({ ...draft, q: draft.q.trim() });
+    event.preventDefault()
+    if (!draft.q.trim()) return
+    setSubmitted({ ...draft, q: draft.q.trim() })
   }
 
-  const semanticAvailable = Boolean(status.data?.embedder);
+  const semanticAvailable = Boolean(status.data?.embedder)
 
   return (
     <Page>
@@ -110,13 +110,20 @@ export function SearchPage() {
             </Field>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <Field id={ids.mode} label={t('search.mode')}>
-                <Select value={draft.mode} onValueChange={(v) => setDraft({ ...draft, mode: v as SearchMode })}>
+                <Select
+                  value={draft.mode}
+                  onValueChange={(v) => setDraft({ ...draft, mode: v as SearchMode })}
+                >
                   <SelectTrigger id={ids.mode} size="md">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     {MODES.map((m) => (
-                      <SelectItem key={m} value={m} disabled={m !== 'text' && status.isSuccess && !semanticAvailable}>
+                      <SelectItem
+                        key={m}
+                        value={m}
+                        disabled={m !== 'text' && status.isSuccess && !semanticAvailable}
+                      >
                         {e('searchMode', m)}
                       </SelectItem>
                     ))}
@@ -152,7 +159,9 @@ export function SearchPage() {
               </Field>
             </div>
             <Hint title={t('search.modesTitle')}>
-              {rich('search.modes', { b: (chunks) => <strong className="font-medium text-foreground">{chunks}</strong> })}
+              {rich('search.modes', {
+                b: (chunks) => <strong className="font-medium text-foreground">{chunks}</strong>,
+              })}
               {status.isSuccess && !semanticAvailable && ` ${t('search.noEmbedder')}`}
             </Hint>
           </form>
@@ -167,7 +176,10 @@ export function SearchPage() {
                       mode: e('searchMode', submitted.mode),
                       bucket: submitted.bucket,
                     })
-                  : t('search.resultsFor', { query: submitted.q, mode: e('searchMode', submitted.mode) })
+                  : t('search.resultsFor', {
+                      query: submitted.q,
+                      mode: e('searchMode', submitted.mode),
+                    })
               }
               flush
             >
@@ -188,7 +200,10 @@ export function SearchPage() {
                   ) : (
                     <ol className="divide-y divide-border">
                       {hits.map((h) => (
-                        <li key={`${h.bucket ?? ''}/${h.key}/${h.versionId}`} className="result flex gap-3 px-4 py-3">
+                        <li
+                          key={`${h.bucket ?? ''}/${h.key}/${h.versionId}`}
+                          className="result flex gap-3 px-4 py-3"
+                        >
                           <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
                             <FileText className="size-4" aria-hidden />
                           </span>
@@ -221,8 +236,11 @@ export function SearchPage() {
                               </p>
                             )}
                             <div className="text-xs text-muted-foreground">
-                              {h.contentType ?? t('search.unknownType')} · <Bytes value={h.size} /> ·{' '}
-                              {rich('search.modified', { time: <RelativeTime iso={h.lastModified} /> })}
+                              {h.contentType ?? t('search.unknownType')} · <Bytes value={h.size} />{' '}
+                              ·{' '}
+                              {rich('search.modified', {
+                                time: <RelativeTime iso={h.lastModified} />,
+                              })}
                               {h.intent && <> · {t('search.intent', { name: h.intent })}</>}
                             </div>
                           </div>
@@ -264,8 +282,16 @@ export function SearchPage() {
               s.enabled ? (
                 <Facts
                   items={[
-                    [t('search.status'), <Badge key="s" variant="success">{t('search.enabled')}</Badge>],
-                    [t('search.embedder'), s.embedder ?? <None key="e">{t('search.embedderNone')}</None>],
+                    [
+                      t('search.status'),
+                      <Badge key="s" variant="success">
+                        {t('search.enabled')}
+                      </Badge>,
+                    ],
+                    [
+                      t('search.embedder'),
+                      s.embedder ?? <None key="e">{t('search.embedderNone')}</None>,
+                    ],
                     [t('search.documents'), formatNumber(s.index.documents)],
                     [t('search.withEmbeddings'), formatNumber(s.index.embedded)],
                     ...s.index.models.map(([model, n]): [string, string] => [
@@ -282,5 +308,5 @@ export function SearchPage() {
         </SectionPanel>
       </div>
     </Page>
-  );
+  )
 }

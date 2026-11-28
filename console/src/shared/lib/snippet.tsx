@@ -2,8 +2,8 @@
 // They are rendered as React text nodes inside <mark>, never as HTML.
 
 export interface SnippetPart {
-  text: string;
-  match: boolean;
+  text: string
+  match: boolean
 }
 
 /**
@@ -11,32 +11,32 @@ export interface SnippetPart {
  * a `]` follows; unbalanced brackets stay literal text.
  */
 export function parseSnippet(snippet: string): SnippetPart[] {
-  const parts: SnippetPart[] = [];
+  const parts: SnippetPart[] = []
   const push = (text: string, match: boolean) => {
-    if (!text) return;
-    const last = parts[parts.length - 1];
-    if (last && last.match === match) last.text += text;
-    else parts.push({ text, match });
-  };
-  let i = 0;
-  while (i < snippet.length) {
-    const open = snippet.indexOf('[', i);
-    if (open < 0) {
-      push(snippet.slice(i), false);
-      break;
-    }
-    const close = snippet.indexOf(']', open + 1);
-    if (close < 0) {
-      push(snippet.slice(i), false);
-      break;
-    }
-    push(snippet.slice(i, open), false);
-    const inner = snippet.slice(open + 1, close);
-    if (inner) push(inner, true);
-    else push('[]', false);
-    i = close + 1;
+    if (!text) return
+    const last = parts[parts.length - 1]
+    if (last && last.match === match) last.text += text
+    else parts.push({ text, match })
   }
-  return parts;
+  let i = 0
+  while (i < snippet.length) {
+    const open = snippet.indexOf('[', i)
+    if (open < 0) {
+      push(snippet.slice(i), false)
+      break
+    }
+    const close = snippet.indexOf(']', open + 1)
+    if (close < 0) {
+      push(snippet.slice(i), false)
+      break
+    }
+    push(snippet.slice(i, open), false)
+    const inner = snippet.slice(open + 1, close)
+    if (inner) push(inner, true)
+    else push('[]', false)
+    i = close + 1
+  }
+  return parts
 }
 
 export function Snippet({ text }: { text: string }) {
@@ -52,5 +52,5 @@ export function Snippet({ text }: { text: string }) {
         ),
       )}
     </span>
-  );
+  )
 }

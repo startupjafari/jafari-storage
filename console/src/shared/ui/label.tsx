@@ -1,6 +1,6 @@
-import type { ComponentProps } from 'react';
-import { Label as LabelPrimitive } from 'radix-ui';
-import { cn } from 'shared/lib/utils';
+import type { ComponentProps } from 'react'
+import { Label as LabelPrimitive } from 'radix-ui'
+import { cn } from 'shared/lib/utils'
 
 // StudentHub's label (shared/ui/label.tsx).
 function Label({ className, ...props }: ComponentProps<typeof LabelPrimitive.Root>) {
@@ -13,7 +13,7 @@ function Label({ className, ...props }: ComponentProps<typeof LabelPrimitive.Roo
       )}
       {...props}
     />
-  );
+  )
 }
 
-export { Label };
+export { Label }

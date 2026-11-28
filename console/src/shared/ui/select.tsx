@@ -1,15 +1,15 @@
-import { Children, type ComponentProps } from 'react';
-import { Select as SelectPrimitive } from 'radix-ui';
-import { Check, ChevronDown } from 'lucide-react';
-import { cn } from 'shared/lib/utils';
-import { useI18n } from 'shared/i18n';
-import { FIELD_SIZE, type ControlSize } from './control-size';
+import { Children, type ComponentProps } from 'react'
+import { Select as SelectPrimitive } from 'radix-ui'
+import { Check, ChevronDown } from 'lucide-react'
+import { cn } from 'shared/lib/utils'
+import { useI18n } from 'shared/i18n'
+import { FIELD_SIZE, type ControlSize } from './control-size'
 
 // StudentHub's Select (shared/ui/select.tsx, radix-ui): a trigger styled as Input, a soft
 // focus, a rounded animated popover and a blue check on the chosen option.
-const Select = SelectPrimitive.Root;
-const SelectGroup = SelectPrimitive.Group;
-const SelectValue = SelectPrimitive.Value;
+const Select = SelectPrimitive.Root
+const SelectGroup = SelectPrimitive.Group
+const SelectValue = SelectPrimitive.Value
 
 function SelectTrigger({
   className,
@@ -34,7 +34,7 @@ function SelectTrigger({
         <ChevronDown className="size-4 shrink-0 opacity-60" aria-hidden />
       </SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
-  );
+  )
 }
 
 /**
@@ -49,8 +49,8 @@ function SelectContent({
   position = 'popper',
   ...props
 }: ComponentProps<typeof SelectPrimitive.Content>) {
-  const { t } = useI18n();
-  const isEmpty = Children.toArray(children).length === 0;
+  const { t } = useI18n()
+  const isEmpty = Children.toArray(children).length === 0
   return (
     <SelectPrimitive.Portal>
       <SelectPrimitive.Content
@@ -58,12 +58,17 @@ function SelectContent({
         position={position}
         className={cn(
           'relative z-[200] max-h-[var(--radix-select-content-available-height)] min-w-[8rem] overflow-x-hidden overflow-y-auto rounded-xl border border-border bg-popover p-1 text-popover-foreground data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95',
-          position === 'popper' && 'data-[side=bottom]:translate-y-1 data-[side=top]:-translate-y-1',
+          position === 'popper' &&
+            'data-[side=bottom]:translate-y-1 data-[side=top]:-translate-y-1',
           className,
         )}
         {...props}
       >
-        <SelectPrimitive.Viewport className={cn(position === 'popper' && 'w-full min-w-[var(--radix-select-trigger-width)]')}>
+        <SelectPrimitive.Viewport
+          className={cn(
+            position === 'popper' && 'w-full min-w-[var(--radix-select-trigger-width)]',
+          )}
+        >
           {isEmpty ? (
             // Not a SelectItem: a caption of the state, not an option to choose or reach
             // with the arrow keys.
@@ -74,10 +79,14 @@ function SelectContent({
         </SelectPrimitive.Viewport>
       </SelectPrimitive.Content>
     </SelectPrimitive.Portal>
-  );
+  )
 }
 
-function SelectItem({ className, children, ...props }: ComponentProps<typeof SelectPrimitive.Item>) {
+function SelectItem({
+  className,
+  children,
+  ...props
+}: ComponentProps<typeof SelectPrimitive.Item>) {
   return (
     <SelectPrimitive.Item
       data-slot="select-item"
@@ -94,7 +103,7 @@ function SelectItem({ className, children, ...props }: ComponentProps<typeof Sel
       </span>
       <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
     </SelectPrimitive.Item>
-  );
+  )
 }
 
-export { Select, SelectGroup, SelectValue, SelectTrigger, SelectContent, SelectItem };
+export { Select, SelectGroup, SelectValue, SelectTrigger, SelectContent, SelectItem }

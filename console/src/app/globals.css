@@ -14,9 +14,10 @@
 
 @theme inline {
   --font-sans:
-    'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
-    sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+    'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue',
+    Arial, sans-serif;
+  --font-mono:
+    ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -68,11 +69,13 @@
   --default-transition-timing-function: var(--motion-ease);
   --default-transition-duration: var(--motion-control);
   --animate-in: enter var(--tw-animation-duration, var(--tw-duration, var(--motion-menu)))
-    var(--tw-ease, var(--motion-ease)) var(--tw-animation-delay, 0s) var(--tw-animation-iteration-count, 1)
-    var(--tw-animation-direction, normal) var(--tw-animation-fill-mode, none);
+    var(--tw-ease, var(--motion-ease)) var(--tw-animation-delay, 0s)
+    var(--tw-animation-iteration-count, 1) var(--tw-animation-direction, normal)
+    var(--tw-animation-fill-mode, none);
   --animate-out: exit var(--tw-animation-duration, var(--tw-duration, var(--motion-exit)))
-    var(--tw-ease, var(--motion-ease)) var(--tw-animation-delay, 0s) var(--tw-animation-iteration-count, 1)
-    var(--tw-animation-direction, normal) var(--tw-animation-fill-mode, none);
+    var(--tw-ease, var(--motion-ease)) var(--tw-animation-delay, 0s)
+    var(--tw-animation-iteration-count, 1) var(--tw-animation-direction, normal)
+    var(--tw-animation-fill-mode, none);
 }
 
 :root {
@@ -454,7 +457,11 @@ summary {
 /* Sign-in brand panel (StudentHub's mesh panel): a dot mesh on the brand colour
    that lights up around the pointer. The pointer position arrives as --mx/--my. */
 .mesh-base {
-  background-image: radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.13) 1px, transparent 0);
+  background-image: radial-gradient(
+    circle at 1px 1px,
+    rgba(255, 255, 255, 0.13) 1px,
+    transparent 0
+  );
   background-size: 24px 24px;
 }
 .mesh-glow {

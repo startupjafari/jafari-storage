@@ -1,15 +1,15 @@
-import { useState, type ReactNode } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Copy as CopyIcon, MapPin, Network, Server, ShieldCheck } from 'lucide-react';
-import { api, keys } from 'shared/api/endpoints';
-import type { ClusterNode, NodeState } from 'shared/api/types';
-import { Page, PageHeader } from 'shared/ui/page-header';
-import { SectionPanel } from 'shared/ui/section-panel';
-import { MetricTile } from 'shared/ui/metric-tile';
-import { Badge, type BadgeVariant } from 'shared/ui/badge';
-import { Button } from 'shared/ui/button';
-import { EmptyState } from 'shared/ui/empty-state';
-import { Progress, usageTone } from 'shared/ui/progress';
+import { useState, type ReactNode } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Copy as CopyIcon, MapPin, Network, Server, ShieldCheck } from 'lucide-react'
+import { api, keys } from 'shared/api/endpoints'
+import type { ClusterNode, NodeState } from 'shared/api/types'
+import { Page, PageHeader } from 'shared/ui/page-header'
+import { SectionPanel } from 'shared/ui/section-panel'
+import { MetricTile } from 'shared/ui/metric-tile'
+import { Badge, type BadgeVariant } from 'shared/ui/badge'
+import { Button } from 'shared/ui/button'
+import { EmptyState } from 'shared/ui/empty-state'
+import { Progress, usageTone } from 'shared/ui/progress'
 import {
   Table,
   TableActions,
@@ -19,27 +19,46 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from 'shared/ui/table';
-import { QueryView } from 'shared/ui/query-state';
-import { Bytes, Code, Facts, Hint, None, RelativeTime } from 'shared/ui/legacy-data';
-import { ConfirmDialog } from 'shared/ui/legacy-dialog';
-import { useToast } from 'shared/ui/legacy-toast';
-import { formatBytes, formatNumber } from 'shared/lib/format';
-import { useI18n, type Key } from 'shared/i18n';
+} from 'shared/ui/table'
+import { QueryView } from 'shared/ui/query-state'
+import { Bytes, Code, Facts, Hint, None, RelativeTime } from 'shared/ui/legacy-data'
+import { ConfirmDialog } from 'shared/ui/legacy-dialog'
+import { useToast } from 'shared/ui/legacy-toast'
+import { formatBytes, formatNumber } from 'shared/lib/format'
+import { useI18n, type Key } from 'shared/i18n'
 
-const STATE_TONE: Record<NodeState, BadgeVariant> = { active: 'success', draining: 'warning', removed: 'secondary' };
-
-interface Transition {
-  to: NodeState;
-  label: Key;
-  title: 'cluster.transitions.confirmDrain' | 'cluster.transitions.confirmRemove' | 'cluster.transitions.confirmActivate';
-  explain: Key;
-  danger: boolean;
+const STATE_TONE: Record<NodeState, BadgeVariant> = {
+  active: 'success',
+  draining: 'warning',
+  removed: 'secondary',
 }
 
-const DRAIN = { to: 'draining', label: 'cluster.transitions.drain', title: 'cluster.transitions.confirmDrain' } as const;
-const REMOVE = { to: 'removed', label: 'cluster.transitions.remove', title: 'cluster.transitions.confirmRemove' } as const;
-const ACTIVATE = { to: 'active', label: 'cluster.transitions.activate', title: 'cluster.transitions.confirmActivate' } as const;
+interface Transition {
+  to: NodeState
+  label: Key
+  title:
+    | 'cluster.transitions.confirmDrain'
+    | 'cluster.transitions.confirmRemove'
+    | 'cluster.transitions.confirmActivate'
+  explain: Key
+  danger: boolean
+}
+
+const DRAIN = {
+  to: 'draining',
+  label: 'cluster.transitions.drain',
+  title: 'cluster.transitions.confirmDrain',
+} as const
+const REMOVE = {
+  to: 'removed',
+  label: 'cluster.transitions.remove',
+  title: 'cluster.transitions.confirmRemove',
+} as const
+const ACTIVATE = {
+  to: 'active',
+  label: 'cluster.transitions.activate',
+  title: 'cluster.transitions.confirmActivate',
+} as const
 
 const TRANSITIONS: Record<NodeState, Transition[]> = {
   active: [
@@ -51,19 +70,22 @@ const TRANSITIONS: Record<NodeState, Transition[]> = {
     { ...REMOVE, explain: 'cluster.transitions.removeFromDraining', danger: true },
   ],
   removed: [{ ...ACTIVATE, explain: 'cluster.transitions.activateFromRemoved', danger: false }],
-};
+}
 
-const strong = (chunks: ReactNode) => <strong className="font-medium text-foreground">{chunks}</strong>;
+const strong = (chunks: ReactNode) => (
+  <strong className="font-medium text-foreground">{chunks}</strong>
+)
 
 export function ClusterPage() {
-  const { t, rich } = useI18n();
-  const cluster = useQuery({ queryKey: keys.cluster, queryFn: api.cluster, refetchInterval: 10_000 });
+  const { t, rich } = useI18n()
+  const cluster = useQuery({
+    queryKey: keys.cluster,
+    queryFn: api.cluster,
+    refetchInterval: 10_000,
+  })
   return (
     <Page>
-      <PageHeader
-        title={t('cluster.title')}
-        subtitle={t('cluster.subtitle')}
-      />
+      <PageHeader title={t('cluster.title')} subtitle={t('cluster.subtitle')} />
       <QueryView
         query={cluster}
         feature={t('cluster.feature')}
@@ -71,8 +93,8 @@ export function ClusterPage() {
         notConfiguredDetail={t('cluster.notConfigured')}
       >
         {(c) => {
-          const up = c.nodes.filter((n) => n.live).length;
-          const down = c.nodes.filter((n) => !n.live && n.state !== 'removed').length;
+          const up = c.nodes.filter((n) => n.live).length
+          const down = c.nodes.filter((n) => !n.live && n.state !== 'removed').length
           return (
             <>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4 sh-stagger">
@@ -83,7 +105,12 @@ export function ClusterPage() {
                   value={`${up} / ${c.nodes.length}`}
                   hint={down ? t('cluster.notAnswering', { count: down }) : t('cluster.allAnswer')}
                 />
-                <MetricTile icon={CopyIcon} label={t('cluster.copiesEach')} value={c.replicas} hint={t('cluster.replicas')} />
+                <MetricTile
+                  icon={CopyIcon}
+                  label={t('cluster.copiesEach')}
+                  value={c.replicas}
+                  hint={t('cluster.replicas')}
+                />
                 <MetricTile
                   icon={ShieldCheck}
                   tone="text-info"
@@ -96,11 +123,16 @@ export function ClusterPage() {
                   tone="text-chart-3"
                   label={t('cluster.clustering')}
                   value={c.enabled ? t('common.on') : t('common.off')}
-                  hint={c.enabled ? t('cluster.timeoutHint', { secs: c.nodeTimeoutSecs }) : t('cluster.standaloneHint')}
+                  hint={
+                    c.enabled
+                      ? t('cluster.timeoutHint', { secs: c.nodeTimeoutSecs })
+                      : t('cluster.standaloneHint')
+                  }
                 />
               </div>
               <Hint title={t('cluster.hintTitle')}>
-                {t('cluster.hintReplicas', { count: c.replicas })} {t('cluster.hintQuorum', { count: c.writeQuorum })}{' '}
+                {t('cluster.hintReplicas', { count: c.replicas })}{' '}
+                {t('cluster.hintQuorum', { count: c.writeQuorum })}{' '}
                 {rich('cluster.hintDrain', { b: strong })}
               </Hint>
               <SectionPanel
@@ -122,14 +154,22 @@ export function ClusterPage() {
                       <TableHeader>
                         <TableRow>
                           <TableHead>{t('cluster.node')}</TableHead>
-                          <TableHead className="hidden md:table-cell">{t('cluster.zone')}</TableHead>
-                          <TableHead className="hidden md:table-cell">{t('cluster.jurisdiction')}</TableHead>
+                          <TableHead className="hidden md:table-cell">
+                            {t('cluster.zone')}
+                          </TableHead>
+                          <TableHead className="hidden md:table-cell">
+                            {t('cluster.jurisdiction')}
+                          </TableHead>
                           <TableHead numeric className="hidden xl:table-cell">
                             {t('cluster.weight')}
                           </TableHead>
                           <TableHead>{t('cluster.state')}</TableHead>
-                          <TableHead className="hidden lg:table-cell">{t('cluster.capacity')}</TableHead>
-                          <TableHead className="hidden sm:table-cell">{t('cluster.heartbeat')}</TableHead>
+                          <TableHead className="hidden lg:table-cell">
+                            {t('cluster.capacity')}
+                          </TableHead>
+                          <TableHead className="hidden sm:table-cell">
+                            {t('cluster.heartbeat')}
+                          </TableHead>
                           <TableHead>
                             <span className="sr-only">{t('common.actions')}</span>
                           </TableHead>
@@ -145,13 +185,19 @@ export function ClusterPage() {
                 )}
               </SectionPanel>
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-                <SectionPanel title={t('cluster.thisNode')} subtitle={t('cluster.thisNodeSubtitle')}>
+                <SectionPanel
+                  title={t('cluster.thisNode')}
+                  subtitle={t('cluster.thisNodeSubtitle')}
+                >
                   <Facts
                     items={[
                       [t('cluster.nodeId'), <Code key="id">{c.node.id}</Code>],
                       [t('cluster.zone'), c.node.zone],
                       [t('cluster.jurisdiction'), c.node.jurisdiction],
-                      [t('cluster.internalUrl'), c.node.url || <None key="u">{t('cluster.notSet')}</None>],
+                      [
+                        t('cluster.internalUrl'),
+                        c.node.url || <None key="u">{t('cluster.notSet')}</None>,
+                      ],
                       [t('cluster.nodeTimeout'), t('units.secondsLong', { n: c.nodeTimeoutSecs })],
                     ]}
                   />
@@ -190,7 +236,14 @@ export function ClusterPage() {
                               <TableCell numeric>
                                 <Bytes value={l.bytes} />
                               </TableCell>
-                              <TableCell numeric className={l.damaged ? 'font-medium text-destructive' : 'text-muted-foreground'}>
+                              <TableCell
+                                numeric
+                                className={
+                                  l.damaged
+                                    ? 'font-medium text-destructive'
+                                    : 'text-muted-foreground'
+                                }
+                              >
                                 {formatNumber(l.damaged)}
                               </TableCell>
                             </TableRow>
@@ -202,29 +255,31 @@ export function ClusterPage() {
                 </SectionPanel>
               </div>
             </>
-          );
+          )
         }}
       </QueryView>
     </Page>
-  );
+  )
 }
 
 function NodeRow({ node, self }: { node: ClusterNode; self: boolean }) {
-  const { t, e } = useI18n();
-  const toast = useToast();
-  const queryClient = useQueryClient();
-  const [pending, setPending] = useState<Transition | null>(null);
+  const { t, e } = useI18n()
+  const toast = useToast()
+  const queryClient = useQueryClient()
+  const [pending, setPending] = useState<Transition | null>(null)
   const change = useMutation({
     mutationFn: (to: NodeState) => api.setNodeState(node.id, to),
     onSuccess: (r) => {
-      toast.success(t('cluster.changed', { id: r.id, state: e('nodeState', r.state) }));
-      void queryClient.invalidateQueries({ queryKey: keys.cluster });
+      toast.success(t('cluster.changed', { id: r.id, state: e('nodeState', r.state) }))
+      void queryClient.invalidateQueries({ queryKey: keys.cluster })
     },
     onError: (error) => toast.error(error, t('cluster.changeFailed', { id: node.id })),
     onSettled: () => setPending(null),
-  });
+  })
   const used =
-    node.capacityTotal && node.capacityAvailable !== null ? (1 - node.capacityAvailable / node.capacityTotal) * 100 : null;
+    node.capacityTotal && node.capacityAvailable !== null
+      ? (1 - node.capacityAvailable / node.capacityTotal) * 100
+      : null
   return (
     <TableRow>
       <TableCell>
@@ -244,16 +299,26 @@ function NodeRow({ node, self }: { node: ClusterNode; self: boolean }) {
       <TableCell>
         <span className="inline-flex flex-wrap gap-1">
           <Badge variant={STATE_TONE[node.state]}>{e('nodeState', node.state)}</Badge>
-          <Badge variant={node.live ? 'success' : 'destructive'}>{node.live ? t('cluster.live') : t('cluster.down')}</Badge>
+          <Badge variant={node.live ? 'success' : 'destructive'}>
+            {node.live ? t('cluster.live') : t('cluster.down')}
+          </Badge>
         </span>
       </TableCell>
       <TableCell className="hidden min-w-44 lg:table-cell">
         {node.capacityTotal ? (
           <div className="flex flex-col gap-1">
             <span className="text-xs text-muted-foreground tabular-nums">
-              {t('cluster.freeOf', { free: formatBytes(node.capacityAvailable), total: formatBytes(node.capacityTotal) })}
+              {t('cluster.freeOf', {
+                free: formatBytes(node.capacityAvailable),
+                total: formatBytes(node.capacityTotal),
+              })}
             </span>
-            <Progress label={t('cluster.diskUsedOn', { node: node.id })} value={used} className="h-1.5" indicatorClassName={usageTone(used)} />
+            <Progress
+              label={t('cluster.diskUsedOn', { node: node.id })}
+              value={used}
+              className="h-1.5"
+              indicatorClassName={usageTone(used)}
+            />
           </div>
         ) : (
           <None>{t('common.unknown')}</None>
@@ -291,5 +356,5 @@ function NodeRow({ node, self }: { node: ClusterNode; self: boolean }) {
         )}
       </TableCell>
     </TableRow>
-  );
+  )
 }

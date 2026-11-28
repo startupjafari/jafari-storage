@@ -1,9 +1,9 @@
-import type { ComponentProps, ReactNode } from 'react';
-import { Dialog as SheetPrimitive } from 'radix-ui';
-import { cn } from 'shared/lib/utils';
+import type { ComponentProps, ReactNode } from 'react'
+import { Dialog as SheetPrimitive } from 'radix-ui'
+import { cn } from 'shared/lib/utils'
 
-export const Sheet = SheetPrimitive.Root;
-export const SheetClose = SheetPrimitive.Close;
+export const Sheet = SheetPrimitive.Root
+export const SheetClose = SheetPrimitive.Close
 
 /** A panel sliding in from the left (mobile navigation). */
 export function SheetContent({
@@ -27,5 +27,5 @@ export function SheetContent({
         {children}
       </SheetPrimitive.Content>
     </SheetPrimitive.Portal>
-  );
+  )
 }

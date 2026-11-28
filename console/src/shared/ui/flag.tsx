@@ -1,13 +1,13 @@
-import { useId } from 'react';
-import { cn } from 'shared/lib/utils';
+import { useId } from 'react'
+import { cn } from 'shared/lib/utils'
 
-export type FlagCode = 'ru' | 'kz' | 'en';
+export type FlagCode = 'ru' | 'kz' | 'en'
 
 // StudentHub's flags (shared/ui/flag.tsx): inline SVG, because emoji flags do not render
 // on Windows (Chrome draws the letter code). A rounded ~4:3 tile.
 export function Flag({ code, className }: { code: FlagCode; className?: string }) {
-  const uid = useId();
-  const cls = cn('inline-block h-3.5 w-5 shrink-0 rounded-[3px] ring-1 ring-black/10', className);
+  const uid = useId()
+  const cls = cn('inline-block h-3.5 w-5 shrink-0 rounded-[3px] ring-1 ring-black/10', className)
 
   if (code === 'ru') {
     return (
@@ -16,7 +16,7 @@ export function Flag({ code, className }: { code: FlagCode; className?: string }
         <rect width="24" height="6" y="6" fill="#0039a6" />
         <rect width="24" height="6" y="12" fill="#d52b1e" />
       </svg>
-    );
+    )
   }
 
   if (code === 'kz') {
@@ -31,12 +31,12 @@ export function Flag({ code, className }: { code: FlagCode; className?: string }
           <line x1="15.8" y1="8.5" x2="16.9" y2="8.5" />
         </g>
       </svg>
-    );
+    )
   }
 
   // en: the United Kingdom (Union Jack), compact standard layout.
-  const s = `s-${uid}`;
-  const t = `t-${uid}`;
+  const s = `s-${uid}`
+  const t = `t-${uid}`
   return (
     <svg viewBox="0 0 60 30" className={cls} aria-hidden preserveAspectRatio="none">
       <clipPath id={s}>
@@ -48,10 +48,15 @@ export function Flag({ code, className }: { code: FlagCode; className?: string }
       <g clipPath={`url(#${s})`}>
         <path d="M0,0 v30 h60 v-30 z" fill="#012169" />
         <path d="M0,0 L60,30 M60,0 L0,30" stroke="#ffffff" strokeWidth="6" />
-        <path d="M0,0 L60,30 M60,0 L0,30" clipPath={`url(#${t})`} stroke="#c8102e" strokeWidth="4" />
+        <path
+          d="M0,0 L60,30 M60,0 L0,30"
+          clipPath={`url(#${t})`}
+          stroke="#c8102e"
+          strokeWidth="4"
+        />
         <path d="M30,0 v30 M0,15 h60" stroke="#ffffff" strokeWidth="10" />
         <path d="M30,0 v30 M0,15 h60" stroke="#c8102e" strokeWidth="6" />
       </g>
     </svg>
-  );
+  )
 }

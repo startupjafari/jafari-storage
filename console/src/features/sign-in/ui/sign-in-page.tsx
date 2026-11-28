@@ -1,87 +1,96 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type PointerEvent, type ReactNode } from 'react';
-import { Database, KeyRound, LogIn, ShieldCheck } from 'lucide-react';
-import { api } from 'shared/api/endpoints';
-import { ApiError, errorMessage } from 'shared/api/client';
-import { setToken, signOutReason } from 'shared/api/auth';
-import type { AuthConfig } from 'shared/api/types';
-import { Button } from 'shared/ui/button';
-import { Input } from 'shared/ui/input';
-import { Label } from 'shared/ui/label';
-import { FieldError } from 'shared/ui/field-error';
-import { Alert } from 'shared/ui/alert';
-import { LanguageSwitch, ThemeSwitch } from 'widgets/app-shell/ui/app-shell';
-import { useI18n, type Key } from 'shared/i18n';
-import type { LoginRedirect } from '../model/login-redirect';
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type PointerEvent,
+  type ReactNode,
+} from 'react'
+import { Database, KeyRound, LogIn, ShieldCheck } from 'lucide-react'
+import { api } from 'shared/api/endpoints'
+import { ApiError, errorMessage } from 'shared/api/client'
+import { setToken, signOutReason } from 'shared/api/auth'
+import type { AuthConfig } from 'shared/api/types'
+import { Button } from 'shared/ui/button'
+import { Input } from 'shared/ui/input'
+import { Label } from 'shared/ui/label'
+import { FieldError } from 'shared/ui/field-error'
+import { Alert } from 'shared/ui/alert'
+import { LanguageSwitch, ThemeSwitch } from 'widgets/app-shell/ui/app-shell'
+import { useI18n, type Key } from 'shared/i18n'
+import type { LoginRedirect } from '../model/login-redirect'
 
 /** What went wrong: a translated lead, and the server's own words as detail. */
 interface Problem {
-  lead: Key;
-  detail?: string;
+  lead: Key
+  detail?: string
 }
 
 /** A node that does not answer the sign-in options (older versions) only knows the token. */
-const TOKEN_ONLY: AuthConfig = { tokenLogin: true, oidc: null };
+const TOKEN_ONLY: AuthConfig = { tokenLogin: true, oidc: null }
 
 const LOGIN_ERROR: Record<NonNullable<LoginRedirect['error']>['reason'], Key> = {
   denied: 'signIn.oidcDenied',
   failed: 'signIn.oidcFailed',
   expired: 'signIn.oidcExpired',
   idp: 'signIn.oidcIdp',
-};
+}
 
 /** The sign-in options of this node; while they load, the token form is shown. */
 function useAuthConfig(): AuthConfig | null {
-  const [config, setConfig] = useState<AuthConfig | null>(null);
+  const [config, setConfig] = useState<AuthConfig | null>(null)
   useEffect(() => {
-    let live = true;
+    let live = true
     api
       .authConfig()
       .then((c) => {
-        if (live) setConfig(c ?? TOKEN_ONLY);
+        if (live) setConfig(c ?? TOKEN_ONLY)
       })
       .catch(() => {
-        if (live) setConfig(TOKEN_ONLY);
-      });
+        if (live) setConfig(TOKEN_ONLY)
+      })
     return () => {
-      live = false;
-    };
-  }, []);
-  return config;
+      live = false
+    }
+  }, [])
+  return config
 }
 
 export function SignIn({ login }: { login?: LoginRedirect }) {
-  const { t, rich } = useI18n();
-  const config = useAuthConfig();
-  const [token, setTokenValue] = useState('');
-  const [busy, setBusy] = useState(false);
+  const { t, rich } = useI18n()
+  const config = useAuthConfig()
+  const [token, setTokenValue] = useState('')
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<Problem | null>(() =>
     signOutReason() === 'expired' ? { lead: 'signIn.expired' } : null,
-  );
-  const inputId = useId();
-  const errorId = useId();
-  const hintId = useId();
-  const oidc = config?.oidc ?? null;
-  const tokenForm = config?.tokenLogin ?? true;
-  const loginError = login?.error ?? null;
+  )
+  const inputId = useId()
+  const errorId = useId()
+  const hintId = useId()
+  const oidc = config?.oidc ?? null
+  const tokenForm = config?.tokenLogin ?? true
+  const loginError = login?.error ?? null
 
   async function submit(event: FormEvent) {
-    event.preventDefault();
-    const candidate = token.trim();
+    event.preventDefault()
+    const candidate = token.trim()
     if (!candidate) {
-      setError({ lead: 'signIn.empty' });
-      return;
+      setError({ lead: 'signIn.empty' })
+      return
     }
-    setBusy(true);
-    setError(null);
+    setBusy(true)
+    setError(null)
     try {
       // Check the token before keeping it.
-      await api.info(candidate);
-      setToken(candidate);
+      await api.info(candidate)
+      setToken(candidate)
     } catch (e) {
-      if (e instanceof ApiError && e.status === 401) setError({ lead: 'signIn.rejected' });
-      else if (e instanceof ApiError && e.code === 'AdminApiDisabled') setError({ lead: 'signIn.apiDisabled', detail: e.message });
-      else setError({ lead: 'signIn.failed', detail: errorMessage(e) });
-      setBusy(false);
+      if (e instanceof ApiError && e.status === 401) setError({ lead: 'signIn.rejected' })
+      else if (e instanceof ApiError && e.code === 'AdminApiDisabled')
+        setError({ lead: 'signIn.apiDisabled', detail: e.message })
+      else setError({ lead: 'signIn.failed', detail: errorMessage(e) })
+      setBusy(false)
     }
   }
 
@@ -150,43 +159,52 @@ export function SignIn({ login }: { login?: LoginRedirect }) {
               )}
               {tokenForm && (
                 <TokenFields>
-              <div className="flex flex-col gap-2">
-                <Label htmlFor={inputId}>{t('signIn.tokenLabel')}</Label>
-                <div className="relative">
-                  <KeyRound
-                    className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground"
-                    aria-hidden
-                  />
-                  <Input
-                    id={inputId}
-                    type="password"
-                    className="pl-10"
-                    autoComplete="current-password"
-                    value={token}
-                    onChange={(e) => setTokenValue(e.target.value)}
-                    aria-invalid={error ? true : undefined}
-                    aria-describedby={
-                      error ? `${errorId}${error.detail ? ` ${errorId}-detail` : ''} ${hintId}` : hintId
-                    }
-                    autoFocus={!oidc}
-                  />
-                </div>
-                {error?.detail && (
-                  <p id={`${errorId}-detail`} className="text-xs break-words text-destructive/80">
-                    {error.detail}
-                  </p>
-                )}
-                <p id={hintId} className="text-xs leading-relaxed text-muted-foreground">
-                  {rich('signIn.hint', {
-                    code: (chunks) => <code className="font-mono whitespace-nowrap text-foreground">{chunks}</code>,
-                  })}
-                </p>
-                <FieldError id={errorId}>{error && t(error.lead)}</FieldError>
-              </div>
-              <Button type="submit" size="xl" loading={busy} className="w-full">
-                <LogIn aria-hidden />
-                {t('signIn.submit')}
-              </Button>
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor={inputId}>{t('signIn.tokenLabel')}</Label>
+                    <div className="relative">
+                      <KeyRound
+                        className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground"
+                        aria-hidden
+                      />
+                      <Input
+                        id={inputId}
+                        type="password"
+                        className="pl-10"
+                        autoComplete="current-password"
+                        value={token}
+                        onChange={(e) => setTokenValue(e.target.value)}
+                        aria-invalid={error ? true : undefined}
+                        aria-describedby={
+                          error
+                            ? `${errorId}${error.detail ? ` ${errorId}-detail` : ''} ${hintId}`
+                            : hintId
+                        }
+                        autoFocus={!oidc}
+                      />
+                    </div>
+                    {error?.detail && (
+                      <p
+                        id={`${errorId}-detail`}
+                        className="text-xs break-words text-destructive/80"
+                      >
+                        {error.detail}
+                      </p>
+                    )}
+                    <p id={hintId} className="text-xs leading-relaxed text-muted-foreground">
+                      {rich('signIn.hint', {
+                        code: (chunks) => (
+                          <code className="font-mono whitespace-nowrap text-foreground">
+                            {chunks}
+                          </code>
+                        ),
+                      })}
+                    </p>
+                    <FieldError id={errorId}>{error && t(error.lead)}</FieldError>
+                  </div>
+                  <Button type="submit" size="xl" loading={busy} className="w-full">
+                    <LogIn aria-hidden />
+                    {t('signIn.submit')}
+                  </Button>
                 </TokenFields>
               )}
             </form>
@@ -194,12 +212,12 @@ export function SignIn({ login }: { login?: LoginRedirect }) {
         </div>
       </main>
     </div>
-  );
+  )
 }
 
 /** The admin-token part of the form (a fragment: the form's gap spaces its children). */
 function TokenFields({ children }: { children: ReactNode }) {
-  return <>{children}</>;
+  return <>{children}</>
 }
 
 /**
@@ -209,22 +227,22 @@ function TokenFields({ children }: { children: ReactNode }) {
  * the mouse never re-renders React.
  */
 function BrandPanel() {
-  const { t } = useI18n();
-  const ref = useRef<HTMLElement>(null);
+  const { t } = useI18n()
+  const ref = useRef<HTMLElement>(null)
 
   function move(event: PointerEvent<HTMLElement>) {
-    const el = ref.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    el.style.setProperty('--mx', `${event.clientX - rect.left}px`);
-    el.style.setProperty('--my', `${event.clientY - rect.top}px`);
+    const el = ref.current
+    if (!el) return
+    const rect = el.getBoundingClientRect()
+    el.style.setProperty('--mx', `${event.clientX - rect.left}px`)
+    el.style.setProperty('--my', `${event.clientY - rect.top}px`)
   }
 
   function leave() {
-    const el = ref.current;
-    if (!el) return;
-    el.style.setProperty('--mx', '-9999px');
-    el.style.setProperty('--my', '-9999px');
+    const el = ref.current
+    if (!el) return
+    el.style.setProperty('--mx', '-9999px')
+    el.style.setProperty('--my', '-9999px')
   }
 
   return (
@@ -237,7 +255,10 @@ function BrandPanel() {
       <div aria-hidden className="mesh-base pointer-events-none absolute inset-0" />
       <div aria-hidden className="mesh-glow pointer-events-none absolute inset-0" />
       <div aria-hidden className="mesh-halo pointer-events-none absolute inset-0" />
-      <div aria-hidden className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/25 to-transparent" />
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/25 to-transparent"
+      />
 
       <div className="relative flex items-center gap-3">
         <span className="flex size-10 items-center justify-center rounded-xl bg-white/15 ring-1 ring-white/25">
@@ -258,5 +279,5 @@ function BrandPanel() {
         {t('signIn.copyright', { year: String(new Date().getFullYear()) })}
       </p>
     </aside>
-  );
+  )
 }

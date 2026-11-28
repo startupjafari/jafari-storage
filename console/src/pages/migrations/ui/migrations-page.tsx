@@ -1,20 +1,31 @@
-import { useId, useState, type FormEvent } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
-import { ArrowLeftRight, Copy, LoaderCircle, MoveRight, Pause, Play, Plus, Undo2, Undo, X } from 'lucide-react';
-import { api, keys } from 'shared/api/endpoints';
-import { errorMessage, isNotConfigured } from 'shared/api/client';
-import type { Migration, MigrationAction, MigrationMode, MigrationState } from 'shared/api/types';
-import { Page, PageHeader } from 'shared/ui/page-header';
-import { SectionPanel } from 'shared/ui/section-panel';
-import { Badge, type BadgeVariant } from 'shared/ui/badge';
-import { Button } from 'shared/ui/button';
-import { Input } from 'shared/ui/input';
-import { Field } from 'shared/ui/field';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from 'shared/ui/select';
-import { SegmentedTabs } from 'shared/ui/segmented-tabs';
-import { Alert } from 'shared/ui/alert';
-import { EmptyState } from 'shared/ui/empty-state';
+import { useId, useState, type FormEvent } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
+import {
+  ArrowLeftRight,
+  Copy,
+  LoaderCircle,
+  MoveRight,
+  Pause,
+  Play,
+  Plus,
+  Undo2,
+  Undo,
+  X,
+} from 'lucide-react'
+import { api, keys } from 'shared/api/endpoints'
+import { errorMessage, isNotConfigured } from 'shared/api/client'
+import type { Migration, MigrationAction, MigrationMode, MigrationState } from 'shared/api/types'
+import { Page, PageHeader } from 'shared/ui/page-header'
+import { SectionPanel } from 'shared/ui/section-panel'
+import { Badge, type BadgeVariant } from 'shared/ui/badge'
+import { Button } from 'shared/ui/button'
+import { Input } from 'shared/ui/input'
+import { Field } from 'shared/ui/field'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from 'shared/ui/select'
+import { SegmentedTabs } from 'shared/ui/segmented-tabs'
+import { Alert } from 'shared/ui/alert'
+import { EmptyState } from 'shared/ui/empty-state'
 import {
   ActionLabel,
   Table,
@@ -25,15 +36,15 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from 'shared/ui/table';
-import { QueryView } from 'shared/ui/query-state';
-import { RelativeTime } from 'shared/ui/legacy-data';
-import { ConfirmDialog, Modal } from 'shared/ui/legacy-dialog';
-import { useToast } from 'shared/ui/legacy-toast';
-import { formatBytes, formatNumber } from 'shared/lib/format';
-import { useI18n } from 'shared/i18n';
+} from 'shared/ui/table'
+import { QueryView } from 'shared/ui/query-state'
+import { RelativeTime } from 'shared/ui/legacy-data'
+import { ConfirmDialog, Modal } from 'shared/ui/legacy-dialog'
+import { useToast } from 'shared/ui/legacy-toast'
+import { formatBytes, formatNumber } from 'shared/lib/format'
+import { useI18n } from 'shared/i18n'
 
-export const MODES: MigrationMode[] = ['copy', 'move', 'recall'];
+export const MODES: MigrationMode[] = ['copy', 'move', 'recall']
 
 const STATE_TONE: Record<MigrationState, BadgeVariant> = {
   running: 'info',
@@ -43,20 +54,21 @@ const STATE_TONE: Record<MigrationState, BadgeVariant> = {
   'rolling-back': 'warning',
   'rolled-back': 'secondary',
   cancelled: 'secondary',
-};
+}
 
 /** Actions the server accepts from each state (admin_scale.rs control_migration). */
 export function allowedActions(state: MigrationState): MigrationAction[] {
-  const out: MigrationAction[] = [];
-  if (state === 'running') out.push('pause');
-  if (state === 'paused' || state === 'failed') out.push('resume');
-  if (state === 'running' || state === 'paused' || state === 'failed') out.push('cancel');
-  if (['running', 'paused', 'completed', 'failed', 'cancelled'].includes(state)) out.push('rollback');
-  return out;
+  const out: MigrationAction[] = []
+  if (state === 'running') out.push('pause')
+  if (state === 'paused' || state === 'failed') out.push('resume')
+  if (state === 'running' || state === 'paused' || state === 'failed') out.push('cancel')
+  if (['running', 'paused', 'completed', 'failed', 'cancelled'].includes(state))
+    out.push('rollback')
+  return out
 }
 
 export function isActive(state: MigrationState): boolean {
-  return state === 'running' || state === 'rolling-back';
+  return state === 'running' || state === 'rolling-back'
 }
 
 /** Actions that ask first (both are destructive): their dialog's title, text and button. */
@@ -71,30 +83,36 @@ const CONFIRM = {
     body: 'migrations.confirmRollback',
     button: 'migrations.actions.rollback',
   },
-} as const;
+} as const
 
-type ConfirmedAction = keyof typeof CONFIRM;
+type ConfirmedAction = keyof typeof CONFIRM
 
 function needsConfirm(action: MigrationAction): action is ConfirmedAction {
-  return action in CONFIRM;
+  return action in CONFIRM
 }
 
-const MODE_ICON: Record<MigrationMode, typeof Copy> = { copy: Copy, move: MoveRight, recall: Undo };
-const ACTION_ICON: Record<MigrationAction, typeof Copy> = { pause: Pause, resume: Play, cancel: X, rollback: Undo2 };
+const MODE_ICON: Record<MigrationMode, typeof Copy> = { copy: Copy, move: MoveRight, recall: Undo }
+const ACTION_ICON: Record<MigrationAction, typeof Copy> = {
+  pause: Pause,
+  resume: Play,
+  cancel: X,
+  rollback: Undo2,
+}
 
 export function MigrationsPage() {
-  const { t, rich, e } = useI18n();
+  const { t, rich, e } = useI18n()
   const migrations = useQuery({
     queryKey: keys.migrations,
     queryFn: api.migrations,
     // Poll while anything is moving.
-    refetchInterval: (q) => (q.state.data?.migrations.some((m) => isActive(m.state)) ? 3000 : false),
-  });
-  const backends = useQuery({ queryKey: keys.backends, queryFn: api.backends });
-  const cluster = useQuery({ queryKey: keys.cluster, queryFn: api.cluster });
-  const placementOff = cluster.isError && isNotConfigured(cluster.error);
-  const [starting, setStarting] = useState(false);
-  const names = new Map((backends.data?.backends ?? []).map((b) => [b.id, b.name]));
+    refetchInterval: (q) =>
+      q.state.data?.migrations.some((m) => isActive(m.state)) ? 3000 : false,
+  })
+  const backends = useQuery({ queryKey: keys.backends, queryFn: api.backends })
+  const cluster = useQuery({ queryKey: keys.cluster, queryFn: api.cluster })
+  const placementOff = cluster.isError && isNotConfigured(cluster.error)
+  const [starting, setStarting] = useState(false)
+  const names = new Map((backends.data?.backends ?? []).map((b) => [b.id, b.name]))
 
   return (
     <Page>
@@ -115,18 +133,23 @@ export function MigrationsPage() {
       )}
       <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
         {MODES.map((m) => {
-          const Icon = MODE_ICON[m];
+          const Icon = MODE_ICON[m]
           return (
-            <div key={m} className="flex items-start gap-3 rounded-xl bg-card px-4 py-3 ring-1 ring-foreground/10">
+            <div
+              key={m}
+              className="flex items-start gap-3 rounded-xl bg-card px-4 py-3 ring-1 ring-foreground/10"
+            >
               <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
                 <Icon className="size-4" aria-hidden />
               </span>
               <div className="min-w-0">
                 <p className="text-sm font-semibold">{e('migrationMode', m)}</p>
-                <p className="text-xs leading-relaxed text-muted-foreground">{t(`migrations.modes.${m}`)}</p>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {t(`migrations.modes.${m}`)}
+                </p>
               </div>
             </div>
-          );
+          )
         })}
       </div>
       <SectionPanel
@@ -165,10 +188,16 @@ export function MigrationsPage() {
                     <TableRow>
                       <TableHead>{t('migrations.migration')}</TableHead>
                       <TableHead className="hidden sm:table-cell">{t('migrations.mode')}</TableHead>
-                      <TableHead className="hidden md:table-cell">{t('migrations.backend')}</TableHead>
+                      <TableHead className="hidden md:table-cell">
+                        {t('migrations.backend')}
+                      </TableHead>
                       <TableHead>{t('migrations.state')}</TableHead>
-                      <TableHead className="hidden lg:table-cell">{t('migrations.progress')}</TableHead>
-                      <TableHead className="hidden xl:table-cell">{t('migrations.updated')}</TableHead>
+                      <TableHead className="hidden lg:table-cell">
+                        {t('migrations.progress')}
+                      </TableHead>
+                      <TableHead className="hidden xl:table-cell">
+                        {t('migrations.updated')}
+                      </TableHead>
                       <TableHead>
                         <span className="sr-only">{t('common.actions')}</span>
                       </TableHead>
@@ -187,25 +216,26 @@ export function MigrationsPage() {
       </SectionPanel>
       {starting && <StartDialog onClose={() => setStarting(false)} />}
     </Page>
-  );
+  )
 }
 
 function MigrationRow({ m, backendName }: { m: Migration; backendName: string | undefined }) {
-  const { t, e } = useI18n();
-  const toast = useToast();
-  const queryClient = useQueryClient();
-  const [confirm, setConfirm] = useState<ConfirmedAction | null>(null);
+  const { t, e } = useI18n()
+  const toast = useToast()
+  const queryClient = useQueryClient()
+  const [confirm, setConfirm] = useState<ConfirmedAction | null>(null)
   const control = useMutation({
     mutationFn: (action: MigrationAction) => api.controlMigration(m.id, action),
     onSuccess: (_r, action) => {
-      toast.success(t(`migrations.requested.${action}`, { id: m.id }));
-      void queryClient.invalidateQueries({ queryKey: keys.migrations });
+      toast.success(t(`migrations.requested.${action}`, { id: m.id }))
+      void queryClient.invalidateQueries({ queryKey: keys.migrations })
     },
     onError: (error) => toast.error(error, t('migrations.changeFailed', { id: m.id })),
     onSettled: () => setConfirm(null),
-  });
-  const run = (action: MigrationAction) => (needsConfirm(action) ? setConfirm(action) : control.mutate(action));
-  const Icon = MODE_ICON[m.mode] ?? Copy;
+  })
+  const run = (action: MigrationAction) =>
+    needsConfirm(action) ? setConfirm(action) : control.mutate(action)
+  const Icon = MODE_ICON[m.mode] ?? Copy
 
   return (
     <TableRow>
@@ -216,7 +246,8 @@ function MigrationRow({ m, backendName }: { m: Migration; backendName: string | 
           <span className="font-mono">{m.id}</span>
           <span className="lg:hidden">
             {' '}
-            · {t('migrations.objectsShort', { count: formatNumber(m.objects) })} · {formatBytes(m.bytes)}
+            · {t('migrations.objectsShort', { count: formatNumber(m.objects) })} ·{' '}
+            {formatBytes(m.bytes)}
           </span>
         </div>
       </TableCell>
@@ -226,15 +257,22 @@ function MigrationRow({ m, backendName }: { m: Migration; backendName: string | 
           {e('migrationMode', m.mode)}
         </span>
       </TableCell>
-      <TableCell className="hidden md:table-cell">{backendName ?? <span className="font-mono text-xs">{m.backendId}</span>}</TableCell>
+      <TableCell className="hidden md:table-cell">
+        {backendName ?? <span className="font-mono text-xs">{m.backendId}</span>}
+      </TableCell>
       <TableCell>
         <span className="inline-flex items-center gap-1.5">
           <Badge variant={STATE_TONE[m.state]}>{e('migrationState', m.state)}</Badge>
           {isActive(m.state) && (
-            <LoaderCircle className="size-3.5 animate-spin text-info" aria-label={t('migrations.inProgress')} />
+            <LoaderCircle
+              className="size-3.5 animate-spin text-info"
+              aria-label={t('migrations.inProgress')}
+            />
           )}
         </span>
-        {m.error && <div className="mt-1 max-w-72 text-xs break-words text-destructive">{m.error}</div>}
+        {m.error && (
+          <div className="mt-1 max-w-72 text-xs break-words text-destructive">{m.error}</div>
+        )}
       </TableCell>
       <TableCell className="hidden text-xs lg:table-cell">
         <span className="tabular-nums">
@@ -245,7 +283,10 @@ function MigrationRow({ m, backendName }: { m: Migration; backendName: string | 
           })}
         </span>
         {m.skipped > 0 && (
-          <span className="text-warning"> · {t('migrations.skipped', { count: formatNumber(m.skipped) })}</span>
+          <span className="text-warning">
+            {' '}
+            · {t('migrations.skipped', { count: formatNumber(m.skipped) })}
+          </span>
         )}
       </TableCell>
       <TableCell className="hidden text-muted-foreground xl:table-cell">
@@ -254,7 +295,7 @@ function MigrationRow({ m, backendName }: { m: Migration; backendName: string | 
       <TableCell>
         <TableActions className="flex-wrap">
           {allowedActions(m.state).map((a) => {
-            const ActionIcon = ACTION_ICON[a];
+            const ActionIcon = ACTION_ICON[a]
             return (
               <Button
                 key={a}
@@ -266,7 +307,7 @@ function MigrationRow({ m, backendName }: { m: Migration; backendName: string | 
                 <ActionIcon aria-hidden />
                 <ActionLabel>{t(`migrations.actions.${a}`)}</ActionLabel>
               </Button>
-            );
+            )
           })}
         </TableActions>
         {confirm && (
@@ -283,46 +324,46 @@ function MigrationRow({ m, backendName }: { m: Migration; backendName: string | 
         )}
       </TableCell>
     </TableRow>
-  );
+  )
 }
 
 function StartDialog({ onClose }: { onClose: () => void }) {
-  const { t, e } = useI18n();
-  const toast = useToast();
-  const queryClient = useQueryClient();
-  const buckets = useQuery({ queryKey: keys.buckets, queryFn: api.buckets });
-  const backends = useQuery({ queryKey: keys.backends, queryFn: api.backends });
-  const [bucket, setBucket] = useState('');
-  const [prefix, setPrefix] = useState('');
-  const [backend, setBackend] = useState('');
-  const [mode, setMode] = useState<MigrationMode>('copy');
-  const [error, setError] = useState<string | null>(null);
+  const { t, e } = useI18n()
+  const toast = useToast()
+  const queryClient = useQueryClient()
+  const buckets = useQuery({ queryKey: keys.buckets, queryFn: api.buckets })
+  const backends = useQuery({ queryKey: keys.backends, queryFn: api.backends })
+  const [bucket, setBucket] = useState('')
+  const [prefix, setPrefix] = useState('')
+  const [backend, setBackend] = useState('')
+  const [mode, setMode] = useState<MigrationMode>('copy')
+  const [error, setError] = useState<string | null>(null)
   // Field errors appear after the first attempt to start (StudentHub §10.3).
-  const [submitted, setSubmitted] = useState(false);
-  const id = useId();
-  const formId = useId();
+  const [submitted, setSubmitted] = useState(false)
+  const id = useId()
+  const formId = useId()
   const fieldErrors = {
     bucket: submitted && !bucket ? t('migrations.chooseBucket') : undefined,
     backend: submitted && !backend ? t('migrations.chooseBackend') : undefined,
-  };
-  const enabledBackends = (backends.data?.backends ?? []).filter((b) => b.enabled);
+  }
+  const enabledBackends = (backends.data?.backends ?? []).filter((b) => b.enabled)
 
   const start = useMutation({
     mutationFn: () => api.startMigration({ bucket, prefix, backend, mode }),
     onSuccess: (m) => {
-      toast.success(t('migrations.started', { id: m.id }));
-      void queryClient.invalidateQueries({ queryKey: keys.migrations });
-      onClose();
+      toast.success(t('migrations.started', { id: m.id }))
+      void queryClient.invalidateQueries({ queryKey: keys.migrations })
+      onClose()
     },
     onError: (error) => setError(`${t('migrations.startFailed')}: ${errorMessage(error)}`),
-  });
+  })
 
   function submit(event: FormEvent) {
-    event.preventDefault();
-    setSubmitted(true);
-    setError(null);
-    if (!bucket || !backend) return;
-    start.mutate();
+    event.preventDefault()
+    setSubmitted(true)
+    setError(null)
+    if (!bucket || !backend) return
+    start.mutate()
   }
 
   return (
@@ -345,7 +386,10 @@ function StartDialog({ onClose }: { onClose: () => void }) {
         <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">
           <Field id={`${id}-bucket`} label={t('migrations.bucket')} error={fieldErrors.bucket}>
             <Select value={bucket} onValueChange={setBucket}>
-              <SelectTrigger id={`${id}-bucket`} aria-invalid={fieldErrors.bucket ? true : undefined}>
+              <SelectTrigger
+                id={`${id}-bucket`}
+                aria-invalid={fieldErrors.bucket ? true : undefined}
+              >
                 <SelectValue placeholder={t('common.choose')} />
               </SelectTrigger>
               <SelectContent>
@@ -357,7 +401,11 @@ function StartDialog({ onClose }: { onClose: () => void }) {
               </SelectContent>
             </Select>
           </Field>
-          <Field id={`${id}-prefix`} label={t('migrations.prefix')} hint={t('migrations.prefixHint')}>
+          <Field
+            id={`${id}-prefix`}
+            label={t('migrations.prefix')}
+            hint={t('migrations.prefixHint')}
+          >
             <Input
               id={`${id}-prefix`}
               value={prefix}
@@ -369,11 +417,16 @@ function StartDialog({ onClose }: { onClose: () => void }) {
         <Field
           id={`${id}-backend`}
           label={t('migrations.backend')}
-          hint={backends.data && enabledBackends.length === 0 ? t('migrations.noBackend') : undefined}
+          hint={
+            backends.data && enabledBackends.length === 0 ? t('migrations.noBackend') : undefined
+          }
           error={fieldErrors.backend}
         >
           <Select value={backend} onValueChange={setBackend}>
-            <SelectTrigger id={`${id}-backend`} aria-invalid={fieldErrors.backend ? true : undefined}>
+            <SelectTrigger
+              id={`${id}-backend`}
+              aria-invalid={fieldErrors.backend ? true : undefined}
+            >
               <SelectValue placeholder={t('common.choose')} />
             </SelectTrigger>
             <SelectContent>
@@ -401,5 +454,5 @@ function StartDialog({ onClose }: { onClose: () => void }) {
         )}
       </form>
     </Modal>
-  );
+  )
 }

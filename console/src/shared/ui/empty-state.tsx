@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react';
-import { cn } from 'shared/lib/utils';
+import type { ReactNode } from 'react'
+import { cn } from 'shared/lib/utils'
 
 /** Nothing here yet: an icon, what it means, and the next step. */
 export function EmptyState({
@@ -9,11 +9,11 @@ export function EmptyState({
   action,
   className,
 }: {
-  icon?: ReactNode;
-  title: ReactNode;
-  description?: ReactNode;
-  action?: ReactNode;
-  className?: string;
+  icon?: ReactNode
+  title: ReactNode
+  description?: ReactNode
+  action?: ReactNode
+  className?: string
 }) {
   return (
     <div
@@ -34,5 +34,5 @@ export function EmptyState({
       </div>
       {action}
     </div>
-  );
+  )
 }

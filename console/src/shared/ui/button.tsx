@@ -1,9 +1,9 @@
-import type { ComponentProps } from 'react';
-import { cva, type VariantProps } from 'class-variance-authority';
-import { Slot } from 'radix-ui';
-import { Loader2 } from 'lucide-react';
-import { cn } from 'shared/lib/utils';
-import { CONTROL_SIZE, CONTROL_SQUARE, type ControlSize } from './control-size';
+import type { ComponentProps } from 'react'
+import { cva, type VariantProps } from 'class-variance-authority'
+import { Slot } from 'radix-ui'
+import { Loader2 } from 'lucide-react'
+import { cn } from 'shared/lib/utils'
+import { CONTROL_SIZE, CONTROL_SQUARE, type ControlSize } from './control-size'
 
 // StudentHub's button (shared/ui/button.tsx): a larger radius (rounded-xl), a soft
 // "breathing" focus ring (ring-4 ring/20), a light press.
@@ -33,7 +33,7 @@ const buttonVariants = cva(
       size: 'lg',
     },
   },
-);
+)
 
 function Button({
   className,
@@ -48,16 +48,16 @@ function Button({
   ...props
 }: ComponentProps<'button'> &
   Omit<VariantProps<typeof buttonVariants>, 'size'> & {
-    size?: ControlSize;
+    size?: ControlSize
     /** Icon button: a square of the chosen size's height, no horizontal padding. Needs an aria-label. */
-    icon?: boolean;
-    asChild?: boolean;
+    icon?: boolean
+    asChild?: boolean
     /** Request in flight: the button turns muted grey with a centred spinner (no text). */
-    loading?: boolean;
+    loading?: boolean
   }) {
-  const Comp = asChild ? Slot.Root : 'button';
+  const Comp = asChild ? Slot.Root : 'button'
   // `loading` cannot work with asChild (Slot expects a single child): ignored there.
-  const isLoading = loading && !asChild;
+  const isLoading = loading && !asChild
 
   return (
     <Comp
@@ -68,7 +68,8 @@ function Button({
       className={cn(
         buttonVariants({ variant, size }),
         icon && CONTROL_SQUARE[size],
-        isLoading && 'pointer-events-none bg-muted text-muted-foreground hover:bg-muted disabled:opacity-70',
+        isLoading &&
+          'pointer-events-none bg-muted text-muted-foreground hover:bg-muted disabled:opacity-70',
         className,
       )}
       disabled={asChild ? undefined : disabled || isLoading}
@@ -79,14 +80,16 @@ function Button({
         // The original content keeps the width: otherwise the button collapses to the
         // spinner and a row of buttons jumps while the request runs.
         <span className="grid place-items-center">
-          <span className="invisible col-start-1 row-start-1 inline-flex items-center gap-2">{children}</span>
+          <span className="invisible col-start-1 row-start-1 inline-flex items-center gap-2">
+            {children}
+          </span>
           <Loader2 className="col-start-1 row-start-1 size-4 animate-spin" aria-hidden />
         </span>
       ) : (
         children
       )}
     </Comp>
-  );
+  )
 }
 
-export { Button, buttonVariants };
+export { Button, buttonVariants }

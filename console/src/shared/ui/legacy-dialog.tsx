@@ -1,7 +1,7 @@
-import { useId, useRef, useState, type ReactNode } from 'react';
-import { Button } from './button';
-import { Input } from './input';
-import { Label } from './label';
+import { useId, useRef, useState, type ReactNode } from 'react'
+import { Button } from './button'
+import { Input } from './input'
+import { Label } from './label'
 import {
   AlertDialogCancel,
   AlertDialogContent,
@@ -11,16 +11,16 @@ import {
   DialogContent,
   DialogFooter,
   DialogRoot,
-} from './legacy-dialog-primitives';
-import { useI18n } from 'shared/i18n';
+} from './legacy-dialog-primitives'
+import { useI18n } from 'shared/i18n'
 
 interface ModalProps {
-  title: string;
-  description?: ReactNode;
-  onClose: () => void;
-  children: ReactNode;
-  footer?: ReactNode;
-  wide?: boolean;
+  title: string
+  description?: ReactNode
+  onClose: () => void
+  children: ReactNode
+  footer?: ReactNode
+  wide?: boolean
 }
 
 /**
@@ -35,19 +35,19 @@ export function Modal({ title, description, onClose, children, footer, wide }: M
         {footer && <DialogFooter>{footer}</DialogFooter>}
       </DialogContent>
     </DialogRoot>
-  );
+  )
 }
 
 interface ConfirmProps {
-  title: string;
-  children: ReactNode;
-  confirmLabel: string;
-  danger?: boolean;
-  busy?: boolean;
+  title: string
+  children: ReactNode
+  confirmLabel: string
+  danger?: boolean
+  busy?: boolean
   /** The user must type this text to enable the confirm button. */
-  typeToConfirm?: string;
-  onConfirm: () => void;
-  onCancel: () => void;
+  typeToConfirm?: string
+  onConfirm: () => void
+  onCancel: () => void
 }
 
 /** Confirmation of an action; `danger` for the irreversible ones (red button, a verb as label). */
@@ -61,12 +61,12 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmProps) {
-  const { t, rich } = useI18n();
-  const [typed, setTyped] = useState('');
-  const inputId = useId();
-  const confirmRef = useRef<HTMLButtonElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const blocked = typeToConfirm !== undefined && typed !== typeToConfirm;
+  const { t, rich } = useI18n()
+  const [typed, setTyped] = useState('')
+  const inputId = useId()
+  const confirmRef = useRef<HTMLButtonElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const blocked = typeToConfirm !== undefined && typed !== typeToConfirm
   return (
     <AlertDialogRoot open onOpenChange={(open) => !open && !busy && onCancel()}>
       <AlertDialogContent
@@ -74,20 +74,26 @@ export function ConfirmDialog({
         onOpenAutoFocus={(e) => {
           // Irreversible actions start on Cancel (Radix's default for alert
           // dialogs); the others on the confirm button; typed ones in the field.
-          if (danger && typeToConfirm === undefined) return;
-          e.preventDefault();
-          (typeToConfirm !== undefined ? inputRef.current : confirmRef.current)?.focus();
+          if (danger && typeToConfirm === undefined) return
+          e.preventDefault()
+          ;(typeToConfirm !== undefined ? inputRef.current : confirmRef.current)?.focus()
         }}
       >
         <AlertDialogDescription asChild>
-          <div className="space-y-3 text-sm leading-relaxed text-muted-foreground [&_code]:text-foreground">{children}</div>
+          <div className="space-y-3 text-sm leading-relaxed text-muted-foreground [&_code]:text-foreground">
+            {children}
+          </div>
         </AlertDialogDescription>
         {typeToConfirm !== undefined && (
           <div className="flex flex-col gap-2">
             <Label htmlFor={inputId} className="block leading-snug">
               {rich('common.typeToConfirm', {
                 text: typeToConfirm,
-                code: (chunks) => <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs break-all">{chunks}</code>,
+                code: (chunks) => (
+                  <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs break-all">
+                    {chunks}
+                  </code>
+                ),
               })}
             </Label>
             <Input
@@ -118,5 +124,5 @@ export function ConfirmDialog({
         </div>
       </AlertDialogContent>
     </AlertDialogRoot>
-  );
+  )
 }

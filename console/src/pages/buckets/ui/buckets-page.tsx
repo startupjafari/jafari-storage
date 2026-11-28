@@ -1,15 +1,15 @@
-import { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
-import { Boxes, ChevronRight, Search, SearchX } from 'lucide-react';
-import { api, keys } from 'shared/api/endpoints';
-import type { Quota, UsageEntry } from 'shared/api/types';
-import { Page, PageHeader } from 'shared/ui/page-header';
-import { SectionPanel } from 'shared/ui/section-panel';
-import { Badge } from 'shared/ui/badge';
-import { Button } from 'shared/ui/button';
-import { Input } from 'shared/ui/input';
-import { EmptyState } from 'shared/ui/empty-state';
+import { useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
+import { Boxes, ChevronRight, Search, SearchX } from 'lucide-react'
+import { api, keys } from 'shared/api/endpoints'
+import type { Quota, UsageEntry } from 'shared/api/types'
+import { Page, PageHeader } from 'shared/ui/page-header'
+import { SectionPanel } from 'shared/ui/section-panel'
+import { Badge } from 'shared/ui/badge'
+import { Button } from 'shared/ui/button'
+import { Input } from 'shared/ui/input'
+import { EmptyState } from 'shared/ui/empty-state'
 import {
   Table,
   TableActions,
@@ -19,23 +19,23 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from 'shared/ui/table';
-import { QueryView } from 'shared/ui/query-state';
-import { Bytes, Code, None, RelativeTime } from 'shared/ui/legacy-data';
-import { QuotaEditor, QuotaUsage } from 'features/edit-quota/ui/quota-editor';
-import { Modal } from 'shared/ui/legacy-dialog';
-import { useToast } from 'shared/ui/legacy-toast';
-import { formatNumber } from 'shared/lib/format';
-import { useI18n } from 'shared/i18n';
+} from 'shared/ui/table'
+import { QueryView } from 'shared/ui/query-state'
+import { Bytes, Code, None, RelativeTime } from 'shared/ui/legacy-data'
+import { QuotaEditor, QuotaUsage } from 'features/edit-quota/ui/quota-editor'
+import { Modal } from 'shared/ui/legacy-dialog'
+import { useToast } from 'shared/ui/legacy-toast'
+import { formatNumber } from 'shared/lib/format'
+import { useI18n } from 'shared/i18n'
 
 export function BucketsPage() {
-  const { t, rich, e } = useI18n();
-  const buckets = useQuery({ queryKey: keys.buckets, queryFn: api.buckets });
-  const usage = useQuery({ queryKey: keys.usage, queryFn: api.usage });
-  const [filter, setFilter] = useState('');
+  const { t, rich, e } = useI18n()
+  const buckets = useQuery({ queryKey: keys.buckets, queryFn: api.buckets })
+  const usage = useQuery({ queryKey: keys.usage, queryFn: api.usage })
+  const [filter, setFilter] = useState('')
 
-  const usageByName = new Map<string, UsageEntry>();
-  for (const u of usage.data?.buckets ?? []) if (u.name) usageByName.set(u.name, u);
+  const usageByName = new Map<string, UsageEntry>()
+  for (const u of usage.data?.buckets ?? []) if (u.name) usageByName.set(u.name, u)
 
   return (
     <Page>
@@ -68,7 +68,7 @@ export function BucketsPage() {
       >
         <QueryView query={buckets} skeleton="table">
           {({ buckets: list }) => {
-            const shown = list.filter((b) => b.name.includes(filter.trim()));
+            const shown = list.filter((b) => b.name.includes(filter.trim()))
             if (list.length === 0)
               return (
                 <EmptyState
@@ -79,7 +79,7 @@ export function BucketsPage() {
                     command: <Code>aws s3 mb s3://photos --endpoint-url https://your-node</Code>,
                   })}
                 />
-              );
+              )
             if (shown.length === 0)
               return (
                 <EmptyState
@@ -93,7 +93,7 @@ export function BucketsPage() {
                     </Button>
                   }
                 />
-              );
+              )
             return (
               <TableContainer label={t('buckets.title')}>
                 <Table>
@@ -101,7 +101,9 @@ export function BucketsPage() {
                     <TableRow>
                       <TableHead>{t('buckets.name')}</TableHead>
                       <TableHead className="hidden md:table-cell">{t('buckets.tenant')}</TableHead>
-                      <TableHead className="hidden sm:table-cell">{t('buckets.versioning')}</TableHead>
+                      <TableHead className="hidden sm:table-cell">
+                        {t('buckets.versioning')}
+                      </TableHead>
                       <TableHead numeric>{t('buckets.objects')}</TableHead>
                       <TableHead numeric>{t('buckets.size')}</TableHead>
                       <TableHead className="hidden md:table-cell">{t('buckets.quota')}</TableHead>
@@ -110,7 +112,7 @@ export function BucketsPage() {
                   </TableHeader>
                   <TableBody>
                     {shown.map((b) => {
-                      const u = usageByName.get(b.name);
+                      const u = usageByName.get(b.name)
                       return (
                         <TableRow key={b.name} className="hover:bg-muted/40">
                           <TableCell>
@@ -133,10 +135,16 @@ export function BucketsPage() {
                             <Code>{b.tenantId}</Code>
                           </TableCell>
                           <TableCell className="hidden sm:table-cell">
-                            <Badge variant={b.versioning === 'enabled' ? 'info' : 'secondary'}>{e('versioning', b.versioning)}</Badge>
+                            <Badge variant={b.versioning === 'enabled' ? 'info' : 'secondary'}>
+                              {e('versioning', b.versioning)}
+                            </Badge>
                           </TableCell>
-                          <TableCell numeric>{u ? formatNumber(u.objects) : <None>—</None>}</TableCell>
-                          <TableCell numeric>{u ? <Bytes value={u.bytes} /> : <None>—</None>}</TableCell>
+                          <TableCell numeric>
+                            {u ? formatNumber(u.objects) : <None>—</None>}
+                          </TableCell>
+                          <TableCell numeric>
+                            {u ? <Bytes value={u.bytes} /> : <None>—</None>}
+                          </TableCell>
                           <TableCell className="hidden md:table-cell">
                             <QuotaUsage entry={u} />
                           </TableCell>
@@ -144,21 +152,17 @@ export function BucketsPage() {
                             <RelativeTime iso={b.createdAt} />
                           </TableCell>
                         </TableRow>
-                      );
+                      )
                     })}
                   </TableBody>
                 </Table>
               </TableContainer>
-            );
+            )
           }}
         </QueryView>
       </SectionPanel>
 
-      <SectionPanel
-        title={t('buckets.tenants')}
-        subtitle={t('buckets.tenantsSubtitle')}
-        flush
-      >
+      <SectionPanel title={t('buckets.tenants')} subtitle={t('buckets.tenantsSubtitle')} flush>
         <QueryView query={usage} skeleton="table">
           {({ tenants }) =>
             tenants.length === 0 ? (
@@ -209,34 +213,34 @@ export function BucketsPage() {
         </QueryView>
       </SectionPanel>
     </Page>
-  );
+  )
 }
 
 function TenantQuotaButton({ tenant, quota }: { tenant: string; quota: Quota | null }) {
-  const { t, rich } = useI18n();
-  const [open, setOpen] = useState(false);
-  const toast = useToast();
-  const queryClient = useQueryClient();
+  const { t, rich } = useI18n()
+  const [open, setOpen] = useState(false)
+  const toast = useToast()
+  const queryClient = useQueryClient()
   const done = () => {
-    void queryClient.invalidateQueries({ queryKey: keys.usage });
-    setOpen(false);
-  };
+    void queryClient.invalidateQueries({ queryKey: keys.usage })
+    setOpen(false)
+  }
   const save = useMutation({
     mutationFn: (q: Quota) => api.putTenantQuota(tenant, q),
     onSuccess: () => {
-      toast.success(t('buckets.tenantQuotaSaved', { tenant }));
-      done();
+      toast.success(t('buckets.tenantQuotaSaved', { tenant }))
+      done()
     },
     onError: (error) => toast.error(error, t('quota.saveFailed')),
-  });
+  })
   const clear = useMutation({
     mutationFn: () => api.deleteTenantQuota(tenant),
     onSuccess: () => {
-      toast.success(t('buckets.tenantQuotaRemoved', { tenant }));
-      done();
+      toast.success(t('buckets.tenantQuotaRemoved', { tenant }))
+      done()
     },
     onError: (error) => toast.error(error, t('quota.removeFailed')),
-  });
+  })
   return (
     <>
       <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
@@ -249,7 +253,10 @@ function TenantQuotaButton({ tenant, quota }: { tenant: string; quota: Quota | n
           onClose={() => setOpen(false)}
         >
           <QuotaEditor
-            clearMessage={rich('buckets.tenantQuotaClear', { tenant, code: (chunks) => <Code>{chunks}</Code> })}
+            clearMessage={rich('buckets.tenantQuotaClear', {
+              tenant,
+              code: (chunks) => <Code>{chunks}</Code>,
+            })}
             quota={quota}
             busy={save.isPending || clear.isPending}
             onSave={(q) => save.mutate(q)}
@@ -258,5 +265,5 @@ function TenantQuotaButton({ tenant, quota }: { tenant: string; quota: Quota | n
         </Modal>
       )}
     </>
-  );
+  )
 }

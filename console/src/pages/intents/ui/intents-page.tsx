@@ -1,20 +1,20 @@
-import { useId, useState, type FormEvent } from 'react';
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FileCog, ListChecks, Plus, RotateCcw, Workflow } from 'lucide-react';
-import { api, keys } from 'shared/api/endpoints';
-import { ApiError, errorMessage, isNotFound } from 'shared/api/client';
-import type { Job, JobState, ResolvedPolicy } from 'shared/api/types';
-import { Page, PageHeader } from 'shared/ui/page-header';
-import { SectionPanel } from 'shared/ui/section-panel';
-import { Badge, type BadgeVariant } from 'shared/ui/badge';
-import { Button } from 'shared/ui/button';
-import { Input } from 'shared/ui/input';
-import { Textarea } from 'shared/ui/textarea';
-import { Label } from 'shared/ui/label';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from 'shared/ui/select';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from 'shared/ui/tabs';
-import { Field } from 'shared/ui/field';
-import { EmptyState } from 'shared/ui/empty-state';
+import { useId, useState, type FormEvent } from 'react'
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { FileCog, ListChecks, Plus, RotateCcw, Workflow } from 'lucide-react'
+import { api, keys } from 'shared/api/endpoints'
+import { ApiError, errorMessage, isNotFound } from 'shared/api/client'
+import type { Job, JobState, ResolvedPolicy } from 'shared/api/types'
+import { Page, PageHeader } from 'shared/ui/page-header'
+import { SectionPanel } from 'shared/ui/section-panel'
+import { Badge, type BadgeVariant } from 'shared/ui/badge'
+import { Button } from 'shared/ui/button'
+import { Input } from 'shared/ui/input'
+import { Textarea } from 'shared/ui/textarea'
+import { Label } from 'shared/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from 'shared/ui/select'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from 'shared/ui/tabs'
+import { Field } from 'shared/ui/field'
+import { EmptyState } from 'shared/ui/empty-state'
 import {
   Table,
   TableActions,
@@ -24,23 +24,25 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from 'shared/ui/table';
-import { ErrorState, LoadingState, QueryView } from 'shared/ui/query-state';
-import { Hint, JsonBlock, RelativeTime } from 'shared/ui/legacy-data';
-import { Modal } from 'shared/ui/legacy-dialog';
-import { useToast } from 'shared/ui/legacy-toast';
-import { formatNumber } from 'shared/lib/format';
-import { cn } from 'shared/lib/utils';
-import { useI18n } from 'shared/i18n';
+} from 'shared/ui/table'
+import { ErrorState, LoadingState, QueryView } from 'shared/ui/query-state'
+import { Hint, JsonBlock, RelativeTime } from 'shared/ui/legacy-data'
+import { Modal } from 'shared/ui/legacy-dialog'
+import { useToast } from 'shared/ui/legacy-toast'
+import { formatNumber } from 'shared/lib/format'
+import { cn } from 'shared/lib/utils'
+import { useI18n } from 'shared/i18n'
 
-const INTENT_NAME = /^[a-z0-9-]{1,64}$/;
+const INTENT_NAME = /^[a-z0-9-]{1,64}$/
 
 export function IntentsPage() {
-  const { t, rich } = useI18n();
-  const intents = useQuery({ queryKey: keys.intents, queryFn: api.intents });
-  const [selected, setSelected] = useState<string | null>(null);
-  const [editor, setEditor] = useState<{ name: string; initial: string; isNew: boolean } | null>(null);
-  const current = selected ?? intents.data?.intents[0]?.intent ?? null;
+  const { t, rich } = useI18n()
+  const intents = useQuery({ queryKey: keys.intents, queryFn: api.intents })
+  const [selected, setSelected] = useState<string | null>(null)
+  const [editor, setEditor] = useState<{ name: string; initial: string; isNew: boolean } | null>(
+    null,
+  )
+  const current = selected ?? intents.data?.intents[0]?.intent ?? null
 
   return (
     <Page>
@@ -48,13 +50,20 @@ export function IntentsPage() {
         title={t('intents.title')}
         subtitle={t('intents.subtitle')}
         actions={
-          <Button size="md" onClick={() => setEditor({ name: '', initial: '{\n  "description": ""\n}', isNew: true })}>
+          <Button
+            size="md"
+            onClick={() =>
+              setEditor({ name: '', initial: '{\n  "description": ""\n}', isNew: true })
+            }
+          >
             <Plus aria-hidden />
             {t('intents.newIntent')}
           </Button>
         }
       />
-      <Hint title={t('intents.whatTitle')}>{rich('intents.what', { em: (chunks) => <em>{chunks}</em> })}</Hint>
+      <Hint title={t('intents.whatTitle')}>
+        {rich('intents.what', { em: (chunks) => <em>{chunks}</em> })}
+      </Hint>
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
         <SectionPanel
           icon={<Workflow aria-hidden />}
@@ -65,7 +74,11 @@ export function IntentsPage() {
           <QueryView query={intents} skeleton="table">
             {({ intents: list }) =>
               list.length === 0 ? (
-                <EmptyState className="m-4" title={t('intents.emptyTitle')} description={t('intents.emptyDescription')} />
+                <EmptyState
+                  className="m-4"
+                  title={t('intents.emptyTitle')}
+                  description={t('intents.emptyDescription')}
+                />
               ) : (
                 <ul className="flex max-h-[32rem] flex-col gap-0.5 overflow-y-auto p-2">
                   {list.map((p) => (
@@ -80,7 +93,12 @@ export function IntentsPage() {
                         onClick={() => setSelected(p.intent)}
                       >
                         <span className="flex items-center justify-between gap-2">
-                          <span className={cn('truncate font-medium', current === p.intent && 'text-primary')}>
+                          <span
+                            className={cn(
+                              'truncate font-medium',
+                              current === p.intent && 'text-primary',
+                            )}
+                          >
                             {p.intent}
                           </span>
                           {p.builtin ? (
@@ -90,7 +108,9 @@ export function IntentsPage() {
                           )}
                         </span>
                         {typeof p.policy.description === 'string' && p.policy.description && (
-                          <span className="line-clamp-2 text-xs text-muted-foreground">{p.policy.description}</span>
+                          <span className="line-clamp-2 text-xs text-muted-foreground">
+                            {p.policy.description}
+                          </span>
                         )}
                       </button>
                     </li>
@@ -104,7 +124,13 @@ export function IntentsPage() {
           <IntentHistoryCard
             key={current}
             name={current}
-            onEdit={(cur) => setEditor({ name: current, initial: JSON.stringify(cur.policy, null, 2), isNew: false })}
+            onEdit={(cur) =>
+              setEditor({
+                name: current,
+                initial: JSON.stringify(cur.policy, null, 2),
+                isNew: false,
+              })
+            }
           />
         ) : (
           <SectionPanel title={t('intents.versions')} subtitle={t('intents.versionsSubtitle')}>
@@ -122,19 +148,25 @@ export function IntentsPage() {
           {...editor}
           onClose={() => setEditor(null)}
           onSaved={(name) => {
-            setEditor(null);
-            setSelected(name);
+            setEditor(null)
+            setSelected(name)
           }}
         />
       )}
     </Page>
-  );
+  )
 }
 
-function IntentHistoryCard({ name, onEdit }: { name: string; onEdit: (current: ResolvedPolicy) => void }) {
-  const { t, rich } = useI18n();
-  const history = useQuery({ queryKey: keys.intent(name), queryFn: () => api.intentHistory(name) });
-  const [version, setVersion] = useState<number | null>(null);
+function IntentHistoryCard({
+  name,
+  onEdit,
+}: {
+  name: string
+  onEdit: (current: ResolvedPolicy) => void
+}) {
+  const { t, rich } = useI18n()
+  const history = useQuery({ queryKey: keys.intent(name), queryFn: () => api.intentHistory(name) })
+  const [version, setVersion] = useState<number | null>(null)
   return (
     <SectionPanel
       icon={<FileCog aria-hidden />}
@@ -153,13 +185,17 @@ function IntentHistoryCard({ name, onEdit }: { name: string; onEdit: (current: R
         <LoadingState shape="block" />
       ) : history.isError ? (
         isNotFound(history.error) ? (
-          <EmptyState title={t('intents.noPolicyTitle')} description={t('intents.noPolicyDescription')} />
+          <EmptyState
+            title={t('intents.noPolicyTitle')}
+            description={t('intents.noPolicyDescription')}
+          />
         ) : (
           <ErrorState error={history.error} onRetry={() => void history.refetch()} />
         )
       ) : (
         (() => {
-          const shown = history.data.versions.find((v) => v.version === version) ?? history.data.current;
+          const shown =
+            history.data.versions.find((v) => v.version === version) ?? history.data.current
           return (
             <Tabs value={String(shown.version)} onValueChange={(v) => setVersion(Number(v))}>
               <TabsList aria-label={t('intents.versionsLabel')}>
@@ -171,7 +207,11 @@ function IntentHistoryCard({ name, onEdit }: { name: string; onEdit: (current: R
                 ))}
               </TabsList>
               {history.data.versions.map((v) => (
-                <TabsContent key={v.version} value={String(v.version)} className="flex flex-col gap-3">
+                <TabsContent
+                  key={v.version}
+                  value={String(v.version)}
+                  className="flex flex-col gap-3"
+                >
                   <p className="text-xs text-muted-foreground">
                     {v.builtin
                       ? t('intents.builtinPolicy')
@@ -181,11 +221,11 @@ function IntentHistoryCard({ name, onEdit }: { name: string; onEdit: (current: R
                 </TabsContent>
               ))}
             </Tabs>
-          );
+          )
         })()
       )}
     </SectionPanel>
-  );
+  )
 }
 
 function PolicyEditor({
@@ -195,31 +235,31 @@ function PolicyEditor({
   onClose,
   onSaved,
 }: {
-  name: string;
-  initial: string;
-  isNew: boolean;
-  onClose: () => void;
-  onSaved: (name: string) => void;
+  name: string
+  initial: string
+  isNew: boolean
+  onClose: () => void
+  onSaved: (name: string) => void
 }) {
-  const { t } = useI18n();
-  const toast = useToast();
-  const queryClient = useQueryClient();
-  const [name, setName] = useState(initialName);
-  const [text, setText] = useState(initial);
+  const { t } = useI18n()
+  const toast = useToast()
+  const queryClient = useQueryClient()
+  const [name, setName] = useState(initialName)
+  const [text, setText] = useState(initial)
   // The name's problem and the policy's (client checks or the server's verdict) belong to
   // their own fields (StudentHub §10.3).
-  const [nameError, setNameError] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const nameId = useId();
-  const textId = useId();
-  const errorId = useId();
-  const formId = useId();
+  const [nameError, setNameError] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const nameId = useId()
+  const textId = useId()
+  const errorId = useId()
+  const formId = useId()
   const put = useMutation({
     mutationFn: () => api.putIntent(name, text),
     onSuccess: (r) => {
-      toast.success(t('intents.editor.stored', { name: r.intent, version: String(r.version) }));
-      void queryClient.invalidateQueries({ queryKey: keys.intents });
-      onSaved(r.intent);
+      toast.success(t('intents.editor.stored', { name: r.intent, version: String(r.version) }))
+      void queryClient.invalidateQueries({ queryKey: keys.intents })
+      onSaved(r.intent)
     },
     // The server validates the policy; show its message next to the editor.
     onError: (e) =>
@@ -228,33 +268,37 @@ function PolicyEditor({
           ? t('intents.editor.rejected', { detail: e.message })
           : `${t('errors.generic')}: ${errorMessage(e)}`,
       ),
-  });
+  })
 
   function submit(event: FormEvent) {
-    event.preventDefault();
+    event.preventDefault()
     if (!INTENT_NAME.test(name)) {
-      setNameError(t('intents.editor.errorName'));
-      setError(null);
-      return;
+      setNameError(t('intents.editor.errorName'))
+      setError(null)
+      return
     }
-    setNameError(null);
+    setNameError(null)
     try {
-      const parsed: unknown = JSON.parse(text);
+      const parsed: unknown = JSON.parse(text)
       if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-        setError(t('intents.editor.errorObject'));
-        return;
+        setError(t('intents.editor.errorObject'))
+        return
       }
     } catch (e) {
-      setError(t('intents.editor.errorJson', { detail: errorMessage(e) }));
-      return;
+      setError(t('intents.editor.errorJson', { detail: errorMessage(e) }))
+      return
     }
-    setError(null);
-    put.mutate();
+    setError(null)
+    put.mutate()
   }
 
   return (
     <Modal
-      title={isNew ? t('intents.editor.titleNew') : t('intents.editor.titleVersion', { name: initialName })}
+      title={
+        isNew
+          ? t('intents.editor.titleNew')
+          : t('intents.editor.titleVersion', { name: initialName })
+      }
       description={t('intents.editor.description')}
       onClose={onClose}
       wide
@@ -284,8 +328,8 @@ function PolicyEditor({
               aria-invalid={nameError ? true : undefined}
               aria-describedby={nameError ? `${nameId}-error` : undefined}
               onChange={(e) => {
-                setName(e.target.value.trim());
-                if (nameError) setNameError(null);
+                setName(e.target.value.trim())
+                if (nameError) setNameError(null)
               }}
               placeholder={t('intents.editor.namePlaceholder')}
             />
@@ -304,8 +348,8 @@ function PolicyEditor({
             className="min-h-72 font-mono text-xs leading-relaxed md:text-xs"
             value={text}
             onChange={(e) => {
-              setText(e.target.value);
-              if (error) setError(null);
+              setText(e.target.value)
+              if (error) setError(null)
             }}
             rows={18}
             spellCheck={false}
@@ -315,35 +359,37 @@ function PolicyEditor({
         </Field>
       </form>
     </Modal>
-  );
+  )
 }
 
-const JOB_STATES: JobState[] = ['pending', 'running', 'done', 'failed', 'skipped'];
+const JOB_STATES: JobState[] = ['pending', 'running', 'done', 'failed', 'skipped']
 const JOB_TONE: Record<JobState, BadgeVariant> = {
   pending: 'secondary',
   running: 'info',
   done: 'success',
   failed: 'destructive',
   skipped: 'warning',
-};
-const JOB_PAGE = 50;
+}
+const JOB_PAGE = 50
 
 function JobsCard() {
-  const { t, e } = useI18n();
-  const [state, setState] = useState<JobState | ''>('');
+  const { t, e } = useI18n()
+  const [state, setState] = useState<JobState | ''>('')
   // "All states": Radix items cannot have an empty value.
-  const ALL = 'all';
-  const stateId = useId();
-  const filters = { state: state || undefined };
+  const ALL = 'all'
+  const stateId = useId()
+  const filters = { state: state || undefined }
   const jobs = useInfiniteQuery({
     queryKey: keys.jobs(filters),
-    queryFn: ({ pageParam }) => api.jobs({ ...filters, after: pageParam || undefined, limit: JOB_PAGE }),
+    queryFn: ({ pageParam }) =>
+      api.jobs({ ...filters, after: pageParam || undefined, limit: JOB_PAGE }),
     initialPageParam: 0,
     // `next` is the last id of the page; a short page is the last one.
-    getNextPageParam: (last) => (last.jobs.length === JOB_PAGE && last.next !== null ? last.next : undefined),
-  });
-  const counts = jobs.data?.pages[0]?.counts;
-  const all = jobs.data?.pages.flatMap((p) => p.jobs) ?? [];
+    getNextPageParam: (last) =>
+      last.jobs.length === JOB_PAGE && last.next !== null ? last.next : undefined,
+  })
+  const counts = jobs.data?.pages[0]?.counts
+  const all = jobs.data?.pages.flatMap((p) => p.jobs) ?? []
 
   return (
     <SectionPanel
@@ -355,7 +401,10 @@ function JobsCard() {
           <Label htmlFor={stateId} className="text-xs font-normal text-muted-foreground">
             {t('intents.jobs.state')}
           </Label>
-          <Select value={state || ALL} onValueChange={(v) => setState(v === ALL ? '' : (v as JobState))}>
+          <Select
+            value={state || ALL}
+            onValueChange={(v) => setState(v === ALL ? '' : (v as JobState))}
+          >
             <SelectTrigger id={stateId} size="sm" className="w-36">
               <SelectValue />
             </SelectTrigger>
@@ -376,7 +425,10 @@ function JobsCard() {
         <div className="flex flex-wrap gap-1.5 border-b border-border px-4 py-2.5">
           {JOB_STATES.map((s) => (
             <Badge key={s} variant={JOB_TONE[s]}>
-              {t('intents.jobs.count', { state: e('jobState', s), count: formatNumber(counts[s] ?? 0) })}
+              {t('intents.jobs.count', {
+                state: e('jobState', s),
+                count: formatNumber(counts[s] ?? 0),
+              })}
             </Badge>
           ))}
         </div>
@@ -389,8 +441,16 @@ function JobsCard() {
         <EmptyState
           className="m-4"
           icon={<ListChecks />}
-          title={state ? t('intents.jobs.emptyFiltered', { state: e('jobState', state) }) : t('intents.jobs.emptyAll')}
-          description={state ? t('intents.jobs.emptyFilteredDescription') : t('intents.jobs.emptyAllDescription')}
+          title={
+            state
+              ? t('intents.jobs.emptyFiltered', { state: e('jobState', state) })
+              : t('intents.jobs.emptyAll')
+          }
+          description={
+            state
+              ? t('intents.jobs.emptyFilteredDescription')
+              : t('intents.jobs.emptyAllDescription')
+          }
         />
       ) : (
         <>
@@ -406,7 +466,9 @@ function JobsCard() {
                   <TableHead numeric className="hidden lg:table-cell">
                     {t('intents.jobs.attempts')}
                   </TableHead>
-                  <TableHead className="hidden md:table-cell">{t('intents.jobs.updated')}</TableHead>
+                  <TableHead className="hidden md:table-cell">
+                    {t('intents.jobs.updated')}
+                  </TableHead>
                   <TableHead>
                     <span className="sr-only">{t('common.actions')}</span>
                   </TableHead>
@@ -421,7 +483,12 @@ function JobsCard() {
           </TableContainer>
           {jobs.hasNextPage && (
             <div className="flex justify-center border-t border-border px-4 py-2.5">
-              <Button variant="outline" size="sm" onClick={() => void jobs.fetchNextPage()} loading={jobs.isFetchingNextPage}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void jobs.fetchNextPage()}
+                loading={jobs.isFetchingNextPage}
+              >
                 {t('common.loadMore')}
               </Button>
             </div>
@@ -429,25 +496,27 @@ function JobsCard() {
         </>
       )}
     </SectionPanel>
-  );
+  )
 }
 
 function JobRow({ job }: { job: Job }) {
-  const { t, e } = useI18n();
-  const toast = useToast();
-  const queryClient = useQueryClient();
+  const { t, e } = useI18n()
+  const toast = useToast()
+  const queryClient = useQueryClient()
   const retry = useMutation({
     mutationFn: () => api.retryJob(job.id),
     onSuccess: () => {
-      toast.success(t('intents.jobs.queued', { id: String(job.id) }));
-      void queryClient.invalidateQueries({ queryKey: keys.jobsAll });
+      toast.success(t('intents.jobs.queued', { id: String(job.id) }))
+      void queryClient.invalidateQueries({ queryKey: keys.jobsAll })
     },
     onError: (error) => toast.error(error, t('intents.jobs.retryFailed', { id: String(job.id) })),
-  });
-  const retryable = job.state === 'failed' || job.state === 'skipped';
+  })
+  const retryable = job.state === 'failed' || job.state === 'skipped'
   return (
     <TableRow>
-      <TableCell className="hidden text-muted-foreground tabular-nums sm:table-cell">{job.id}</TableCell>
+      <TableCell className="hidden text-muted-foreground tabular-nums sm:table-cell">
+        {job.id}
+      </TableCell>
       <TableCell className="break-all">
         {job.key}
         <span className="block text-xs text-muted-foreground lg:hidden">{job.action}</span>
@@ -473,7 +542,12 @@ function JobRow({ job }: { job: Job }) {
       <TableCell>
         <TableActions>
           {retryable && (
-            <Button variant="outline" size="sm" onClick={() => retry.mutate()} loading={retry.isPending}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => retry.mutate()}
+              loading={retry.isPending}
+            >
               <RotateCcw aria-hidden />
               {t('common.retry')}
             </Button>
@@ -481,5 +555,5 @@ function JobRow({ job }: { job: Job }) {
         </TableActions>
       </TableCell>
     </TableRow>
-  );
+  )
 }
