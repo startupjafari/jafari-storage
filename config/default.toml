@@ -38,12 +38,50 @@ reload_interval_secs = 300
 # Control plane: /health/*, /metrics, /admin/v1/*. Keep it private.
 enabled = true
 listen = "127.0.0.1:9001"
-# token = ""            # set JAFARI_ADMIN__TOKEN (>= 16 chars); unset disables /admin/v1
+# Static admin token (JAFARI_ADMIN__TOKEN, >= 16 chars): every permission,
+# meant as break-glass once OIDC is set up. Unset it to allow OIDC sign-in
+# only; with neither a token nor OIDC, /admin/v1 is disabled.
+# token = ""
 # console_dir = "/usr/share/jafari-storage/console"   # built web console, served at /console/
 
 [admin.tls]
 # Same keys as [server.tls]; useful when the admin port is not on loopback.
 enabled = false
+
+[admin.oidc]
+# Sign-in to the admin API and console through an OpenID Connect provider
+# (Keycloak, Entra ID, Okta, Google, …): authorization code flow with PKCE,
+# the admin listener is the client and validates the ID token (JWKS from
+# discovery, iss/aud/exp/nbf/nonce). What a person may do comes from role
+# bindings (`oidc-user` by user claim, `oidc-group` by group, managed under
+# /admin/v1/bindings) and from group_roles below; without any role the
+# sign-in is refused. See SECURITY.md.
+enabled = false
+display_name = "Single sign-on"   # shown on the console's sign-in button
+# issuer = "https://id.example.com/realms/storage"   # exactly the tokens' `iss`; https (http only on loopback)
+# client_id = "jafari-storage-admin"
+# client_secret = ""     # confidential clients: JAFARI_ADMIN__OIDC__CLIENT_SECRET (public clients rely on PKCE)
+# Register this exact URL at the provider (the admin address as browsers see it):
+# redirect_url = "https://storage-admin.example.com/admin/v1/auth/oidc/callback"
+audiences = []           # accepted `aud` values; empty = client_id
+scopes = ["openid", "profile", "email"]
+user_claim = "sub"       # names the user in `oidc-user` bindings
+name_claim = "preferred_username"
+groups_claim = "groups"  # dotted path, e.g. "realm_access.roles"; "" = no groups
+algorithms = []          # accepted JWS algorithms; empty = RS256/384/512, PS256/384/512, ES256/384, EdDSA
+clock_skew_secs = 60     # leeway for exp / nbf
+session_ttl_secs = 3600  # admin session lifetime (60-43200); sessions live in this node's memory
+jwks_ttl_secs = 3600     # discovery and JWKS are refetched at least this often
+jwks_min_refresh_secs = 30   # an unknown key id refetches the JWKS at most this often
+timeout_secs = 10
+# ca_file = "/etc/ssl/private-ca.pem"   # extra CA certificates for the provider
+
+[admin.oidc.group_roles]
+# Group (from groups_claim) → roles its members get, on top of bindings.
+# Built-in roles: admin, operator, viewer, auditor (admin plane); owner,
+# read-write, read-only (data plane, used by access keys).
+# "storage-admins" = ["admin"]
+# "storage-auditors" = ["auditor"]
 
 [storage]
 data_dir = "./data"

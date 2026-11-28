@@ -43,7 +43,7 @@ processes later without changing the core.
 | `storage-backends` | S3-compatible client for external backends (AWS S3, R2, MinIO, another Jafari node) | core |
 | `storage-cluster` | Placement: rendezvous placement across zones, the signed internal API, `TieredBlobStore`, replication, rebalancing, self-healing, orphan sweeps, residency, migrations | core, engine, cache, backends, auth |
 | `storage-metadata` | `SqliteMetadataStore` and `PgMetadataStore`: schema, paired migrations, transactional operations, full-text index | core |
-| `storage-auth` | SigV4 (header, presigned, `aws-chunked`), sealed secrets, credential cache, policies | core |
+| `storage-auth` | SigV4 (header, presigned, `aws-chunked`), sealed secrets, credential cache, policies, RBAC evaluation, OpenID Connect (JWKS, ID tokens) | core |
 | `storage-s3` | S3 routing, operation handlers, XML, error mapping | core, auth, checksum |
 | `storage-media` | Media Engine: sandboxed libvips/FFmpeg processes (prlimit, network namespace, timeouts, pixel limits), bounded image/video profiles, BlurHash/ThumbHash | — |
 | `storage-jtp` | JTP resources (relations, graph, deletion plans, intents, manifests, delivery, chunks/delta, resumable uploads, prefetch) authenticated through the S3 gateway | core, auth, s3 |
@@ -307,11 +307,12 @@ large, since the size of a replaced version is unknown there).
   sealed with AES-256-GCM under a 256-bit master key, with the access key id as
   associated data. The master key comes from the environment or a 0600 file.
 * **Authorization:** role (`owner`, `read-write`, `read-only`) plus an
-  optional bucket scope per key, combined with the bucket policy at the
-  gateway: scope is a hard boundary, an explicit policy `Deny` refuses, a
-  policy `Allow` or the role permits. Anonymous requests have no role and
+  optional bucket scope per key, plus the roles bound to the key (RBAC,
+  below), combined with the bucket policy at the gateway: scope is a hard
+  boundary, an explicit policy `Deny` refuses, a policy `Allow`, the role or
+  a bound role permits. Anonymous requests have no role and
   pass only where a policy allows `Principal: "*"`; they then act inside the
-  bucket owner's tenant. Policy management follows the role alone, so a
+  bucket owner's tenant. Policy management follows the roles alone, so a
   policy cannot lock owners out. Parsed policies are cached for 5 s and
   invalidated on local changes. Tenant ownership is re-checked by the core
   on every bucket resolution (defence in depth).
@@ -323,7 +324,9 @@ large, since the size of a replaced version is unknown there).
 * **Logging:** access logs record the path only. Query strings, which can carry
   presigned signatures, are never logged, and neither are secrets.
 * **Separation:** admin and metrics listen on a separate, loopback-by-default
-  port with a bearer token.
+  port. `/admin/v1` needs a bearer token: the static admin token
+  (break-glass, every permission) or an OpenID Connect session whose roles
+  grant the route's permission.
 * **Browser access:** CORS rules per bucket answer preflight requests before
   authentication and decorate responses; they never grant access. Form
   uploads authenticate with a SigV4-signed POST policy whose conditions are
@@ -343,20 +346,55 @@ large, since the size of a replaced version is unknown there).
   `SignatureDoesNotMatch`, bad admin tokens). Loopback is never blocked.
   Both answer `503 SlowDown` with `Retry-After` (the admin API answers 429).
 
+### RBAC and OpenID Connect
+
+Migration 0013 adds `rbac_roles`, `rbac_permissions` (ordered per role:
+action pattern, optional bucket pattern and key prefix) and
+`rbac_bindings` (role → `access-key` / `oidc-user` / `oidc-group`
+principal). The `RbacStore` port (a supertrait of `MetadataStore`) lists
+roles and bindings with cursors and resolves the permissions of a set of
+principals in one indexed query; a bound role cannot be deleted, and
+deleting an access key removes its bindings in the same transaction.
+Built-in roles are seeded by the migration and immutable; the data-plane
+ones (`owner`, `read-write`, `read-only`) are the roles access keys carry in
+`access_keys.role`, which stays the key's primary role (no data
+migration). A unit test checks that their seeded permissions grant exactly
+what the access-key roles grant.
+
+`storage-auth::rbac` owns the vocabulary (every `S3Action` and the
+`AdminAction` groups) and evaluation. On the data plane the credential
+cache resolves a key's bindings together with its secret, and
+`Principal::allows` combines role and bindings; prefix scopes match object
+keys and the `prefix` of listings. On the admin plane a middleware maps the
+matched route to an `AdminAction` (GET → `admin:Read`, the audit log →
+`admin:ReadAudit`, mutations by area; unmapped mutations need `admin:*`)
+and checks the caller: the static token passes, an OIDC session is
+evaluated against the bindings of its user and groups plus the configured
+`group_roles`, resolved per request so changes apply immediately.
+
+OIDC sign-in (`storage-auth::oidc`, `storage-api/src/admin_auth.rs`): the
+admin listener runs the authorization code flow with PKCE as the client,
+validates the ID token against the provider's JWKS (discovery, cache,
+refetch on unknown `kid`), and hands the console a single-use code that it
+exchanges for an in-memory session token (SHA-256 hashed, bounded maps,
+`session_ttl_secs`). The whole flow and its checks are described in
+[SECURITY.md](SECURITY.md).
+
 ### Audit log
 
 `audit_events` records who did what, from where, with which outcome:
 
 | Kind | Examples | Written |
 |---|---|---|
-| Administrative actions | `access-key.create/enable/disable/delete`, `bucket.create/delete`, `bucket.versioning.put`, `bucket.cors.put/delete` | synchronously, before the response |
-| Failures and denials | `s3.auth` (bad key, bad signature, …), `s3.access` (authenticated but not allowed), `admin.auth` | counted in memory per (action, address, actor, reason) and written every 10 s as one entry with `detail.count` |
+| Administrative actions | `access-key.create/enable/disable/delete`, `bucket.create/delete`, `bucket.versioning.put`, `bucket.cors.put/delete`, `rbac.role.create/update/delete`, `rbac.binding.create/delete`, `admin.session.create` (OIDC sign-in) | synchronously, before the response |
+| Failures and denials | `s3.auth` (bad key, bad signature, …), `s3.access` (authenticated but not allowed), `admin.auth` (bad token, failed OIDC callback), `admin.access` (OIDC session without the permission) | counted in memory per (action, address, actor, reason) and written every 10 s as one entry with `detail.count` |
 
 Aggregating failures keeps the table small under credential-guessing
 traffic; the number of groups per interval is bounded (overflow lands in one
 group). Pending counts are flushed on shutdown and before every audit read.
-Actors are access keys, the admin token, the local CLI (`$SUDO_USER` /
-`$USER`) or the server itself (bootstrap key). Entries never contain secrets.
+Actors are access keys, the admin token, people signed in through OIDC
+(`oidc-user`, by user claim), the local CLI (`$SUDO_USER` / `$USER`) or the
+server itself (bootstrap key). Entries never contain secrets.
 Read them with `GET /admin/v1/audit` or `jafari-storage audit`; entries older
 than `maintenance.audit_retention_days` (90) are pruned hourly.
 
@@ -692,7 +730,9 @@ reciprocal rank. Authorization filters the buckets before the query.
 A React + TypeScript single-page app (`console/`, Vite, TanStack Router and
 Query) over the admin API, served by the admin listener under `/console/`
 from `admin.console_dir` (strict paths, SPA fallback, CSP). It only holds
-the admin token in session storage.
+the admin token or OIDC session token in session storage; with
+`[admin.oidc]` the sign-in screen offers the provider's button, and the
+Roles screen manages custom roles and bindings.
 
 ## 12. SDKs
 
