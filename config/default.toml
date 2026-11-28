@@ -286,6 +286,50 @@ level = "info"
 # pretty | json
 format = "pretty"
 
+[telemetry]
+# OpenTelemetry tracing export over OTLP: a span per S3/JTP/admin/cluster
+# request (method, route template, status, S3 operation and bucket — never
+# object keys, query strings or credentials) and per background job run,
+# W3C traceparent in and out. Off by default. Keys left unset fall back to
+# the standard OTEL_* variables, then to the OpenTelemetry defaults;
+# OTEL_SDK_DISABLED=true turns export off.
+enabled = false
+# Collector base URL; "/v1/traces" is appended for http/protobuf.
+# Default: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT (as is) or
+# OTEL_EXPORTER_OTLP_ENDPOINT, else http://localhost:4318 (4317 for grpc).
+# endpoint = "http://otel-collector:4318"
+# "http/protobuf" or "grpc". Default: OTEL_EXPORTER_OTLP_PROTOCOL, else http/protobuf.
+# protocol = "http/protobuf"
+# Default: OTEL_SERVICE_NAME, else "jafari-storage". service.instance.id is
+# cluster.node_id, service.version the server version.
+# service_name = "jafari-storage"
+# Share of new traces sampled (0.0-1.0). Parent-based: requests with a
+# traceparent follow the caller's decision. Default: OTEL_TRACES_SAMPLER /
+# OTEL_TRACES_SAMPLER_ARG, else every trace.
+# sample_ratio = 0.1
+# Export timeout. Default: OTEL_EXPORTER_OTLP_TIMEOUT, else 10 s.
+# timeout_secs = 10
+# Extra CA certificate (PEM) for an https collector (system roots are trusted).
+# ca_file = "/etc/ssl/otel-ca.pem"
+# Continue traces from a traceparent sent by S3/JTP clients (admin and
+# cluster requests always do). false: clients cannot join or force sampling.
+trust_client_context = true
+# Batch exporter: spans buffered (more are dropped), spans per export, delay
+# between exports. Defaults: OTEL_BSP_* variables, else 2048 / 512 / 5000 ms.
+# max_queue_size = 2048
+# max_export_batch_size = 512
+# scheduled_delay_ms = 5000
+
+[telemetry.headers]
+# Collector request headers / gRPC metadata. Values are secrets (redacted in
+# `jafari-storage config`): prefer JAFARI_TELEMETRY__HEADERS__<NAME> or
+# OTEL_EXPORTER_OTLP_HEADERS="authorization=Bearer%20…".
+# authorization = "Bearer …"
+
+[telemetry.resource_attributes]
+# Merged over OTEL_RESOURCE_ATTRIBUTES.
+# "deployment.environment.name" = "production"
+
 [bootstrap]
 # Owner key created on start if it does not exist (set via environment):
 #   JAFARI_BOOTSTRAP__ROOT_ACCESS_KEY / JAFARI_BOOTSTRAP__ROOT_SECRET_KEY

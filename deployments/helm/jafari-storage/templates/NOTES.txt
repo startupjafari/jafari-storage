@@ -1,0 +1,73 @@
+{{- $fullname := include "jafari-storage.fullname" . }}
+{{- $ns := .Release.Namespace }}
+{{- $secret := include "jafari-storage.secretName" . }}
+{{- $k := .Values.secrets.keys }}
+{{- $c := .Values.config | default dict }}
+Jafari Storage {{ .Chart.AppVersion }} is deployed as release "{{ .Release.Name }}" in namespace "{{ $ns }}".
+
+Mode: {{ if .Values.cluster.enabled }}cluster ({{ .Values.replicaCount }} pods sharing PostgreSQL){{ else }}standalone (1 pod, SQLite metadata){{ end }}
+
+1. Wait for the pods:
+
+   kubectl -n {{ $ns }} rollout status statefulset/{{ $fullname }}
+
+2. Reach the services from your machine:
+
+   # S3 + JTP (data plane)
+   kubectl -n {{ $ns }} port-forward svc/{{ $fullname }} 9000:{{ .Values.service.port }}
+   # admin API, /metrics, web console at {{ include "jafari-storage.adminScheme" . }}://127.0.0.1:9001/console/
+   kubectl -n {{ $ns }} port-forward svc/{{ include "jafari-storage.adminName" . }} 9001:{{ .Values.adminService.port }}
+
+   In the cluster: {{ include "jafari-storage.s3Scheme" . }}://{{ $fullname }}.{{ $ns }}.svc:{{ .Values.service.port }} (S3 clients: path-style addressing, region {{ dig "server" "region" "us-east-1" $c }}).
+{{- if .Values.ingress.enabled }}
+   Ingress: {{ range .Values.ingress.hosts }}{{ .host }} {{ end }}
+{{- end }}
+
+3. Credentials (Secret "{{ $secret }}"):
+
+   # admin bearer token (console, /admin/v1)
+   kubectl -n {{ $ns }} get secret {{ $secret }} -o jsonpath='{.data.{{ $k.adminToken }}}' | base64 -d; echo
+{{- if .Values.secrets.bootstrap.enabled }}
+   # first owner access key (created on start if it does not exist)
+   kubectl -n {{ $ns }} get secret {{ $secret }} -o jsonpath='{.data.{{ $k.rootAccessKey }}}' | base64 -d; echo
+   kubectl -n {{ $ns }} get secret {{ $secret }} -o jsonpath='{.data.{{ $k.rootSecretKey }}}' | base64 -d; echo
+{{- else }}
+   # no bootstrap key: create one inside the pod
+   kubectl -n {{ $ns }} exec -it {{ $fullname }}-0 -- jafari-storage keys create --role owner
+{{- end }}
+
+4. Check the deployment:
+
+   helm test {{ .Release.Name }} -n {{ $ns }}
+
+WARNINGS
+{{- if .Values.cluster.enabled }}
+* Every pod needs the same master key (Secret key "{{ $k.masterKey }}"). Back it
+  up outside the cluster: it seals access-key secrets and, with
+  encryption.provider=local, the encryption keys. Without it the data is
+  unreadable.
+{{- if gt (int (dig "cluster" "replicas" 2 $c)) (int .Values.replicaCount) }}
+* config.cluster.replicas ({{ dig "cluster" "replicas" 2 $c }}) exceeds replicaCount ({{ .Values.replicaCount }}):
+  blobs will stay under-replicated.
+{{- end }}
+* Node ids are the pod names: do not rename the release.
+{{- else }}
+* Standalone mode: keep replicaCount at 1 (SQLite). Scale out by switching to
+  cluster.enabled with an external PostgreSQL.
+* Back up the master key: {{ if .Values.secrets.masterKey }}it is in the Secret (key "{{ $k.masterKey }}"){{ else }}unless secrets.masterKey is set, the server keeps it in
+  {{ include "jafari-storage.dataDir" . }}/keys/master.key on the data volume{{ end }}.
+  Without it access-key secrets and locally encrypted blobs are unreadable.
+{{- end }}
+{{- if not .Values.persistence.enabled }}
+* persistence.enabled=false: data lives in an emptyDir and is LOST when the pod
+  is deleted or rescheduled. Use it for testing only.
+{{- end }}
+{{- if and (not .Values.secrets.existingSecret) .Values.secrets.generate }}
+* Generated secrets are kept across upgrades via `lookup`. Tools that render
+  without cluster access (helm template, Argo CD) regenerate them: set the
+  values explicitly or use secrets.existingSecret there.
+{{- end }}
+{{- if .Values.adminIngress.enabled }}
+* adminIngress is enabled: the admin API, /metrics and the console are
+  reachable from outside the cluster. Restrict access at the proxy.
+{{- end }}

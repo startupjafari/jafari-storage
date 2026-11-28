@@ -1,0 +1,20 @@
+{{- $pdb := .Values.podDisruptionBudget }}
+{{- $enabled := ternary (gt (int .Values.replicaCount) 1) $pdb.enabled (kindIs "invalid" $pdb.enabled) }}
+{{- if $enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "jafari-storage.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "jafari-storage.labels" . | nindent 4 }}
+spec:
+  {{- if not (kindIs "invalid" $pdb.minAvailable) }}
+  minAvailable: {{ $pdb.minAvailable }}
+  {{- else }}
+  maxUnavailable: {{ $pdb.maxUnavailable }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "jafari-storage.selectorLabels" . | nindent 6 }}
+{{- end }}

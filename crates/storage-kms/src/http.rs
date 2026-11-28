@@ -7,6 +7,7 @@
 //! * `jafari_kms_request_duration_seconds{provider, operation}`;
 //! * `jafari_kms_retries_total{provider, operation}`.
 
+use tracing::Instrument as _;
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
@@ -182,7 +183,22 @@ where
     C: Fn(reqwest::StatusCode, &str) -> Rejection,
 {
     let started = Instant::now();
-    let result = attempts(provider, operation, policy, idempotent, build, classify).await;
+    // Client span: provider and operation only (no URLs, key names or
+    // tokens); every attempt carries its trace context (after signing).
+    let span = tracing::info_span!(
+        "kms request",
+        otel.name = %format_args!("{provider} {operation}"),
+        otel.kind = "client",
+        otel.status_code = tracing::field::Empty,
+        jafari.kms.provider = provider,
+        jafari.kms.operation = operation,
+    );
+    let result = attempts(provider, operation, policy, idempotent, build, classify)
+        .instrument(span.clone())
+        .await;
+    if result.is_err() {
+        span.record("otel.status_code", "error");
+    }
     metrics::histogram!(
         "jafari_kms_request_duration_seconds",
         "provider" => provider,
@@ -216,7 +232,10 @@ where
     let mut attempt = 0;
     loop {
         attempt += 1;
-        let (retry, error) = match build().await?.send().await {
+        let request = build()
+            .await?
+            .headers(storage_telemetry::current_headers());
+        let (retry, error) = match request.send().await {
             Ok(response) => {
                 let status = response.status();
                 let body = read_body(response).await;

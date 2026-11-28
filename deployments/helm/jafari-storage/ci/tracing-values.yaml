@@ -1,0 +1,16 @@
+# Standalone node exporting traces to an OTLP collector with an auth header.
+tracing:
+  enabled: true
+  endpoint: http://otel-collector.observability.svc:4318
+  protocol: http/protobuf
+  sampleRatio: 0.25
+  maxQueueSize: 4096
+  headers:
+    authorization: Bearer example-otlp-token
+    x-scope-orgid: tenant-a
+  resourceAttributes:
+    deployment.environment.name: staging
+    service.namespace: storage
+config:
+  logging:
+    level: info,jafari::access=warn

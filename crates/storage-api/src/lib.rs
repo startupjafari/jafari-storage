@@ -9,7 +9,8 @@
 //!   administration is never reachable through the public data port;
 //! * [`serve`] — a connection loop with connection limits, header-read
 //!   timeouts (slow-loris protection), optional native TLS ([`tls`]) and
-//!   graceful shutdown.
+//!   graceful shutdown;
+//! * request spans for OpenTelemetry tracing ([`RequestTracing`]).
 
 mod admin;
 mod console;
@@ -17,6 +18,7 @@ mod data;
 mod metrics_exporter;
 mod serve;
 pub mod tls;
+mod trace;
 
 pub use admin::auth::{OidcLogin, Sessions};
 pub use admin::{AdminState, admin_router, audit_record_json, usage_json};
@@ -24,3 +26,4 @@ pub use data::{NodeInfo, data_router};
 pub use metrics_exporter::{install_metrics, metrics_handle};
 pub use serve::{ServeOptions, serve};
 pub use tls::{MinTlsVersion, TlsSettings, TlsTerminator};
+pub use trace::RequestTracing;

@@ -16,6 +16,7 @@ storage-s3.workspace = true
 storage-jtp.workspace = true
 storage-cluster.workspace = true
 storage-backends.workspace = true
+storage-telemetry.workspace = true
 uuid.workspace = true
 axum.workspace = true
 base64.workspace = true
@@ -44,3 +45,6 @@ workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+opentelemetry.workspace = true
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
+tracing-subscriber.workspace = true

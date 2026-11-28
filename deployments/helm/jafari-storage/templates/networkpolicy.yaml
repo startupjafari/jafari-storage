@@ -1,0 +1,67 @@
+{{- $np := .Values.networkPolicy }}
+{{- if $np.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "jafari-storage.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "jafari-storage.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "jafari-storage.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    {{- if not $np.egress.allowAll }}
+    - Egress
+    {{- end }}
+  ingress:
+    # S3 + JTP.
+    - ports:
+        - port: s3
+          protocol: TCP
+      {{- with $np.s3.from }}
+      from:
+        {{- tpl (toYaml .) $ | nindent 8 }}
+      {{- end }}
+    # Admin: the chart's own pods, its helm test pod and the configured peers.
+    - ports:
+        - port: admin
+          protocol: TCP
+      from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ include "jafari-storage.name" . }}
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- with $np.admin.from }}
+        {{- tpl (toYaml .) $ | nindent 8 }}
+        {{- end }}
+    {{- if .Values.cluster.enabled }}
+    # Internal cluster API: only between the chart's own pods.
+    - ports:
+        - port: cluster
+          protocol: TCP
+      from:
+        - podSelector:
+            matchLabels:
+              {{- include "jafari-storage.selectorLabels" . | nindent 14 }}
+    {{- end }}
+  {{- if not $np.egress.allowAll }}
+  egress:
+    # DNS.
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    # Other nodes of this release (cluster API).
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "jafari-storage.selectorLabels" . | nindent 14 }}
+    {{- with $np.egress.extra }}
+    {{- tpl (toYaml .) $ | nindent 4 }}
+    {{- end }}
+  {{- end }}
+{{- end }}

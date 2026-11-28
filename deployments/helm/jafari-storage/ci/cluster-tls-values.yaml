@@ -1,0 +1,68 @@
+# Cluster with chart-managed secrets (PostgreSQL URL in values, generated
+# master key and cluster secret), TLS on every listener, Vault encryption,
+# restricted egress and zones taken from pod labels.
+replicaCount: 3
+cluster:
+  enabled: true
+  zoneFromPodLabel: topology.kubernetes.io/zone
+postgresql:
+  url: postgres://jafari:example-password@postgres.db.svc:5432/jafari
+config:
+  metadata:
+    backend: postgres
+  encryption:
+    enabled: true
+    provider: vault
+    vault:
+      address: https://vault.vault.svc:8200
+      mount: transit
+      key: jafari-storage
+  governor:
+    transfer:
+      max_concurrent_uploads: 256
+  limits:
+    per_key_requests_per_second: 500
+  maintenance:
+    scrub_yield_load: 0.25
+secrets:
+  adminToken: example-admin-token-0123456789
+  vaultToken: hvs.example-token
+tls:
+  server:
+    enabled: true
+    secretName: jafari-storage-tls
+  admin:
+    enabled: true
+    secretName: jafari-storage-admin-tls
+  cluster:
+    enabled: true
+    secretName: jafari-storage-cluster-tls
+networkPolicy:
+  enabled: true
+  admin:
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: monitoring
+  egress:
+    allowAll: false
+    extra:
+      - to:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: db
+        ports:
+          - port: 5432
+            protocol: TCP
+      - to:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: vault
+        ports:
+          - port: 8200
+            protocol: TCP
+metrics:
+  serviceMonitor:
+    enabled: true
+podDisruptionBudget:
+  maxUnavailable: 1

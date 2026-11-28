@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 #[path = "config_scale.rs"]
 mod scale;
 pub use scale::{CacheConfig, ClusterConfig, PortableConfig, SearchSection};
+#[path = "config_telemetry.rs"]
+mod telemetry;
+pub use telemetry::TelemetryConfig;
 
 /// A configuration value that must never appear in logs or debug output.
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -60,6 +63,7 @@ pub struct Config {
     /// S3 storage classes accepted besides `STANDARD` and where their data
     /// lives: `"local"`, `"off"` or the name of a registered backend.
     pub storage_classes: std::collections::BTreeMap<String, String>,
+    pub telemetry: TelemetryConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -794,6 +798,7 @@ impl Default for Config {
             search: SearchSection::default(),
             portable: PortableConfig::default(),
             storage_classes: scale::default_storage_classes(),
+            telemetry: TelemetryConfig::default(),
         }
     }
 }
@@ -978,6 +983,7 @@ impl Config {
             bail!("storage.compression.block_size_kib must be 4-16384");
         }
         scale::validate(self)?;
+        self.telemetry.validate()?;
         let adaptive = &self.governor.adaptive;
         if !(adaptive.ema_alpha > 0.0 && adaptive.ema_alpha <= 1.0) {
             bail!("governor.adaptive.ema_alpha must be in (0, 1]");
@@ -1044,6 +1050,35 @@ mod tests {
         assert!(!format!("{config:?}").contains("hunter2"));
         config.metadata.backend = "mysql".into();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn telemetry_section_parses_with_redacted_headers() {
+        let config: Config = Figment::from(Serialized::defaults(Config::default()))
+            .merge(Toml::string(
+                r#"
+                [telemetry]
+                enabled = true
+                endpoint = "http://otel-collector:4318"
+                protocol = "http/protobuf"
+                sample_ratio = 0.5
+                [telemetry.headers]
+                authorization = "Bearer hunter2"
+                [telemetry.resource_attributes]
+                "deployment.environment.name" = "test"
+                "#,
+            ))
+            .extract()
+            .unwrap();
+        config.validate().unwrap();
+        assert!(config.telemetry.enabled);
+        assert!(config.telemetry.trust_client_context);
+        assert_eq!(config.telemetry.sample_ratio, Some(0.5));
+        assert_eq!(
+            config.telemetry.resource_attributes["deployment.environment.name"],
+            "test"
+        );
+        assert!(!format!("{config:?}").contains("hunter2"));
     }
 
     #[test]

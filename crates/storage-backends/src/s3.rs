@@ -232,7 +232,9 @@ impl S3Backend {
                 builder = builder.header(name, value);
             }
         }
-        Ok(builder)
+        // Trace context (not signed; a Jafari backend continues the trace,
+        // other stores ignore it).
+        Ok(builder.headers(storage_telemetry::current_headers()))
     }
 
     async fn send(

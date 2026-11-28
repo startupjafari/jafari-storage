@@ -1,0 +1,333 @@
+{{- include "jafari-storage.validate" . }}
+{{- $fullname := include "jafari-storage.fullname" . }}
+{{- $secretData := dict }}
+{{- if not .Values.secrets.existingSecret }}
+{{- $secretData = include "jafari-storage.secretData" . | fromYaml }}
+{{- end }}
+{{- $k := .Values.secrets.keys }}
+{{- $c := .Values.config | default dict }}
+{{- $backend := dig "metadata" "backend" "sqlite" $c }}
+{{- $encryption := dig "encryption" "enabled" false $c }}
+{{- $provider := dig "encryption" "provider" "local" $c }}
+{{- $shutdown := int (dig "server" "shutdown_grace_secs" 30 $c) }}
+{{- $preStop := int (.Values.preStopSleepSeconds | default 0) }}
+{{- $tlsDir := include "jafari-storage.tlsDir" . }}
+{{- $adminScheme := include "jafari-storage.adminScheme" . | upper }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $fullname }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "jafari-storage.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "jafari-storage.headlessName" . }}
+  replicas: {{ .Values.replicaCount }}
+  podManagementPolicy: {{ .Values.podManagementPolicy }}
+  {{- with .Values.updateStrategy }}
+  updateStrategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.persistence.retentionPolicy }}
+  persistentVolumeClaimRetentionPolicy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "jafari-storage.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "jafari-storage.labels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include "jafari-storage.configToml" . | sha256sum }}
+        {{- if not .Values.secrets.existingSecret }}
+        checksum/secret: {{ toYaml $secretData | sha256sum }}
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "jafari-storage.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
+      # Service links would inject variables such as JAFARI_STORAGE_SERVICE_HOST,
+      # which the server would read as (unknown) JAFARI_* configuration keys.
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.runtimeClassName }}
+      runtimeClassName: {{ . }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ ternary (add $shutdown $preStop 10) .Values.terminationGracePeriodSeconds (kindIs "invalid" .Values.terminationGracePeriodSeconds) }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with .Values.hostAliases }}
+      hostAliases:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.dnsConfig }}
+      dnsConfig:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.initContainers }}
+      initContainers:
+        {{- tpl (toYaml .) $ | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: jafari-storage
+          image: {{ include "jafari-storage.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["serve"]
+          ports:
+            - name: s3
+              containerPort: 9000
+              protocol: TCP
+            - name: admin
+              containerPort: 9001
+              protocol: TCP
+            {{- if .Values.cluster.enabled }}
+            - name: cluster
+              containerPort: 9100
+              protocol: TCP
+            {{- end }}
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: JAFARI_CONFIG
+              value: {{ include "jafari-storage.configDir" . }}/config.toml
+            # The image sets these three; repeat them so values.config wins.
+            - name: JAFARI_STORAGE__DATA_DIR
+              value: {{ include "jafari-storage.dataDir" . }}
+            {{- with dig "logging" "format" "" $c }}
+            - name: JAFARI_LOGGING__FORMAT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with dig "admin" "console_dir" "" $c }}
+            - name: JAFARI_ADMIN__CONSOLE_DIR
+              value: {{ . | quote }}
+            {{- end }}
+            # Stable node identity = pod name (standalone and cluster alike).
+            - name: JAFARI_CLUSTER__NODE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- if .Values.cluster.enabled }}
+            - name: JAFARI_CLUSTER__ENABLED
+              value: "true"
+            - name: JAFARI_CLUSTER__ADVERTISE_URL
+              value: "{{ include "jafari-storage.clusterScheme" . }}://$(POD_NAME).{{ include "jafari-storage.headlessName" . }}.$(POD_NAMESPACE).svc.{{ .Values.clusterDomain }}:9100"
+            {{- with .Values.cluster.zoneFromPodLabel }}
+            - name: JAFARI_CLUSTER__ZONE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['{{ . }}']
+            {{- end }}
+            {{- end }}
+            {{- $refs := list (list "JAFARI_ADMIN__TOKEN" $k.adminToken false) }}
+            {{- if .Values.secrets.bootstrap.enabled }}
+            {{- $refs = append $refs (list "JAFARI_BOOTSTRAP__ROOT_ACCESS_KEY" $k.rootAccessKey false) }}
+            {{- $refs = append $refs (list "JAFARI_BOOTSTRAP__ROOT_SECRET_KEY" $k.rootSecretKey false) }}
+            {{- end }}
+            {{- $refs = append $refs (list "JAFARI_SECURITY__MASTER_KEY" $k.masterKey .Values.cluster.enabled) }}
+            {{- if .Values.cluster.enabled }}
+            {{- $refs = append $refs (list "JAFARI_CLUSTER__SECRET" $k.clusterSecret true) }}
+            {{- end }}
+            {{- if eq $backend "postgres" }}
+            {{- $refs = append $refs (list "JAFARI_METADATA__POSTGRES_URL" $k.postgresUrl true) }}
+            {{- end }}
+            {{- if and $encryption (eq $provider "vault") }}
+            {{- $refs = append $refs (list "JAFARI_ENCRYPTION__VAULT__TOKEN" $k.vaultToken true) }}
+            {{- end }}
+            {{- $refs = append $refs (list "JAFARI_SEARCH__HTTP_API_KEY" $k.searchApiKey false) }}
+            {{- if .Values.tracing.enabled }}
+            {{- $refs = append $refs (list "OTEL_EXPORTER_OTLP_HEADERS" $k.otlpHeaders false) }}
+            {{- end }}
+            {{- range $refs }}
+            {{- $env := index . 0 }}
+            {{- $key := index . 1 }}
+            {{- $required := index . 2 }}
+            {{- if or $.Values.secrets.existingSecret (hasKey $secretData $key) }}
+            - name: {{ $env }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "jafari-storage.secretName" $ }}
+                  key: {{ $key }}
+                  {{- if and $.Values.secrets.existingSecret (not $required) }}
+                  optional: true
+                  {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.tracing.enabled }}
+            {{- if .Values.tracing.kubernetesAttributes }}
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: "k8s.pod.name=$(POD_NAME),k8s.pod.uid=$(POD_UID),k8s.namespace.name=$(POD_NAMESPACE),k8s.node.name=$(NODE_NAME),k8s.statefulset.name={{ $fullname }},k8s.container.name=jafari-storage"
+            {{- end }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- tpl (toYaml .) $ | nindent 12 }}
+            {{- end }}
+          {{- with .Values.extraEnvFrom }}
+          envFrom:
+            {{- tpl (toYaml .) $ | nindent 12 }}
+          {{- end }}
+          {{- if .Values.startupProbe.enabled }}
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: admin
+              scheme: {{ $adminScheme }}
+            periodSeconds: {{ .Values.startupProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.startupProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.startupProbe.failureThreshold }}
+          {{- end }}
+          {{- if .Values.livenessProbe.enabled }}
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: admin
+              scheme: {{ $adminScheme }}
+            periodSeconds: {{ .Values.livenessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.livenessProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.livenessProbe.failureThreshold }}
+          {{- end }}
+          {{- if .Values.readinessProbe.enabled }}
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: admin
+              scheme: {{ $adminScheme }}
+            periodSeconds: {{ .Values.readinessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.readinessProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.readinessProbe.failureThreshold }}
+            successThreshold: {{ .Values.readinessProbe.successThreshold }}
+          {{- end }}
+          {{- if gt $preStop 0 }}
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "{{ $preStop }}"]
+          {{- end }}
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: {{ include "jafari-storage.configDir" . }}
+              readOnly: true
+            - name: data
+              mountPath: {{ include "jafari-storage.dataDir" . }}
+            - name: tmp
+              mountPath: /tmp
+            {{- range $plane := list "server" "admin" "cluster" }}
+            {{- if (index $.Values.tls $plane).enabled }}
+            - name: tls-{{ $plane }}
+              mountPath: {{ $tlsDir }}/{{ $plane }}
+              readOnly: true
+            {{- end }}
+            {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- tpl (toYaml .) $ | nindent 12 }}
+            {{- end }}
+        {{- with .Values.sidecars }}
+        {{- tpl (toYaml .) $ | nindent 8 }}
+        {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $fullname }}
+        - name: tmp
+          emptyDir:
+            {{- with .Values.tmpVolume.medium }}
+            medium: {{ . }}
+            {{- end }}
+            {{- with .Values.tmpVolume.sizeLimit }}
+            sizeLimit: {{ . }}
+            {{- end }}
+        {{- if not .Values.persistence.enabled }}
+        - name: data
+          emptyDir:
+            {{- with .Values.persistence.emptyDir.medium }}
+            medium: {{ . }}
+            {{- end }}
+            {{- with .Values.persistence.emptyDir.sizeLimit }}
+            sizeLimit: {{ . }}
+            {{- end }}
+        {{- end }}
+        {{- range $plane := list "server" "admin" "cluster" }}
+        {{- $t := index $.Values.tls $plane }}
+        {{- if $t.enabled }}
+        - name: tls-{{ $plane }}
+          secret:
+            secretName: {{ $t.secretName }}
+            defaultMode: 0440
+        {{- end }}
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- tpl (toYaml .) $ | nindent 8 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- tpl (toYaml .) $ | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- tpl (toYaml .) $ | nindent 8 }}
+      {{- end }}
+  {{- if .Values.persistence.enabled }}
+  volumeClaimTemplates:
+    - apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: data
+        labels:
+          {{- include "jafari-storage.selectorLabels" . | nindent 10 }}
+          {{- with .Values.persistence.labels }}
+          {{- toYaml . | nindent 10 }}
+          {{- end }}
+        {{- with .Values.persistence.annotations }}
+        annotations:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+      spec:
+        accessModes:
+          {{- toYaml .Values.persistence.accessModes | nindent 10 }}
+        {{- with .Values.persistence.storageClass }}
+        storageClassName: {{ if eq . "-" }}""{{ else }}{{ . | quote }}{{ end }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.persistence.size | quote }}
+  {{- end }}

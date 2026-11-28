@@ -19,6 +19,7 @@ use storage_core::ports::{JobOutcome, JobRecord, MetadataStore};
 use storage_core::types::ObjectVersion;
 use storage_media::{MediaEngine, MediaError, MediaKind, Rendition};
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument as _;
 
 use crate::runtime::Runtime;
 
@@ -122,6 +123,18 @@ impl JobRunner {
 }
 
 async fn execute_and_record(runtime: &Runtime, engine: Option<&MediaEngine>, job: JobRecord) {
+    let span = storage_telemetry::background_span("intent job");
+    execute_and_record_in(runtime, engine, job, &span)
+        .instrument(span.clone())
+        .await;
+}
+
+async fn execute_and_record_in(
+    runtime: &Runtime,
+    engine: Option<&MediaEngine>,
+    job: JobRecord,
+    span: &tracing::Span,
+) {
     let started = std::time::Instant::now();
     let outcome = execute(runtime, engine, &job).await;
     let max_attempts = runtime.config.jobs.max_attempts.max(1);
@@ -145,6 +158,10 @@ async fn execute_and_record(runtime: &Runtime, engine: Option<&MediaEngine>, job
         JobOutcome::Failed(_) => "failed",
         JobOutcome::Retry { .. } => "retry",
     };
+    span.record("jafari.outcome", label);
+    if matches!(outcome, JobOutcome::Failed(_)) {
+        storage_telemetry::mark_error(span);
+    }
     metrics::counter!("jafari_jobs_total", "outcome" => label).increment(1);
     metrics::histogram!("jafari_job_duration_seconds").record(started.elapsed().as_secs_f64());
     match &outcome {

@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: jafari-storage
+  labels:
+    # The pod satisfies the restricted Pod Security Standard.
+    pod-security.kubernetes.io/enforce: restricted
