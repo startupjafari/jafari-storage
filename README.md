@@ -150,6 +150,23 @@ See each SDK's README in [sdks/](sdks/).
 
 ### Docker
 
+The image is published for linux/amd64 and linux/arm64 as
+`ghcr.io/startupjafari/jafari-storage` (tags `X.Y.Z` and `latest`):
+
+```bash
+docker run -d --name jafari-storage -p 9000:9000 -p 127.0.0.1:9001:9001 \
+  -v jafari-data:/var/lib/jafari/data \
+  -e JAFARI_ADMIN__LISTEN=0.0.0.0:9001 \
+  -e JAFARI_BOOTSTRAP__ADMIN_USERNAME=admin \
+  -e JAFARI_BOOTSTRAP__ADMIN_PASSWORD='choose-a-long-password' \
+  -e JAFARI_BOOTSTRAP__ROOT_ACCESS_KEY=JSROOTKEY0000000001 \
+  -e JAFARI_BOOTSTRAP__ROOT_SECRET_KEY='choose-a-40-character-secret-key-0000000' \
+  ghcr.io/startupjafari/jafari-storage:latest
+# S3 on http://localhost:9000, the console on http://127.0.0.1:9001/console/
+```
+
+Or with Compose:
+
 ```bash
 cp .env.example .env    # set real secrets
 docker compose -f deployments/compose/docker-compose.yml --env-file .env up -d
@@ -164,9 +181,12 @@ external PostgreSQL (`cluster.enabled=true`), with optional TLS
 NetworkPolicy and `helm test`:
 
 ```bash
-helm install storage deployments/helm/jafari-storage --namespace storage --create-namespace
+helm install storage oci://ghcr.io/startupjafari/charts/jafari-storage \
+  --namespace storage --create-namespace
 helm test storage -n storage
 ```
+
+(or `helm install storage deployments/helm/jafari-storage …` from a checkout).
 
 A minimal kustomize base for a single node is in
 [deployments/kubernetes](deployments/kubernetes/README.md).
