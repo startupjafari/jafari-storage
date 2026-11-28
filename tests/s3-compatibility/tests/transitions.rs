@@ -130,7 +130,12 @@ async fn run_lifecycle(
     let rt = node.runtime();
     let found = rt.metadata.get_bucket(bucket).await.unwrap().unwrap();
     rt.core
-        .run_lifecycle(&found, Utc::now() + chrono::Duration::days(days), false, 10_000)
+        .run_lifecycle(
+            &found,
+            Utc::now() + chrono::Duration::days(days),
+            false,
+            10_000,
+        )
         .await
         .unwrap()
 }
@@ -187,7 +192,8 @@ async fn transitions_move_data_to_the_class_backend() {
         c.portable.tiering_interval_secs = 0;
         c.portable.migration_interval_secs = 3600;
         c.storage_classes.insert("GLACIER".into(), "archive".into());
-        c.storage_classes.insert("DEEP_ARCHIVE".into(), "off".into());
+        c.storage_classes
+            .insert("DEEP_ARCHIVE".into(), "off".into());
     })
     .await;
     let (status, created) = admin(
@@ -297,7 +303,12 @@ async fn transitions_move_data_to_the_class_backend() {
             .id("bad")
             .status(ExpirationStatus::Enabled)
             .filter(LifecycleRuleFilter::builder().prefix("").build())
-            .transitions(Transition::builder().days(days).storage_class(class).build())
+            .transitions(
+                Transition::builder()
+                    .days(days)
+                    .storage_class(class)
+                    .build(),
+            )
             .build()
             .unwrap()
     };
@@ -339,7 +350,10 @@ async fn transitions_move_data_to_the_class_backend() {
     // 31 days ahead the current versions are due for STANDARD_IA (a local
     // class: no data moves) and the noncurrent one for GLACIER.
     let report = run_lifecycle(&node, "data", 31).await;
-    assert_eq!((report.transitioned, report.noncurrent_transitioned), (2, 1));
+    assert_eq!(
+        (report.transitioned, report.noncurrent_transitioned),
+        (2, 1)
+    );
     assert_eq!(
         class_of(&node, "data", "logs/a.bin").await,
         Some(StorageClass::StandardIa)
@@ -349,7 +363,10 @@ async fn transitions_move_data_to_the_class_backend() {
     assert_eq!(archived(&remote).await, 1);
     // 61 days ahead they continue down the waterfall to GLACIER.
     let report = run_lifecycle(&node, "data", 61).await;
-    assert_eq!((report.transitioned, report.noncurrent_transitioned), (2, 0));
+    assert_eq!(
+        (report.transitioned, report.noncurrent_transitioned),
+        (2, 0)
+    );
     assert_eq!(run_lifecycle(&node, "data", 61).await.transitioned, 0);
     for key in ["logs/a.bin", "logs/b.bin"] {
         assert_eq!(
@@ -388,7 +405,11 @@ async fn transitions_move_data_to_the_class_backend() {
 
     // The tiering worker moves their data to the backend as well.
     let report = tier(&node).await;
-    assert_eq!((report.moved, report.blobs, report.backlog), (2, 2, 0), "{report:?}");
+    assert_eq!(
+        (report.moved, report.blobs, report.backlog),
+        (2, 2, 0),
+        "{report:?}"
+    );
     assert_eq!(archived(&remote).await, 3);
     assert_eq!(local_blob_files(&node), 2, "keep/ stays local");
     let again = tier(&node).await;
@@ -396,7 +417,10 @@ async fn transitions_move_data_to_the_class_backend() {
     // Reads (and ranges) come back from the tier transparently.
     assert_eq!(get(&node, "data", "logs/a.bin", None).await, first);
     assert_eq!(get(&node, "data", "logs/b.bin", None).await, second);
-    assert_eq!(get(&node, "data", "logs/a.bin", Some(&old_version)).await, old);
+    assert_eq!(
+        get(&node, "data", "logs/a.bin", Some(&old_version)).await,
+        old
+    );
     let range = node
         .client
         .get_object()
@@ -415,7 +439,14 @@ async fn transitions_move_data_to_the_class_backend() {
 
     // Writing straight into the class moves the data too.
     let direct = payload(30_000, 5);
-    put(&node, "data", "direct.bin", &direct, Some(StorageClass::Glacier)).await;
+    put(
+        &node,
+        "data",
+        "direct.bin",
+        &direct,
+        Some(StorageClass::Glacier),
+    )
+    .await;
     assert_eq!(tier(&node).await.moved, 1);
     assert_eq!(archived(&remote).await, 4);
     assert_eq!(get(&node, "data", "direct.bin", None).await, direct);
