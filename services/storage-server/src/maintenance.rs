@@ -17,6 +17,7 @@ use storage_core::integrity::{ScrubOptions, ScrubReport};
 use storage_core::ports::{BlobStore, MetadataStore};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
+use tracing::Instrument as _;
 
 use crate::runtime::Runtime;
 
@@ -198,6 +199,9 @@ pub async fn scrub_pass(
     Ok(report)
 }
 
+/// Loops that wake every few seconds, mostly to find nothing to do.
+const POLLING_LOOPS: &[&str] = &["jobs", "outbox", "audit", "governor", "heartbeat", "gauges"];
+
 async fn every(
     period: Duration,
     shutdown: CancellationToken,
@@ -206,12 +210,21 @@ async fn every(
 ) {
     let mut ticker = tokio::time::interval(period);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Frequent polling loops get no span of their own (the work they find
+    // does, e.g. each intent job); the others get one span per run.
+    let traced = !POLLING_LOOPS.contains(&name);
     loop {
         tokio::select! {
             _ = ticker.tick() => {}
             () = shutdown.cancelled() => return,
         }
-        if let Err(err) = task().await {
+        let span = if traced {
+            storage_telemetry::background_span(name)
+        } else {
+            tracing::Span::none()
+        };
+        if let Err(err) = task().instrument(span.clone()).await {
+            storage_telemetry::mark_error(&span);
             tracing::error!(task = name, error = %err, "background task failed");
         }
     }

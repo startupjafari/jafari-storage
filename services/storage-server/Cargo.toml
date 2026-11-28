@@ -37,6 +37,7 @@ storage-kms.workspace = true
 storage-cluster.workspace = true
 storage-cache.workspace = true
 storage-backends.workspace = true
+storage-telemetry.workspace = true
 async-trait.workspace = true
 futures.workspace = true
 uuid.workspace = true
