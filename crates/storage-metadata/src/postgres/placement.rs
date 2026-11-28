@@ -10,10 +10,11 @@ use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, Row};
 use storage_core::errors::{Result, StorageError};
 use storage_core::ports::{
-    BackendRecord, BlobLocation, BlobTierRefs, ErasureBlob, ErasureLayout, LocatedBlob, Location,
-    LocationHealth, LocationState, LocationUsage, MAX_HEALTH_LOCATIONS, MigrationMode,
-    MigrationProgress, MigrationRecord, MigrationState, NodeInfo, NodeState, PlacementStore,
-    ShardCandidate, ShardLocation, TierMove, TransitionVersion, VersionBlobs, VersionHealthFacts,
+    BackendRecord, BlobLocation, BlobTierRefs, ErasureBlob, ErasureLayout, LayoutCandidate,
+    LocatedBlob, Location, LocationHealth, LocationState, LocationUsage, MAX_HEALTH_LOCATIONS,
+    MigrationMode, MigrationProgress, MigrationRecord, MigrationState, NodeInfo, NodeState,
+    PlacementStore, ShardCandidate, ShardLocation, TierMove, TransitionVersion, VersionBlobs,
+    VersionHealthFacts,
 };
 use storage_core::types::{BlobId, BlobRecord, BucketId, TenantId};
 
@@ -518,6 +519,42 @@ impl PlacementStore for PgMetadataStore {
     ) -> Result<Vec<ShardCandidate>> {
         self.ec_verify_candidates(location, verified_before, limit)
             .await
+    }
+
+    async fn layout_candidates(
+        &self,
+        after: Option<&BlobId>,
+        limit: u32,
+    ) -> Result<Vec<LayoutCandidate>> {
+        self.ec_layout_candidates(after, limit).await
+    }
+
+    async fn switch_to_shards(
+        &self,
+        blob_id: &BlobId,
+        layout: &ErasureLayout,
+    ) -> Result<Option<Vec<Location>>> {
+        self.ec_switch_to_shards(blob_id, layout).await
+    }
+
+    async fn switch_to_copies(
+        &self,
+        blob_id: &BlobId,
+        layout: &ErasureLayout,
+        min_copies: u32,
+    ) -> Result<Option<Vec<ShardLocation>>> {
+        self.ec_switch_to_copies(blob_id, layout, min_copies).await
+    }
+
+    async fn release_lease(&self, name: &str, holder: &str) -> Result<bool> {
+        write_tx!(self, |tx| {
+            let done = sqlx::query("DELETE FROM leases WHERE name = $1 AND holder = $2")
+                .bind(name)
+                .bind(holder)
+                .execute(&mut *tx)
+                .await?;
+            Ok(done.rows_affected() > 0)
+        })
     }
 
     async fn try_lease(&self, name: &str, holder: &str, ttl: std::time::Duration) -> Result<bool> {

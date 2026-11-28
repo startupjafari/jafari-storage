@@ -1,6 +1,7 @@
 //! PostgreSQL: layouts and shard locations of erasure-coded blobs
-//! (migration 0014; mirrors `sqlite/erasure.rs`). The `PlacementStore`
-//! methods in `placement.rs` delegate here.
+//! (migration 0014; mirrors `sqlite/erasure.rs`), and the layout switches
+//! of the transcoder. The `PlacementStore` methods in `placement.rs`
+//! delegate here.
 
 use std::collections::HashMap;
 
@@ -9,7 +10,8 @@ use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, Row};
 use storage_core::errors::{Result, StorageError};
 use storage_core::ports::{
-    ErasureBlob, ErasureLayout, Location, LocationState, ShardCandidate, ShardLocation,
+    ErasureBlob, ErasureLayout, LayoutCandidate, Location, LocationState, ShardCandidate,
+    ShardLocation,
 };
 use storage_core::types::{BlobId, BlobRecord};
 
@@ -289,5 +291,192 @@ impl PgMetadataStore {
                 })
             })
             .collect()
+    }
+}
+
+// ---- transcoding --------------------------------------------------------------
+
+type CandidateRow = (BlobRecord, u64, Option<ErasureLayout>, u32);
+
+fn candidate_from_row(row: &PgRow) -> Result<CandidateRow> {
+    let layout = match col::<Option<i32>>(row, "data_shards")? {
+        Some(_) => Some(layout_from_row(row)?),
+        None => None,
+    };
+    Ok((
+        blob_from_row(row)?,
+        col::<i64>(row, "blob_stored_size")?.max(0) as u64,
+        layout,
+        u32::try_from(col::<i64>(row, "node_copies")?).unwrap_or(u32::MAX),
+    ))
+}
+
+/// Candidates from their rows and the (blob, class) rows of their users
+/// (`''`: a rendition).
+fn assemble_candidates(
+    blobs: Vec<CandidateRow>,
+    users: Vec<(String, String)>,
+) -> Vec<LayoutCandidate> {
+    let mut by_blob: HashMap<String, Vec<String>> = HashMap::new();
+    for (blob, class) in users {
+        by_blob.entry(blob).or_default().push(class);
+    }
+    blobs
+        .into_iter()
+        .map(|(blob, stored_size, layout, node_copies)| {
+            let mut classes = by_blob.remove(blob.id.as_str()).unwrap_or_default();
+            let renditions = classes.iter().any(String::is_empty);
+            classes.retain(|c| !c.is_empty());
+            classes.sort();
+            classes.dedup();
+            LayoutCandidate {
+                blob,
+                stored_size,
+                layout,
+                node_copies,
+                classes,
+                renditions,
+            }
+        })
+        .collect()
+}
+
+impl PgMetadataStore {
+    pub(super) async fn ec_layout_candidates(
+        &self,
+        after: Option<&BlobId>,
+        limit: u32,
+    ) -> Result<Vec<LayoutCandidate>> {
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {}, COALESCE(b.stored_size, b.size) AS blob_stored_size, {LAYOUT_COLUMNS},
+                    (SELECT COUNT(*) FROM blob_locations l
+                      WHERE l.blob_id = b.id AND l.location LIKE 'node:%') AS node_copies
+             FROM blobs b LEFT JOIN blob_erasure e ON e.blob_id = b.id
+             WHERE b.state = 'active' AND b.id > $1 ORDER BY b.id LIMIT $2",
+            blob_columns()
+        )))
+        .bind(after.map_or("", |a| a.as_str()))
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        let blobs = rows
+            .iter()
+            .map(candidate_from_row)
+            .collect::<Result<Vec<_>>>()?;
+        if blobs.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Who uses each blob: versions (their class), multipart uploads
+        // (the upload's class) and renditions ('': written classless).
+        let ids: Vec<String> = blobs.iter().map(|(b, ..)| b.id.to_string()).collect();
+        let users = sqlx::query(
+            "SELECT s.blob_id AS blob_id, v.storage_class AS class
+               FROM version_segments s JOIN object_versions v ON v.seq = s.version_seq
+              WHERE s.blob_id = ANY($1)
+             UNION
+             SELECT p.blob_id, COALESCE(u.attributes::jsonb ->> 'storage_class', 'STANDARD')
+               FROM multipart_parts p JOIN multipart_uploads u ON u.upload_id = p.upload_id
+              WHERE p.blob_id = ANY($1)
+             UNION
+             SELECT r.blob_id, '' FROM object_variants r WHERE r.blob_id = ANY($1)",
+        )
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?
+        .iter()
+        .map(|row| Ok((col::<String>(row, "blob_id")?, col::<String>(row, "class")?)))
+        .collect::<Result<Vec<_>>>()?;
+        Ok(assemble_candidates(blobs, users))
+    }
+
+    pub(super) async fn ec_switch_to_shards(
+        &self,
+        blob_id: &BlobId,
+        layout: &ErasureLayout,
+    ) -> Result<Option<Vec<Location>>> {
+        let removed: Option<Vec<String>> = write_tx!(self, |tx| {
+            let row = sqlx::query(AssertSqlSafe(format!(
+                "SELECT {LAYOUT_COLUMNS} FROM blob_erasure e JOIN blobs b ON b.id = e.blob_id
+                 WHERE e.blob_id = $1 AND b.state = 'active'"
+            )))
+            .bind(blob_id.as_str())
+            .fetch_optional(&mut *tx)
+            .await?;
+            if row.as_ref().map(layout_from_row).transpose()? != Some(*layout) {
+                return Ok(None);
+            }
+            let complete: i64 = sqlx::query_scalar(
+                "SELECT COUNT(DISTINCT shard) FROM blob_shards
+                 WHERE blob_id = $1 AND state = 'ok' AND location LIKE 'node:%' AND shard < $2",
+            )
+            .bind(blob_id.as_str())
+            .bind(i32::from(layout.total_shards()))
+            .fetch_one(&mut *tx)
+            .await?;
+            if complete != i64::from(layout.total_shards()) {
+                return Ok(None);
+            }
+            let removed: Vec<String> = sqlx::query_scalar(
+                "DELETE FROM blob_locations WHERE blob_id = $1 AND location LIKE 'node:%'
+                 RETURNING location",
+            )
+            .bind(blob_id.as_str())
+            .fetch_all(&mut *tx)
+            .await?;
+            Ok(Some(removed))
+        })?;
+        removed
+            .map(|list| {
+                list.iter()
+                    .map(|l| Location::parse(l).ok_or_else(|| corrupt("location")))
+                    .collect::<Result<Vec<_>>>()
+            })
+            .transpose()
+    }
+
+    pub(super) async fn ec_switch_to_copies(
+        &self,
+        blob_id: &BlobId,
+        layout: &ErasureLayout,
+        min_copies: u32,
+    ) -> Result<Option<Vec<ShardLocation>>> {
+        write_tx!(self, |tx| {
+            let row = sqlx::query(AssertSqlSafe(format!(
+                "SELECT {LAYOUT_COLUMNS} FROM blob_erasure e WHERE e.blob_id = $1"
+            )))
+            .bind(blob_id.as_str())
+            .fetch_optional(&mut *tx)
+            .await?;
+            if row.as_ref().map(layout_from_row).transpose()? != Some(*layout) {
+                return Ok(None);
+            }
+            let copies: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM blob_locations
+                 WHERE blob_id = $1 AND state = 'ok' AND location LIKE 'node:%'",
+            )
+            .bind(blob_id.as_str())
+            .fetch_one(&mut *tx)
+            .await?;
+            if copies < i64::from(min_copies.max(1)) {
+                return Ok(None);
+            }
+            let shards = sqlx::query(
+                "DELETE FROM blob_shards WHERE blob_id = $1
+                 RETURNING blob_id, shard, location, state, verified_at, created_at",
+            )
+            .bind(blob_id.as_str())
+            .fetch_all(&mut *tx)
+            .await?
+            .iter()
+            .map(shard_from_row)
+            .collect::<Result<Vec<_>>>()?;
+            sqlx::query("DELETE FROM blob_erasure WHERE blob_id = $1")
+                .bind(blob_id.as_str())
+                .execute(&mut *tx)
+                .await?;
+            Ok(Some(shards))
+        })
     }
 }
