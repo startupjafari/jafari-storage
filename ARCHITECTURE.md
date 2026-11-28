@@ -38,16 +38,17 @@ processes later without changing the core.
 | `storage-core` | Domain model, invariants, **ports** (`MetadataStore`, `BlobStore`), services (`StorageCore`), listing algorithm, governor, events, intents, object graph, delivery selection | media (profile types) |
 | `storage-checksum` | S3 checksums (CRC32/CRC32C/CRC64NVME/SHA1/SHA256), BLAKE3/MD5/SHA-256 helpers | core |
 | `storage-engine` | `FsBlobStore`: streaming staged writes, atomic placement, verified reads, recovery; the framed blob format (block compression, chunked AEAD) | core, checksum |
-| `storage-kms` | Key providers for envelope encryption: local keyring (KEKs sealed by the master key), HashiCorp Vault Transit | core |
+| `storage-kms` | Key providers for envelope encryption: local keyring (KEKs sealed by the master key), HashiCorp Vault Transit | core, telemetry |
 | `storage-cache` | Smart Cache: L1 (memory, frequency admission) and L2 (disk copies of remote blobs, single-flight, pinned LRU) | core, engine |
-| `storage-backends` | S3-compatible client for external backends (AWS S3, R2, MinIO, another Jafari node) | core |
-| `storage-cluster` | Placement: rendezvous placement across zones, the signed internal API, `TieredBlobStore`, replication, rebalancing, self-healing, orphan sweeps, residency, migrations | core, engine, cache, backends, auth |
+| `storage-telemetry` | OpenTelemetry tracing: OTLP exporter (HTTP/protobuf, gRPC), parent-based sampling, W3C trace context in and out, background-job spans | — |
+| `storage-backends` | S3-compatible client for external backends (AWS S3, R2, MinIO, another Jafari node) | core, telemetry |
+| `storage-cluster` | Placement: rendezvous placement across zones, the signed internal API, `TieredBlobStore`, replication, rebalancing, self-healing, orphan sweeps, residency, migrations | core, engine, cache, backends, auth, telemetry |
 | `storage-metadata` | `SqliteMetadataStore` and `PgMetadataStore`: schema, paired migrations, transactional operations, full-text index | core |
 | `storage-auth` | SigV4 (header, presigned, `aws-chunked`), sealed secrets, credential cache, policies | core |
 | `storage-s3` | S3 routing, operation handlers, XML, error mapping | core, auth, checksum |
 | `storage-media` | Media Engine: sandboxed libvips/FFmpeg processes (prlimit, network namespace, timeouts, pixel limits), bounded image/video profiles, BlurHash/ThumbHash | — |
 | `storage-jtp` | JTP resources (relations, graph, deletion plans, intents, manifests, delivery, chunks/delta, resumable uploads, prefetch) authenticated through the S3 gateway | core, auth, s3 |
-| `storage-api` | Gateway: data/admin routers, connection loop, TLS, metrics exporter | core, auth, s3, jtp |
+| `storage-api` | Gateway: data/admin routers, connection loop, TLS, metrics exporter, request spans | core, auth, s3, jtp, telemetry |
 | `storage-server` | Config, bootstrap, recovery, maintenance loops, `jafari-storage` binary | all |
 
 Client SDKs live in `sdks/` (Rust, JavaScript, Python, Go, Kotlin, Swift);
@@ -535,6 +536,7 @@ integration point for the Intent engine, the media workers and indexing.
 ## 10. Observability
 
 * `tracing` structured logs, pretty or JSON.
+* Optional OpenTelemetry tracing (`[telemetry]`, off by default; see below).
 * Prometheus metrics on the admin port: request counts and latency per S3
   operation and status, bytes in and out, GC, integrity failures, store and
   capacity gauges, and rejected connections.
@@ -554,6 +556,48 @@ integration point for the Intent engine, the media workers and indexing.
   `jafari_cluster_verified_total`, `jafari_cluster_auth_failures_total`,
   `jafari_migration_bytes_total`, `jafari_search_indexed_total`,
   `jafari_search_queries_total` (`mode`).
+
+### Tracing (OpenTelemetry)
+
+With `telemetry.enabled`, `storage-telemetry` exports spans over OTLP
+(HTTP/protobuf or gRPC, rustls) through a bounded batch processor: spans
+beyond `max_queue_size` are dropped, never queued without limit, and an
+unreachable collector delays neither start-up nor requests. Unset keys fall
+back to the standard `OTEL_*` variables (`OTEL_EXPORTER_OTLP_ENDPOINT`,
+`…_PROTOCOL`, `…_HEADERS`, `…_TIMEOUT`, `OTEL_SERVICE_NAME`,
+`OTEL_RESOURCE_ATTRIBUTES`, `OTEL_TRACES_SAMPLER[_ARG]`, `OTEL_BSP_*`);
+`OTEL_SDK_DISABLED=true` turns export off. Buffered spans are flushed on
+shutdown.
+
+* **Requests.** Every listener (data, admin, cluster) opens one `server`
+  span per request, named `METHOD /route/{template}`; S3 requests are named
+  after their operation (`S3 PutObject`). Attributes are a fixed set:
+  `http.request.method`, `http.route`, `http.response.status_code`,
+  `jafari.listener`, `jafari.request_id`, `s3.operation`, `aws.s3.bucket`.
+  Object keys are never recorded (they can hold personal data), nor raw
+  paths, query strings (presigned signatures), headers or credentials.
+  Health checks and `/metrics` are not traced. A span ends with the
+  response head; streamed bodies continue after it.
+* **Propagation.** An incoming W3C `traceparent` continues the caller's
+  trace (admin and cluster listeners always; S3/JTP clients unless
+  `trust_client_context = false`, which also stops clients from forcing
+  sampling). Calls to other nodes (internal API), external backends, Vault
+  and the embedding server carry `traceparent`; cluster and Vault calls
+  have `client` spans of their own, so a replicated write or remote read
+  shows up as one trace across nodes.
+* **Sampling.** Parent-based: a request follows its caller's decision,
+  new traces are sampled with `sample_ratio`.
+* **Background jobs.** Every run of a maintenance loop (GC, lifecycle,
+  scrubbing, replication, verification, sweeps, migrations, re-wrapping)
+  and every intent job is a span with `jafari.job` and its outcome;
+  frequent polling loops (jobs, outbox, audit flush, governor, heartbeat,
+  gauges) are not, the work they find is.
+* **Only spans.** Log events are not exported (they may name keys);
+  instead request and job spans carry a `trace_id` field, which JSON logs
+  include under `span`, so log lines and traces can be joined. Only spans
+  of Jafari's own crates are exported, so the exporter's own HTTP/gRPC
+  client can never trace itself. The log filter (`logging.level`) does not
+  affect export.
 
 ## 11. Scale-out (Stage 5)
 

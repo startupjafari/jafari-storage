@@ -109,6 +109,7 @@ rename or remove a config key, check the chart's `values.yaml`,
 | Metadata table or query | both `storage-metadata/migrations/{sqlite,postgres}/NNNN_*.sql` and both implementations, tested on both |
 | Placement, cluster, backends | `storage-cluster` (+ `storage-backends`, `storage-cache`) |
 | Admin endpoint used by the console | `storage-api/src/admin*.rs` + `console/src` |
+| Tracing: exporter, propagation, span attributes | `storage-telemetry` (+ `storage-api/src/trace.rs` for request spans) |
 
 Migrations are append-only: never edit a migration that has been released.
 
@@ -209,6 +210,19 @@ s3 = boto3.client("s3", endpoint_url="http://127.0.0.1:9000", region_name="us-ea
                   config=Config(signature_version="s3v4", s3={"addressing_style": "path"}))
 s3.create_bucket(Bucket="dev")
 ```
+
+Tracing: a throwaway Jaeger accepts OTLP on both transports and shows the
+spans (UI on http://127.0.0.1:16686):
+
+```bash
+docker run -d --rm --name jafari-jaeger -p 4317:4317 -p 4318:4318 -p 16686:16686 jaegertracing/all-in-one:1.62.0
+JAFARI_TELEMETRY__ENABLED=true JAFARI_TELEMETRY__ENDPOINT=http://127.0.0.1:4318 \
+  cargo run -- --config config/development.toml serve     # or PROTOCOL=grpc with :4317
+```
+
+Span assertions in tests use `opentelemetry_sdk`'s `InMemorySpanExporter`
+with `storage_telemetry::Telemetry::from_provider` (see
+`crates/storage-api/src/trace.rs`).
 
 Useful while debugging: `RUST_LOG=debug,sqlx=warn` (SigV4 mismatches log
 the canonical request at debug level), `curl -s localhost:9001/metrics`, and
