@@ -16,6 +16,9 @@ upload = client.resumable("media", "clip.mov", content_type="video/quicktime")
 upload.upload(video)          # later: client.resume(upload.id, upload.part_size).upload(video)
 
 hits = client.search("quarterly budget", mode="hybrid", bucket="docs")
+page = client.search_page("budget", limit=50)        # page["next"] -> after=...
+keys = [h["key"] for h in client.search_all("budget", mode="keyword")]
+passport = client.object_health("docs", "report.pdf")  # status, lastVerified, copies
 ```
 
 Tests: `python -m unittest discover -s tests` (end-to-end with `JAFARI_ENDPOINT`, see

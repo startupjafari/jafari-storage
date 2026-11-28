@@ -3,7 +3,7 @@ import time
 import unittest
 import urllib.request
 
-from jafari_storage import Client, Profile, test_data
+from jafari_storage import Client, JafariError, Profile, test_data
 
 ENDPOINT = os.environ.get("JAFARI_ENDPOINT")
 SMALL = Profile(4096, 16384, 65536)
@@ -51,6 +51,30 @@ class EndToEnd(unittest.TestCase):
                 break
             time.sleep(0.1)
         self.assertEqual(hits[0]["key"], "a b.txt")
+
+        for name in ("p1.txt", "p2.txt", "p3.txt"):
+            c.put_object(bucket, f"pages/{name}", b"paged words", "text/plain")
+        keys = []
+        for _ in range(100):
+            keys = sorted(h["key"] for h in c.search_all("paged", bucket=bucket, mode="keyword", limit=2))
+            if len(keys) == 3:
+                break
+            time.sleep(0.1)
+        self.assertEqual(keys, ["pages/p1.txt", "pages/p2.txt", "pages/p3.txt"])
+        first = c.search_page("paged", bucket=bucket, mode="text", limit=2)
+        self.assertEqual(len(first["results"]), 2)
+        last = c.search_page("paged", bucket=bucket, mode="text", limit=2, after=first["next"])
+        self.assertEqual((len(last["results"]), last["next"]), (1, None))
+
+        self.assertTrue(c.capabilities()["features"]["objectHealth"])
+        passport = c.object_health(bucket, "a b.txt")
+        self.assertEqual(passport["status"], "healthy")
+        self.assertTrue(passport["readable"])
+        self.assertEqual(passport["segments"]["total"], 1)
+        self.assertGreaterEqual(passport["copies"]["minimum"], 1)
+        with self.assertRaises(JafariError) as missing:
+            c.object_health(bucket, "missing.txt")
+        self.assertEqual(missing.exception.status, 404)
 
 
 if __name__ == "__main__":
