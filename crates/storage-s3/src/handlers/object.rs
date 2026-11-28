@@ -10,6 +10,7 @@ use storage_core::governor::TransferClass;
 use storage_core::object::{
     CopyObjectInput, GetObjectInput, MetadataDirective, PutObjectInput, TaggingDirective,
 };
+use storage_core::restore::{RestoreObjectInput, RestoreOutcome, RestoreState};
 use storage_core::types::Tag;
 
 use super::{Call, empty_response, xml_response};
@@ -149,9 +150,49 @@ pub async fn get_object(call: Call<'_>, head: bool) -> Result<Response, S3Error>
             ),
         );
     }
+    if let Some(restore) = &head_out.restore {
+        builder = builder.header("x-amz-restore", restore_header(restore));
+    }
     Ok(builder
         .body(body.unwrap_or_else(Body::empty))
         .expect("valid response"))
+}
+
+/// `x-amz-restore`: `ongoing-request="true"`, or `ongoing-request="false",
+/// expiry-date="<HTTP date>"` once restored.
+fn restore_header(restore: &RestoreState) -> String {
+    match restore.expires_at.filter(|_| !restore.ongoing) {
+        Some(expiry) => format!(
+            "ongoing-request=\"false\", expiry-date=\"{}\"",
+            xml::http_date(expiry)
+        ),
+        None => "ongoing-request=\"true\"".to_owned(),
+    }
+}
+
+/// `RestoreObject`: 202 for a new restore, 200 when the version is
+/// already restored (its expiry is extended).
+pub async fn restore_object(call: Call<'_>, body: Body) -> Result<Response, S3Error> {
+    let payload = prepare_payload(body, call.ctx.headers(), call.auth)?;
+    let body = read_small_body(payload, call.ctx.state.config.max_xml_body).await?;
+    let request = xml::parse::<xml::RestoreRequestXml>(&body)?.into_request()?;
+    let outcome = call
+        .ctx
+        .core()
+        .restore_object(
+            call.rc,
+            RestoreObjectInput {
+                bucket: call.ctx.target.bucket().to_owned(),
+                key: call.ctx.target.key().to_owned(),
+                version_id: version_id(call.ctx.query()),
+                request,
+            },
+        )
+        .await?;
+    Ok(empty_response(match outcome {
+        RestoreOutcome::Accepted => StatusCode::ACCEPTED,
+        RestoreOutcome::AlreadyRestored => StatusCode::OK,
+    }))
 }
 
 pub async fn delete_object(call: Call<'_>) -> Result<Response, S3Error> {

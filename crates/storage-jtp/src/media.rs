@@ -376,6 +376,10 @@ pub async fn delivery(
             Some(r) => Some(r.resolve(size)?),
             None => None,
         };
+        if selection.chosen == "original" {
+            // Archived data that needs a restore first, as for S3 GetObject.
+            core.ensure_readable(&version).await?;
+        }
         let permit = state.governor.admit(TransferClass::Download).await?;
         let stream = if selection.chosen == "original" {
             core.open_version(&version, range)?

@@ -19,6 +19,9 @@ pub fn xml_bodies(data: &[u8]) {
     let _ = xml::parse::<xml::Delete>(data);
     let _ = xml::parse::<xml::CompleteMultipartUpload>(data);
     let _ = xml::parse::<xml::Tagging>(data);
+    if let Ok(document) = xml::parse::<xml::RestoreRequestXml>(data) {
+        let _ = document.into_request();
+    }
     if let Ok(document) = xml::parse::<xml::CorsConfigurationXml>(data) {
         let config = CorsConfiguration {
             rules: document
@@ -85,6 +88,7 @@ pub fn request_headers(headers: &HeaderMap) {
     let _ = headers::write_precondition(headers);
     let _ = headers::object_attributes(headers);
     let _ = headers::tagging_header(headers);
+    let _ = headers::wants_restore_status(headers);
     let _ = headers::reject_unsupported_write_headers(headers);
 }
 

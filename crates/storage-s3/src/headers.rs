@@ -111,6 +111,26 @@ pub fn object_attributes(headers: &HeaderMap) -> Result<ObjectAttributes, S3Erro
     })
 }
 
+/// `x-amz-optional-object-attributes` of the listings: whether
+/// `RestoreStatus` (the only optional attribute S3 defines) is asked for.
+pub fn wants_restore_status(headers: &HeaderMap) -> Result<bool, S3Error> {
+    let mut wanted = false;
+    for value in headers.get_all("x-amz-optional-object-attributes") {
+        let value = value
+            .to_str()
+            .map_err(|_| S3Error::invalid_argument("Invalid optional object attribute"))?;
+        for attribute in value.split(',').map(str::trim).filter(|a| !a.is_empty()) {
+            if attribute != "RestoreStatus" {
+                return Err(S3Error::invalid_argument(format!(
+                    "Invalid optional object attribute: {attribute}"
+                )));
+            }
+            wanted = true;
+        }
+    }
+    Ok(wanted)
+}
+
 /// Parse `x-amz-tagging` (URL query encoded `k1=v1&k2=v2`).
 pub fn tagging_header(headers: &HeaderMap) -> Result<Vec<Tag>, S3Error> {
     let Some(raw) = header_str(headers, "x-amz-tagging") else {
@@ -312,6 +332,25 @@ pub fn object_headers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_object_attributes() {
+        let mut headers = HeaderMap::new();
+        assert!(!wants_restore_status(&headers).unwrap());
+        headers.insert(
+            "x-amz-optional-object-attributes",
+            HeaderValue::from_static("RestoreStatus"),
+        );
+        assert!(wants_restore_status(&headers).unwrap());
+        headers.insert(
+            "x-amz-optional-object-attributes",
+            HeaderValue::from_static("RestoreStatus, Owner"),
+        );
+        assert_eq!(
+            wants_restore_status(&headers).unwrap_err().code,
+            "InvalidArgument"
+        );
+    }
 
     #[test]
     fn parses_copy_source_ranges_strictly() {
