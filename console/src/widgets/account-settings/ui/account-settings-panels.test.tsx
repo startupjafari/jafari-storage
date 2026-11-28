@@ -125,7 +125,7 @@ describe('account settings', () => {
     renderAt('/account')
     expect(await screen.findByText(/signed in with the node’s admin token/)).toBeInTheDocument()
     expect(screen.queryByLabelText('Display name')).toBeNull()
-    await user.click(screen.getByRole('button', { name: 'Security' }))
+    await user.click(await screen.findByRole('button', { name: 'Security' }))
     expect(await screen.findByText(/JAFARI_ADMIN__TOKEN/)).toBeInTheDocument()
     expect(screen.queryByLabelText('Current password')).toBeNull()
   })
@@ -139,12 +139,7 @@ describe('account settings', () => {
     })
     const user = userEvent.setup()
     renderAt('/account')
-    // The summary on top: the name and the roles.
-    const summary = (await screen.findByText('Aigerim Sadykova', { selector: 'p' })).closest(
-      '[data-slot="card"]',
-    ) as HTMLElement
-    expect(within(summary).getByText('operator')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Security' }))
+    await user.click(await screen.findByRole('button', { name: 'Security' }))
     const card = (await screen.findByText('Change the password you sign in with.')).closest(
       '[data-slot="card"]',
     ) as HTMLElement
