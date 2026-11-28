@@ -2486,7 +2486,7 @@ async fn layout_switches_are_atomic(backend: Backend) {
         .into_iter()
         .map(|l| l.location)
         .collect();
-    assert_eq!(left, [archive.clone()], "backend copies stay");
+    assert_eq!(left, std::slice::from_ref(&archive), "backend copies stay");
     assert_eq!(
         store.switch_to_shards(&shared, &layout).await.unwrap(),
         Some(vec![]),

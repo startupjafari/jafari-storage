@@ -198,6 +198,8 @@ pub struct TranscodeTotals {
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscodeSnapshot {
+    /// This node runs transcoding passes (`cluster.transcode_interval_secs`).
+    pub enabled: bool,
     /// Passes only count (dry run): `cluster.transcode_paused`.
     pub paused: bool,
     /// The sweep in progress.
@@ -217,6 +219,14 @@ pub struct TranscodeStatus {
 impl TranscodeStatus {
     pub fn snapshot(&self) -> TranscodeSnapshot {
         self.lock().clone()
+    }
+
+    /// Record how the passes are configured (before the first one runs).
+    pub fn configure(&self, enabled: bool, paused: bool) {
+        self.update(|s| {
+            s.enabled = enabled;
+            s.paused = paused;
+        });
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, TranscodeSnapshot> {
@@ -366,6 +376,7 @@ pub async fn transcode_pass(
         None
     };
     status.update(|s| {
+        s.enabled = true;
         s.paused = options.paused;
         if after.is_none() || s.current.is_none() {
             s.current = Some(Sweep {
@@ -566,25 +577,33 @@ async fn to_shards(
             eligible.len()
         )));
     }
-    let Some((len, body)) = store.local().stored(blob).await? else {
-        // The verify pass heals the copy; the next pass retries.
-        return Err(integrity(blob, "the coordinator's copy is missing"));
-    };
-    if len != c.stored_size {
+    // The source: this node's copy (needed unless every shard is in place
+    // already, as after an interrupted step).
+    let mut source = store.local().stored(blob).await?;
+    if let Some((len, _)) = &source
+        && *len != c.stored_size
+    {
         return Err(integrity(
             blob,
             format!("the local copy has {len} bytes, {} recorded", c.stored_size),
         ));
     }
-    let layout = existing.unwrap_or(ErasureLayout {
-        data_shards: data,
-        parity_shards: parity,
-        cell_size: settings.cell_size,
-        stored_size: len,
-    });
+    let layout = match existing {
+        Some(layout) => layout,
+        None => ErasureLayout {
+            data_shards: data,
+            parity_shards: parity,
+            cell_size: settings.cell_size,
+            stored_size: c.stored_size,
+        },
+    };
     erasure::check_layout(blob, &layout)?;
-    if layout.stored_size != len {
+    if layout.stored_size != c.stored_size {
         return Err(integrity(blob, "the recorded layout has another size"));
+    }
+    if existing.is_none() && source.is_none() {
+        // The verify pass heals the copy; the next pass retries.
+        return Err(integrity(blob, "the coordinator's copy is missing"));
     }
     // From here on the blob has both layouts until the switch.
     meta.put_erasure_layout(blob, &layout).await?;
@@ -625,10 +644,8 @@ async fn to_shards(
                 *zone_load.entry(n.zone.clone()).or_default() += 1;
             }
         }
-        for shard in 0..total {
-            if kept[shard].is_some() {
-                continue;
-            }
+        let lacking: Vec<usize> = (0..total).filter(|&i| kept[i].is_none()).collect();
+        for shard in lacking {
             let Some(target) = erasure::repair_target(blob, &pool, &busy, &zone_load) else {
                 break;
             };
@@ -650,6 +667,9 @@ async fn to_shards(
     }
     let mut written = 0;
     if !targets.is_empty() {
+        let Some((_, body)) = source.take() else {
+            return Err(integrity(blob, "the coordinator's copy is missing"));
+        };
         let count = targets.len() as u64;
         let results = store
             .distribute(
