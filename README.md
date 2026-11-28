@@ -29,6 +29,8 @@ delivery, delta transfer), within the limits of the hardware it runs on
   `aws-chunked` streaming with trailers), verified as the payload streams.
   Secrets are sealed with AES-256-GCM. Roles and per-key bucket scopes are
   enforced, the admin plane is separate, and secrets never reach the logs.
+  STS `AssumeRoleWithWebIdentity` trades OpenID Connect tokens for
+  temporary credentials scoped to an RBAC role.
 * **Integrity first:** streaming writes are hashed with BLAKE3, fsynced and
   atomically placed behind a journal, with crash recovery on start-up.
   Verify-on-read refuses to serve corrupted bytes, and a throttled background
@@ -194,8 +196,11 @@ and key. Every key is documented in [config/default.toml](config/default.toml).
 
 ```bash
 JAFARI_SERVER__LISTEN=0.0.0.0:9000
-JAFARI_ADMIN__TOKEN=…                      # enables /admin/v1 (break-glass once OIDC is set up)
+JAFARI_ADMIN__TOKEN=…                      # enables /admin/v1 (break-glass once accounts or OIDC are set up)
+JAFARI_BOOTSTRAP__ADMIN_USERNAME=admin     # first admin account (username + password sign-in), bound to `admin`
+JAFARI_BOOTSTRAP__ADMIN_PASSWORD=…         # 12-256 characters; or: jafari-storage admin-user create
 JAFARI_ADMIN__OIDC__ENABLED=true           # sign-in through OpenID Connect, roles from bindings ([admin.oidc])
+JAFARI_STS__ENABLED=true                   # AssumeRoleWithWebIdentity on the data plane ([sts])
 JAFARI_BOOTSTRAP__ROOT_ACCESS_KEY=…        # optional bootstrap owner key
 JAFARI_BOOTSTRAP__ROOT_SECRET_KEY=…
 JAFARI_SECURITY__MASTER_KEY=…              # base64, 32 bytes (else a key file is generated)

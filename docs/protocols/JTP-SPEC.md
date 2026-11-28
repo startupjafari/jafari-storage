@@ -273,6 +273,9 @@ Rules:
    the object stays readable through S3 `GetObject` byte for byte.
 5. Chunk existence is only revealed inside the caller's tenant, and chunks
    are only served through an object version the caller may read.
+6. Versions in a storage class that requires a restore (S3 RestoreObject,
+   `[restore] required_classes`) serve their manifest but no chunks until
+   they are restored: `403 InvalidObjectState`, as S3 `GetObject` answers.
 
 ### 9.1 JTP FastCDC v1
 
@@ -297,7 +300,10 @@ clients); `sdks/cdc-vectors.json` holds conformance vectors.
   were checked against smaller, larger and differently normalized
   profiles on representative corpora; see `docs/benchmarks.md` (delta
   transfer) for the results and when a second, negotiated profile would
-  pay off.
+  pay off. Servers export the reuse each commit achieves (Prometheus,
+  per coarse content-type family) so the profile can be re-checked on
+  production traffic; the metrics and decision thresholds are in the same
+  document.
 * Vector data: the little-endian bytes of successive SplitMix64 outputs
   from the case seed, truncated to the case length.
 

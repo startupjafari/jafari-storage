@@ -376,9 +376,13 @@ pub async fn delivery(
             Some(r) => Some(r.resolve(size)?),
             None => None,
         };
+        if selection.chosen == "original" {
+            // Archived data that needs a restore first, as for S3 GetObject.
+            core.ensure_readable(&version).await?;
+        }
         let permit = state.governor.admit(TransferClass::Download).await?;
         let stream = if selection.chosen == "original" {
-            core.open_version(&version, range)?
+            core.open_version(&version, range).await?
         } else {
             let v = rendered.iter().find(|v| v.name == selection.chosen).expect("checked above");
             core.open_variant(v, range)?

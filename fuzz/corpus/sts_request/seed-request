@@ -1,0 +1,1 @@
+Action=AssumeRoleWithWebIdentity&Version=2011-06-15&RoleArn=arn%3Ajafari%3Aiam%3A%3Aten_default%3Arole%2Fuploader&RoleSessionName=ci-run&WebIdentityToken=eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ1In0.c2ln&DurationSeconds=900

@@ -12,12 +12,14 @@
 //! 2. drops the node copies of each blob used only by versions whose
 //!    classes live on that same backend — blobs shared (deduplication,
 //!    copies) with versions of other classes, renditions or multipart
-//!    parts keep their node copies;
+//!    parts keep their node copies, and so do blobs of restored versions
+//!    (see [`crate::restore`]);
 //! 3. removes the queue row. A failure leaves the row in place with an
 //!    exponential back-off, so moves resume after restarts and outages.
 //!
 //! Reads of tiered data go through the [`TieredBlobStore`] as for any
-//! remote copy: nothing needs restoring first.
+//! remote copy; only classes configured to require a restore refuse reads
+//! of versions that are not restored (`storage_core::restore`).
 
 use std::time::Duration;
 
@@ -69,6 +71,26 @@ pub fn backoff(attempts: u32) -> Duration {
 
 fn backend_matches(name_or_id: &str, record: &BackendRecord) -> bool {
     name_or_id == record.id || name_or_id == record.name
+}
+
+/// Whether the node copies of `blob` may go once it is on `record`: only
+/// versions whose classes keep their data on that backend use it, and
+/// none of them is restored (a restore's temporary copy stays until the
+/// restore expires).
+pub(crate) async fn exclusive_to_backend(
+    store: &TieredBlobStore,
+    classes: &StorageClasses,
+    blob: &storage_core::types::BlobId,
+    record: &BackendRecord,
+) -> Result<bool> {
+    let refs = store.meta().blob_tier_refs(blob).await?;
+    Ok(!refs.other
+        && !refs.restored
+        && refs.classes.iter().all(|class| {
+            classes
+                .backend(class)
+                .is_some_and(|b| backend_matches(b, record))
+        }))
 }
 
 /// Work through the tier moves due at `now`.
@@ -174,14 +196,7 @@ async fn move_version(
         if node_copies.is_empty() {
             continue;
         }
-        let refs = meta.blob_tier_refs(blob).await?;
-        let exclusive = !refs.other
-            && refs.classes.iter().all(|class| {
-                classes
-                    .backend(class)
-                    .is_some_and(|b| backend_matches(b, &record))
-            });
-        if !exclusive {
+        if !exclusive_to_backend(store, classes, blob, &record).await? {
             report.kept_local += 1;
             continue;
         }

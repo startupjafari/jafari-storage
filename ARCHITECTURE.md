@@ -42,9 +42,9 @@ processes later without changing the core.
 | `storage-cache` | Smart Cache: L1 (memory, frequency admission) and L2 (disk copies of remote blobs, single-flight, pinned LRU) | core, engine |
 | `storage-telemetry` | OpenTelemetry tracing: OTLP exporter (HTTP/protobuf, gRPC), parent-based sampling, W3C trace context in and out, background-job spans | — |
 | `storage-backends` | S3-compatible client for external backends (AWS S3, R2, MinIO, another Jafari node) | core, telemetry |
-| `storage-cluster` | Placement: rendezvous placement across zones, the signed internal API, `TieredBlobStore`, replication and erasure coding, rebalancing, self-healing, orphan sweeps, residency, migrations, storage-class tiering | core, engine, cache, backends, auth |
+| `storage-cluster` | Placement: rendezvous placement across zones, the signed internal API, `TieredBlobStore`, replication and erasure coding, rebalancing, self-healing, orphan sweeps, residency, migrations, storage-class tiering, restores of archived objects | core, engine, cache, backends, auth |
 | `storage-metadata` | `SqliteMetadataStore` and `PgMetadataStore`: schema, paired migrations, transactional operations, full-text index | core |
-| `storage-auth` | SigV4 (header, presigned, `aws-chunked`), sealed secrets, credential cache, policies, RBAC evaluation, OpenID Connect (JWKS, ID tokens) | core |
+| `storage-auth` | SigV4 (header, presigned, `aws-chunked`), sealed secrets, credential cache (access keys and STS sessions), policies, RBAC evaluation, OpenID Connect (JWKS, ID tokens), STS (`AssumeRoleWithWebIdentity`) | core |
 | `storage-s3` | S3 routing, operation handlers, XML, error mapping | core, auth, checksum |
 | `storage-media` | Media Engine: sandboxed libvips/FFmpeg processes (prlimit, network namespace, timeouts, pixel limits), bounded image/video profiles, BlurHash/ThumbHash | — |
 | `storage-jtp` | JTP resources (relations, graph, deletion plans, intents, manifests, delivery, chunks/delta, resumable uploads, prefetch, search, health passports) authenticated through the S3 gateway | core, auth, s3 |
@@ -255,6 +255,7 @@ tenants ─┬─ users ── access_keys (sealed secret, role, bucket scope)
             blob_erasure (K, M, cell size) · blob_shards (shard per node)
             backends · migrations · search_documents (+ full-text index)
             tier_moves (queued storage-class data moves, per version)
+            object_restores (RestoreObject state, per version)
 ```
 
 * **Objects reference blobs through ordered segments.** A simple PUT has one
@@ -368,6 +369,8 @@ large, since the size of a replaced version is unknown there).
 * **Authentication:** AWS SigV4 only (header, presigned, and all three
   `aws-chunked` streaming variants). Signatures are compared in constant time;
   the clock-skew window and presign expiry are enforced; SigV2 is refused.
+  Credentials are long-term access keys or temporary credentials from the
+  STS endpoint (below), which also need their session token.
 * **Secrets at rest:** SigV4 needs the plaintext secret, so secrets are
   sealed with AES-256-GCM under a 256-bit master key, with the access key id as
   associated data. The master key comes from the environment or a 0600 file.
@@ -390,8 +393,8 @@ large, since the size of a replaced version is unknown there).
   presigned signatures, are never logged, and neither are secrets.
 * **Separation:** admin and metrics listen on a separate, loopback-by-default
   port. `/admin/v1` needs a bearer token: the static admin token
-  (break-glass, every permission) or an OpenID Connect session whose roles
-  grant the route's permission.
+  (break-glass, every permission), or an OpenID Connect or admin account
+  session whose roles grant the route's permission.
 * **Browser access:** CORS rules per bucket answer preflight requests before
   authentication and decorate responses; they never grant access. Form
   uploads authenticate with a SigV4-signed POST policy whose conditions are
@@ -416,7 +419,7 @@ large, since the size of a replaced version is unknown there).
 Migration 0013 adds `rbac_roles`, `rbac_permissions` (ordered per role:
 action pattern, optional bucket pattern and key prefix) and
 `rbac_bindings` (role → `access-key` / `oidc-user` / `oidc-group`
-principal). The `RbacStore` port (a supertrait of `MetadataStore`) lists
+principal; migration 0018 adds `admin-user`). The `RbacStore` port (a supertrait of `MetadataStore`) lists
 roles and bindings with cursors and resolves the permissions of a set of
 principals in one indexed query; a bound role cannot be deleted, and
 deleting an access key removes its bindings in the same transaction.
@@ -425,6 +428,47 @@ ones (`owner`, `read-write`, `read-only`) are the roles access keys carry in
 `access_keys.role`, which stays the key's primary role (no data
 migration). A unit test checks that their seeded permissions grant exactly
 what the access-key roles grant.
+
+### STS (temporary credentials)
+
+`[sts]` turns on `AssumeRoleWithWebIdentity` on the data-plane listener.
+The data router sends `POST /` (and `GET /?Action=…`) to
+`storage-api/src/sts.rs` instead of S3 (path-style S3 has no operation
+there; `GET /` without `Action` stays `ListBuckets`). The handler applies
+the per-address block and an STS rate limit, reads at most
+`sts.max_request_bytes`, and calls `storage-auth::sts`:
+
+```text
+form ── parse_request (Action, Version, RoleArn, RoleSessionName,
+        WebIdentityToken, DurationSeconds; Policy/PolicyArns/ProviderId refused)
+     ── parse_role_arn → RBAC role name
+     ── OidcProvider::validate_web_identity (same JWKS/discovery code as
+        the admin sign-in, built with `OidcProvider::validator`)
+     ── assumable roles: sts.subject_roles[user] ∪ sts.group_roles[groups]
+        (∪ roles bound to oidc-user/oidc-group with sts.use_bindings)
+     ── CredentialStore::issue_session → StsStore::insert_sts_session
+        (per-subject active limit checked in the same transaction)
+     ── AssumeRoleWithWebIdentityResponse XML
+```
+
+Migration 0016 adds `sts_sessions` (the `StsStore` port, a supertrait of
+`MetadataStore`): access key id (`JT` + 18 characters; long-term keys are
+`JS…`), the sealed secret, the SHA-256 of the session token, tenant, user,
+role, issuer, subject, user claim, a JSON snapshot of the groups, session
+name, created/expiry/revocation times; listed by id with cursors, indexed
+by subject + expiry, by expiry (maintenance deletes expired rows in batches
+of 1000 every 5 minutes) and by role. Revocation sets `revoked_at`.
+
+The credential cache resolves `JT…` ids from `sts_sessions` (falling back
+to access keys, so a bootstrap key with that shape keeps working). Their
+`Principal` has no access-key role and no bucket scope; its grants are the
+current permissions of the assumed role, and `Principal::session` carries
+the role ARN and the assumed-role ARN that bucket policies can name.
+`Credentials::check_session` verifies the token (constant time) and the
+expiry for every SigV4 path — header, presigned, POST policy — and so for
+JTP. Admin routes: `GET /admin/v1/sts/sessions` (`admin:Read`), `DELETE
+/admin/v1/sts/sessions/{id}` and `POST /admin/v1/sts/sessions/revoke`
+(`admin:ManageStsSessions`).
 
 `storage-auth::rbac` owns the vocabulary (every `S3Action` and the
 `AdminAction` groups) and evaluation. On the data plane the credential
@@ -435,7 +479,9 @@ matched route to an `AdminAction` (GET → `admin:Read`, the audit log →
 `admin:ReadAudit`, mutations by area; unmapped mutations need `admin:*`)
 and checks the caller: the static token passes, an OIDC session is
 evaluated against the bindings of its user and groups plus the configured
-`group_roles`, resolved per request so changes apply immediately.
+`group_roles`, an admin account session against the bindings of
+`admin-user:<username>`, resolved per request so changes apply
+immediately.
 
 OIDC sign-in (`storage-auth::oidc`, `storage-api/src/admin_auth.rs`): the
 admin listener runs the authorization code flow with PKCE as the client,
@@ -445,20 +491,49 @@ exchanges for an in-memory session token (SHA-256 hashed, bounded maps,
 `session_ttl_secs`). The whole flow and its checks are described in
 [SECURITY.md](SECURITY.md).
 
+### Admin accounts
+
+Migration 0018 adds `admin_users`: username (lowercase
+`[a-z0-9._-]{3,64}`, unique, so case-insensitive), display name, the
+argon2id PHC string of the password, created/updated/password-changed/
+last-sign-in times and a disabled flag. The `AdminUserStore` port (a
+supertrait of `MetadataStore`) creates an account together with its
+initial bindings, lists accounts with their roles by username cursor, and
+deletes an account with its bindings unless it is the last enabled one
+bound to `admin` (checked in the same transaction, SERIALIZABLE on
+PostgreSQL).
+
+```text
+POST /admin/v1/auth/login {"username","password"}
+  ── per-address block, per-username lockout (storage-auth::passwords)
+  ── get_admin_user → passwords::verify on the blocking pool
+     (unknown user: a dummy hash, same cost)
+  ── session jas_… in admin_auth::Sessions (Password variant:
+     username, expiry, password_changed_at)
+every request: Sessions → get_admin_user (exists, enabled, same
+  password_changed_at, else the session ends) → permissions_for(admin-user)
+```
+
+`storage-api/src/admin_users.rs` holds sign-in, `/admin/v1/account` (the
+signed-in identity's profile and password) and `/admin/v1/users`
+(`admin:ManageUsers`); `storage-server/src/accounts.rs` holds the bootstrap
+account and the `admin-user` CLI commands.
+
 ### Audit log
 
 `audit_events` records who did what, from where, with which outcome:
 
 | Kind | Examples | Written |
 |---|---|---|
-| Administrative actions | `access-key.create/enable/disable/delete`, `bucket.create/delete`, `bucket.versioning.put`, `bucket.cors.put/delete`, `rbac.role.create/update/delete`, `rbac.binding.create/delete`, `admin.session.create` (OIDC sign-in) | synchronously, before the response |
-| Failures and denials | `s3.auth` (bad key, bad signature, …), `s3.access` (authenticated but not allowed), `admin.auth` (bad token, failed OIDC callback), `admin.access` (OIDC session without the permission) | counted in memory per (action, address, actor, reason) and written every 10 s as one entry with `detail.count` |
+| Administrative actions | `access-key.create/enable/disable/delete`, `bucket.create/delete`, `bucket.versioning.put`, `bucket.cors.put/delete`, `rbac.role.create/update/delete`, `rbac.binding.create/delete`, `admin.session.create` (OIDC or password sign-in), `admin.user.create/update/delete/password`, `account.update`, `account.password`, `sts.session.create` (temporary credentials issued), `sts.session.revoke` | synchronously, before the response |
+| Failures and denials | `s3.auth` (bad key, bad signature, bad or expired session token, …), `s3.access` (authenticated but not allowed), `admin.auth` (bad token, failed OIDC callback, wrong password), `admin.access` (OIDC or account session without the permission), `sts.auth` (refused web identity token), `sts.access` (role not assumable) | counted in memory per (action, address, actor, reason) and written every 10 s as one entry with `detail.count` |
 
 Aggregating failures keeps the table small under credential-guessing
 traffic; the number of groups per interval is bounded (overflow lands in one
 group). Pending counts are flushed on shutdown and before every audit read.
 Actors are access keys, the admin token, people signed in through OIDC
-(`oidc-user`, by user claim), the local CLI (`$SUDO_USER` / `$USER`) or the
+(`oidc-user`, by user claim) or with an admin account (`admin-user`, by
+username), the local CLI (`$SUDO_USER` / `$USER`) or the
 server itself (bootstrap key). Entries never contain secrets.
 Read them with `GET /admin/v1/audit` or `jafari-storage audit`; entries older
 than `maintenance.audit_retention_days` (90) are pruned hourly.
@@ -523,7 +598,31 @@ copies of blobs used only by versions of classes on that backend
 (`blob_tier_refs`; shared blobs, renditions and parts keep them), respects
 residency rules per blob, and deletes the row; failures retry with
 exponential back-off. Reads of tiered blobs go through the
-`TieredBlobStore` like migrated data, so no restore step exists.
+`TieredBlobStore` like migrated data.
+
+**Restores** (`storage_core::restore`, S3 `RestoreObject`) apply to the
+archive classes `GLACIER` and `DEEP_ARCHIVE`. By default they read
+instantly like every class, and a restore request is recorded as completed
+at once (so `x-amz-restore` and `RestoreStatus` look as in S3). Classes
+listed in `[restore] required_classes` behave like S3's archive tiers: the
+data of a version (GET, CopyObject/UploadPartCopy source, JTP chunk and
+original delivery) is refused with `InvalidObjectState` unless a restore is
+valid; HEAD and listings keep working. State lives in `object_restores`
+(one row per version, cascading with it): a request atomically starts a
+restore (`ongoing`), extends a completed one, or finds one running (409).
+The restore worker (`storage-cluster::restore`, under a lease, bounded per
+pass, not throttled by the maintenance slot because a client waits) takes
+running restores in tier order (Expedited, Standard, Bulk — the tier only
+orders the queue), recalls every blob without a node copy from the class's
+backend with the Portable Objects recall path (`heal_local`: fetched
+through L2, verified, imported, recorded), and marks the restore done with
+an expiry of `Days` after completion rounded up to midnight UTC; failures
+retry with back-off. Locally kept data only flips state. Expiry is checked
+on every read, so a version is unreadable from its expiry on; the next
+pass deletes the row (compare-and-delete, so a concurrent extension wins)
+and drops the temporary node copies with the tiering rule. While a row
+exists, `blob_tier_refs` reports the blob as `restored`, so tier moves keep
+its node copies; GC never sees it (the blob is referenced).
 
 ### Integrity scrubbing
 
@@ -674,8 +773,16 @@ integration point for the Intent engine, the media workers and indexing.
 * Data at rest and transfer: `jafari_stored_bytes` (on disk, after
   compression), `jafari_keys_rewrapped_total`, `jafari_kms_requests_total`
   (`provider` = vault/aws/gcp, `operation`, `outcome`),
-  `jafari_kms_request_duration_seconds`, `jafari_kms_retries_total`, `jafari_delta_chunks_total` (`outcome` = stored/existing),
-  `jafari_delta_commits_total`.
+  `jafari_kms_request_duration_seconds`, `jafari_kms_retries_total`, `jafari_delta_chunks_total` (`outcome` = stored/existing).
+* Delta-transfer reuse, per commit, for re-tuning the CDC profile
+  (`family` = text/document/image/video/audio/archive/database/other,
+  derived from the Content-Type; see `docs/benchmarks.md`):
+  `jafari_delta_commits_total` (`family`, `update` = true when the key had
+  a current version), `jafari_delta_bytes_total` and
+  `jafari_delta_commit_chunks_total` (`kind` = reused/uploaded, `family`,
+  `update`),
+  the histograms `jafari_delta_reuse_ratio` (`family`, `update`; reused
+  share of the object's bytes) and `jafari_delta_object_bytes` (`family`).
 * Stage 5: `jafari_cache_requests_total` (`tier` = l1/l2, `outcome`),
   `jafari_remote_reads_total` / `jafari_remote_fetches_total` (`source` =
   node/backend), `jafari_replication_copies_total`,
@@ -689,7 +796,15 @@ integration point for the Intent engine, the media workers and indexing.
 * Storage-class tiers: `jafari_lifecycle_transitions_total`,
   `jafari_tier_moves_total` (`outcome` = moved/retried),
   `jafari_tier_bytes_total`, `jafari_tier_residency_skips_total`,
-  `jafari_tier_backlog`.
+  `jafari_tier_backlog`; restores `jafari_restores_requested_total`
+  (`tier`), `jafari_restores_total` (`outcome` = restored/retried/expired),
+  `jafari_restore_bytes_total`, `jafari_restore_backlog`.
+* Transcoding (durability policy changes):
+  `jafari_transcode_blobs_total` (`from`, `to` of the step),
+  `jafari_transcode_bytes_total`, `jafari_transcode_errors_total`,
+  `jafari_transcode_pending_blobs` / `jafari_transcode_pending_bytes`
+  (`from`, `to`; set after every complete sweep),
+  `jafari_transcode_blocked_blobs`.
 
 ### Tracing (OpenTelemetry)
 
@@ -826,7 +941,7 @@ cluster secret (5-minute window):
   after a grace period; copies of live blobs that need them are adopted
   instead. Backend objects without a record are removed after they were
   seen in two consecutive sweeps.
-* **Singletons.** Work only one node may do (migrations, tier moves, backend sweeps)
+* **Singletons.** Work only one node may do (migrations, tier moves, restores, backend sweeps)
   takes a lease (`leases`). GC, jobs and outbox delivery were already
   safe with several workers (atomic claims, idempotent handlers); GC
   deletes every copy of a collected blob. Start-up recovery only rolls
@@ -855,10 +970,11 @@ STANDARD_IA = "ec:4+2"           # chosen per object with x-amz-storage-class
 The policy is chosen per **S3 storage class**, because the class travels
 with every write (PutObject, UploadPart; `WriteOptions.storage_class`) at
 no extra lookup, and it is how S3 clients already pick cost against
-durability. The layout is a property of the blob, fixed when it is first
+durability. The layout is a property of the blob, chosen when it is first
 written: a deduplicated reference or a CopyObject to another class shares
-the existing blob as it is, and changing the configuration affects new
-blobs only (no transcoding of existing ones).
+the existing blob as it is. When the configuration changes, or a blob
+gains or loses users in other classes, the **transcoder** (below) brings
+existing blobs to the layout now in force, in the background.
 
 **Layout.** Erasure coding works on the **stored bytes** — after
 compression and encryption — so compression, encryption and dedup are
@@ -936,10 +1052,76 @@ shard nobody else holds is adopted if it verifies.
 than replicas, but a read touches `K` nodes instead of one, a degraded
 read decodes, and a repair reads `K` shards to rebuild one. Small blobs
 stay replicated (`erasure_min_bytes`): below a few stripes the padding
-and per-shard overhead outweigh the savings. Not done yet: transcoding
-existing blobs when a class's policy changes, and Portable Objects
-`move` keeps the shards of coded blobs (they are copied to the backend;
-recall leaves readable shards in place).
+and per-shard overhead outweigh the savings. Not done yet: Portable
+Objects `move` keeps the shards of coded blobs (they are copied to the
+backend; recall leaves readable shards in place).
+
+#### Transcoding existing blobs
+
+`transcode_pass` (its own loop every `cluster.transcode_interval_secs`,
+a maintenance slot of the governor, `transcode_batch` blobs per page,
+at most `transcode_bytes_per_pass` written) sweeps every active blob and
+compares its recorded layout with the one its users ask for:
+
+* **Which policy.** Dedup means one blob, one layout, so a blob gets the
+  **most durable** policy among the storage classes of the versions and
+  multipart uploads using it (renditions count as written without a
+  class). Policies are ordered by node losses survived (`R − 1` for `R`
+  replicas, `M` for `ec:K+M`), then by redundancy (`R` against
+  `(K+M)/K`), then replicas before erasure coding (cheaper reads) — a
+  total order, so the choice is the same on every node. With 2 replicas a
+  blob shared by `STANDARD` and `STANDARD_IA = "ec:4+2"` is coded; with 3
+  replicas it stays replicated. Blobs below `erasure_min_bytes` (stored
+  size) stay replicated, as at write time. Blobs nothing uses (waiting for
+  GC) and blobs kept only on backends are left alone; a different
+  `erasure_cell_kib` alone is not a reason to transcode.
+* **Who.** The live node ranked first among the holders of a healthy full
+  copy (it reads its own disk), else among the healthy shard holders —
+  the coordinators of replication and repair — plus a per-blob lease
+  (`transcode:<blob>`, released after the step) against nodes whose views
+  briefly disagree.
+* **Steps.** Every step writes the new layout **next to** the old one,
+  checks it, and only then switches with one conditional metadata
+  transaction; the old files are deleted after the commit, through the
+  records the transaction removed.
+
+  | From → to | Step |
+  |---|---|
+  | replicas → `ec:K+M` | stream the coordinator's copy through the encoder to `K + M` distinct nodes over zones (each receiver verifies every cell tag and records its shard); read the blob back from the shards against its BLAKE3; `switch_to_shards` drops the copy records only if every shard index has a healthy record; delete the copies |
+  | `ec:K+M` → replicas | rebuild the stored bytes from any `K` shards (cell tags checked) and give the `cluster.replicas` desired nodes a copy, each verified end to end by its receiver; `switch_to_copies` drops the layout and shard records only if that many healthy copies are recorded; delete the shards |
+  | `ec:K+M` → `ec:K'+M'` | `ec:K+M` → replicas, then replicas → `ec:K'+M'` in a later step (shard files are named by index, so two coded layouts of a blob cannot coexist; the intermediate state is the more durable one) |
+
+  Conservative by design: a step starts only with `K + M` (or
+  `replicas`) eligible nodes — otherwise it counts as blocked — and
+  switches only with the new layout complete, not just at write quorum.
+* **Crash safety.** Between the halves of a step a blob has both layouts
+  recorded (`from` = `replicas+ec:K+M` in the status). That state is a
+  normal one: reads prefer the full copies, so they never see a
+  half-written shard set; the orphan sweeps keep everything recorded;
+  erasure repair and shard self-healing leave incomplete shards of such a
+  blob to the transcoder (and never mark it damaged while copies exist);
+  start-up recovery only removes staging files. The next pass looks at
+  what is recorded and finishes the step towards the current target —
+  or goes back if the policy changed again. Shards that landed before a
+  failure are kept and reused; a shard target that died is replaced. A
+  crash after the switch leaves old files without records, which the
+  orphan sweep deletes (a full file of a coded blob, a shard of a blob
+  that is not coded). No step deletes anything the
+  new layout has not first proved it can replace.
+* **Races.** The two switches are mutually exclusive conditions on the
+  same rows (copies need every shard healthy to go; shards need enough
+  healthy copies to go), each returns exactly the records it removed, and
+  only those files are deleted — so two coordinators, a concurrent repair
+  or replication, or garbage collection cannot make both layouts vanish.
+  A read that started on the old layout and outlives the switch fails and
+  is retried by the client (as with any trimmed copy); it never returns
+  wrong bytes.
+* **Operations.** `transcode_paused = true` turns the passes into a dry
+  run that only counts. `GET /admin/v1/cluster/transcoding` shows the
+  policies in force and, per node, the pending blobs and bytes by
+  `from → to` layout of the last complete sweep and of the one in
+  progress, blocked steps and the work done; the same counts are
+  Prometheus gauges (see Observability).
 
 ### Portable Objects
 
@@ -1029,9 +1211,10 @@ search, tested for recall@10 ≥ 0.95 against exact search.
 A React + TypeScript single-page app (`console/`, Vite, TanStack Router and
 Query) over the admin API, served by the admin listener under `/console/`
 from `admin.console_dir` (strict paths, SPA fallback, CSP). It only holds
-the admin token or OIDC session token in session storage; with
-`[admin.oidc]` the sign-in screen offers the provider's button, and the
-Roles screen manages custom roles and bindings.
+the admin token or a session token in session storage; the sign-in
+screen offers what `/admin/v1/auth/config` reports (token, username and
+password, the OIDC provider's button), and the Roles screen manages custom
+roles and bindings.
 
 ## 12. SDKs
 

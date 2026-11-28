@@ -8,7 +8,8 @@
 //!   `storage_auth::rbac` for the vocabulary) and, for data-plane actions,
 //!   optionally a bucket (pattern) and a key prefix.
 //! * A **binding** grants one role to one principal: an access key, an
-//!   OpenID Connect user (by subject) or an OpenID Connect group.
+//!   OpenID Connect user (by subject), an OpenID Connect group or an admin
+//!   account (by username).
 //!
 //! This module only holds the data model and its shape limits; the action
 //! vocabulary and the evaluation live in `storage-auth`, which owns the
@@ -38,16 +39,24 @@ pub enum PrincipalKind {
     OidcUser,
     /// An OpenID Connect group (from the configured groups claim).
     OidcGroup,
+    /// An admin account signing in with username and password (by username).
+    AdminUser,
 }
 
 impl PrincipalKind {
-    pub const ALL: [PrincipalKind; 3] = [Self::AccessKey, Self::OidcUser, Self::OidcGroup];
+    pub const ALL: [PrincipalKind; 4] = [
+        Self::AccessKey,
+        Self::OidcUser,
+        Self::OidcGroup,
+        Self::AdminUser,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::AccessKey => "access-key",
             Self::OidcUser => "oidc-user",
             Self::OidcGroup => "oidc-group",
+            Self::AdminUser => "admin-user",
         }
     }
 

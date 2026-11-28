@@ -38,6 +38,7 @@ pub fn data_router(s3: Arc<S3State>, node: Arc<NodeInfo>) -> Router {
         node,
     };
     let jtp = Router::new()
+        .route("/", any(root))
         .route("/jtp/v1/capabilities", get(capabilities))
         .route(
             "/jtp/v1/health",
@@ -50,6 +51,17 @@ pub fn data_router(s3: Arc<S3State>, node: Arc<NodeInfo>) -> Router {
         .layer(middleware::from_fn_with_state(s3, virtual_hosted))
         .layer(middleware::from_fn(access_log))
         .layer(middleware::from_fn(catch_panic))
+}
+
+/// `/` is S3 (`ListBuckets`), except for STS requests when the STS
+/// endpoint is enabled (see [`crate::sts::is_sts_request`]).
+async fn root(State(state): State<DataState>, request: Request) -> Response {
+    if let Some(sts) = &state.s3.sts
+        && crate::sts::is_sts_request(&request)
+    {
+        return crate::sts::handle(&state.s3, sts, request).await;
+    }
+    storage_s3::handle(State(state.s3.clone()), request).await
 }
 
 /// Virtual-hosted-style requests (`bucket.<domain>/key`) address a bucket

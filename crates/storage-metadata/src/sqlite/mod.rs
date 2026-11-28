@@ -1,11 +1,14 @@
 //! SQLite implementation of the metadata store.
 
+mod admin_users;
 mod erasure;
 mod journal;
 mod placement;
 mod rbac;
+mod restore;
 mod rows;
 mod search;
+mod sts;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

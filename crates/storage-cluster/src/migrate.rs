@@ -216,7 +216,7 @@ async fn place_blob(
 
 /// The blob is erasure-coded and at least `K` of its shards are healthy.
 /// (`move` keeps such shards: dropping them would strand the layout.)
-async fn shards_readable(
+pub(crate) async fn shards_readable(
     store: &TieredBlobStore,
     blob: &storage_core::types::BlobId,
 ) -> Result<bool> {

@@ -11,21 +11,27 @@
 //!   evaluation of role bindings.
 //! * [`oidc`] — OpenID Connect: discovery, JWKS caching, the authorization
 //!   code exchange and ID token validation for the admin plane.
+//! * [`sts`] — `AssumeRoleWithWebIdentity` on the data plane: request
+//!   parsing, role checks and temporary credentials.
 //! * [`bucket_policy`] — bucket policy documents (IAM subset) and their evaluation.
 //! * [`post_policy`] — POST policy documents of browser form uploads.
 //! * [`throttle`] — per-key rate limiting and failed-authentication throttling.
+//! * [`passwords`] — admin account passwords: policy, argon2id hashing and
+//!   the per-username sign-in lockout.
 //!
-//! No cryptographic primitive is implemented here; HMAC-SHA256, SHA-256 and
-//! AES-GCM come from the RustCrypto project.
+//! No cryptographic primitive is implemented here; HMAC-SHA256, SHA-256,
+//! AES-GCM and Argon2 come from the RustCrypto project.
 
 pub mod bucket_policy;
 pub mod credentials;
 pub mod oidc;
+pub mod passwords;
 pub mod policy;
 pub mod post_policy;
 pub mod rbac;
 pub mod secrets;
 pub mod sigv4;
+pub mod sts;
 pub mod throttle;
 
 pub use credentials::{CredentialStore, Credentials};

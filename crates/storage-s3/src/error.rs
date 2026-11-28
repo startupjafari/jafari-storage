@@ -181,6 +181,15 @@ impl From<StorageError> for S3Error {
                 "InvalidStorageClass",
                 "The storage class you specified is not valid",
             ),
+            E::InvalidObjectState { storage_class, .. } => {
+                Self::new(StatusCode::FORBIDDEN, "InvalidObjectState", msg)
+                    .field("StorageClass", storage_class)
+            }
+            E::RestoreAlreadyInProgress => Self::new(
+                StatusCode::CONFLICT,
+                "RestoreAlreadyInProgress",
+                "Object restore is already in progress",
+            ),
             E::EntityTooLarge { max } => Self::new(StatusCode::BAD_REQUEST, "EntityTooLarge", msg)
                 .field("MaxSizeAllowed", max.to_string()),
             E::EntityTooSmall => Self::new(StatusCode::BAD_REQUEST, "EntityTooSmall", msg),
@@ -270,6 +279,16 @@ impl From<AuthError> for S3Error {
             AuthError::MissingContentSha256 => Self::invalid_request(msg),
             AuthError::InvalidContentSha256 => Self::invalid_argument(msg),
             AuthError::AccessDenied(_) => Self::access_denied(msg),
+            AuthError::InvalidToken => Self::new(
+                StatusCode::BAD_REQUEST,
+                "InvalidToken",
+                "The provided token is malformed or otherwise invalid.",
+            ),
+            AuthError::ExpiredToken => Self::new(
+                StatusCode::BAD_REQUEST,
+                "ExpiredToken",
+                "The provided token has expired.",
+            ),
         }
     }
 }

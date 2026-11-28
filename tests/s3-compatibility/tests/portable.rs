@@ -402,4 +402,12 @@ async fn l1_serves_hot_small_objects() {
     let (_, cluster) = admin(&node, "GET", "/admin/v1/cluster", None).await;
     assert_eq!(cluster["enabled"], false);
     assert_eq!(cluster["nodes"][0]["live"], true);
+    // Transcoding only runs in a cluster; standalone it reports the
+    // (replicated) policy and no work.
+    let (status, transcoding) = admin(&node, "GET", "/admin/v1/cluster/transcoding", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(transcoding["cluster"], false);
+    assert_eq!(transcoding["policies"]["default"], "replicas");
+    assert_eq!(transcoding["status"]["enabled"], false);
+    assert_eq!(transcoding["status"]["totals"]["toShards"], 0);
 }

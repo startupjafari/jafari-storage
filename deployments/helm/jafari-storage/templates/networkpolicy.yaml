@@ -17,12 +17,17 @@ spec:
     - Egress
     {{- end }}
   ingress:
-    # S3 + JTP.
+    # S3 + JTP: anyone, or the chart's own pods, its helm test pod and the
+    # configured peers.
     - ports:
         - port: s3
           protocol: TCP
       {{- with $np.s3.from }}
       from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ include "jafari-storage.name" $ }}
+              app.kubernetes.io/instance: {{ $.Release.Name }}
         {{- tpl (toYaml .) $ | nindent 8 }}
       {{- end }}
     # Admin: the chart's own pods, its helm test pod and the configured peers.

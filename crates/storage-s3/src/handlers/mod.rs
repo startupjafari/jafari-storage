@@ -197,6 +197,7 @@ async fn execute(
         Operation::CompleteMultipartUpload => multipart::complete(call, body).await,
         Operation::AbortMultipartUpload => multipart::abort(call).await,
         Operation::ListParts => multipart::list_parts(call).await,
+        Operation::RestoreObject => object::restore_object(call, body).await,
     }
 }
 

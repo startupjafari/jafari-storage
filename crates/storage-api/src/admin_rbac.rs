@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::json;
 use storage_auth::S3Action;
 use storage_auth::rbac::{AdminAction, COMMON_PATTERNS, validate_permissions};
+use storage_core::admin_users::normalize_username;
 use storage_core::audit::{AuditEvent, actions};
 use storage_core::rbac::{
     BindingCreated, BindingFilter, Permission, PrincipalKind, PrincipalRef, RoleBinding,
@@ -292,8 +293,21 @@ struct BindingParams {
 }
 
 fn principal_kind(raw: &str) -> Result<PrincipalKind, Response> {
-    PrincipalKind::parse(raw)
-        .ok_or_else(|| bad_request("principalKind must be access-key, oidc-user or oidc-group"))
+    PrincipalKind::parse(raw).ok_or_else(|| {
+        bad_request("principalKind must be access-key, oidc-user, oidc-group or admin-user")
+    })
+}
+
+/// Admin accounts are named case-insensitively: bindings use the
+/// normalized (lowercase) username.
+fn principal_id(kind: Option<PrincipalKind>, raw: &str) -> String {
+    let raw = raw.trim();
+    match kind {
+        Some(PrincipalKind::AdminUser) => {
+            normalize_username(raw).unwrap_or_else(|_| raw.to_owned())
+        }
+        _ => raw.to_owned(),
+    }
 }
 
 async fn list_bindings(
@@ -309,7 +323,10 @@ async fn list_bindings(
     let filter = BindingFilter {
         role: params.role.filter(|r| !r.is_empty()),
         principal_kind: kind,
-        principal_id: params.principal_id.filter(|p| !p.is_empty()),
+        principal_id: params
+            .principal_id
+            .filter(|p| !p.is_empty())
+            .map(|p| principal_id(kind, &p)),
         after_id: params.after.unwrap_or(0),
         limit,
     };
@@ -342,7 +359,7 @@ async fn create_binding(
         Ok(kind) => kind,
         Err(response) => return response,
     };
-    let principal = PrincipalRef::new(kind, body.principal_id.trim());
+    let principal = PrincipalRef::new(kind, principal_id(Some(kind), &body.principal_id));
     if let Err(e) = principal.validate() {
         return bad_request(e.to_string());
     }
@@ -352,6 +369,22 @@ async fn create_binding(
             Ok(Some(_)) => {}
             Ok(None) => {
                 return error(StatusCode::NOT_FOUND, "NoSuchKey", "access key not found");
+            }
+            Err(e) => return internal(e),
+        }
+    }
+    if kind == PrincipalKind::AdminUser {
+        if let Err(e) = normalize_username(&principal.id) {
+            return bad_request(e.to_string());
+        }
+        match meta.get_admin_user(&principal.id).await {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return error(
+                    StatusCode::NOT_FOUND,
+                    "NoSuchUser",
+                    "admin account not found",
+                );
             }
             Err(e) => return internal(e),
         }

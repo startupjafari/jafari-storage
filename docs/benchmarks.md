@@ -223,4 +223,77 @@ concentrated in workloads not yet measured in production, every SDK and
 the vectors would need a second profile, chunks of the two profiles never
 deduplicate against each other, and the 10 000-chunk limit would have to
 grow for large objects. Revisit with production upload statistics
-(content types, sizes, edit patterns).
+(content types, sizes, edit patterns): the server exports them, see
+below.
+
+### Re-checking the profile with production statistics
+
+The server measures what delta transfer actually achieves, per commit
+(`POST /jtp/v1/delta/commit`), so the decision above can be re-checked on
+real traffic without logging object contents or names. Labels are
+bounded: `family` is a coarse class of the commit's `Content-Type`
+(`text`, `document`, `image`, `video`, `audio`, `archive`, `database`,
+`other`), `update` is `true` when the key already had a current version
+(a re-upload, where reuse is expected) and `false` for new keys.
+
+| Metric | Meaning |
+|---|---|
+| `jafari_delta_commits_total{family,update}` | delta commits |
+| `jafari_delta_bytes_total{kind,family,update}` | bytes of committed objects; `kind="reused"`: chunks the tenant already had (referenced before the commit, or repeated within the object), `kind="uploaded"`: chunks uploaded for this commit |
+| `jafari_delta_commit_chunks_total{kind,family,update}` | the same in chunks (mean chunk size = bytes / chunks) |
+| `jafari_delta_reuse_ratio{family,update}` | histogram of each commit's reused share of its bytes (buckets 0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99, 1) |
+| `jafari_delta_object_bytes{family}` | histogram of committed object sizes (64 KiB … 64 GiB, ×4 steps) |
+
+"Uploaded" counts chunks that nothing referenced at commit time; a chunk
+left over from an abandoned upload within the GC grace period counts as
+uploaded too, so the transfer share is slightly overstated, never
+understated. The HTTP and manifest overhead of the harness is not
+included.
+
+Queries (over 30 days; use the same window everywhere):
+
+```promql
+# Transfer of re-uploads per family (the harness's "Transfer" column, % of a full upload)
+sum by (family) (increase(jafari_delta_bytes_total{kind="uploaded",update="true"}[30d]))
+  / sum by (family) (increase(jafari_delta_bytes_total{update="true"}[30d]))
+
+# Where the uploaded bytes of re-uploads go (share per family)
+sum by (family) (increase(jafari_delta_bytes_total{kind="uploaded",update="true"}[30d]))
+  / ignoring(family) group_left
+  sum(increase(jafari_delta_bytes_total{kind="uploaded",update="true"}[30d]))
+
+# Median and 10th percentile reuse of re-uploads per family
+histogram_quantile(0.5, sum by (family, le) (increase(jafari_delta_reuse_ratio_bucket{update="true"}[30d])))
+histogram_quantile(0.1, sum by (family, le) (increase(jafari_delta_reuse_ratio_bucket{update="true"}[30d])))
+
+# Object sizes per family (p95), against the 10 000-chunk limit of a smaller profile
+histogram_quantile(0.95, sum by (family, le) (increase(jafari_delta_object_bytes_bucket[30d])))
+
+# Mean chunk size actually seen (v1 aims at ~1 MiB)
+sum(increase(jafari_delta_bytes_total[30d])) / sum(increase(jafari_delta_commit_chunks_total[30d]))
+```
+
+What would justify the negotiated `jtp-fastcdc-v2-small` profile
+(64 KiB / 256 KiB / 1 MiB) — all of these, sustained over a month of
+traffic with at least a few thousand re-uploads:
+
+1. **The families it helps carry the cost.** `text`, `document` and
+   `database` together account for **≥ 25 %** of the uploaded bytes of
+   re-uploads (second query). Below that, a 2–4× gain on them saves less
+   than ~15 % of delta upload traffic, which does not pay for a second
+   profile in six SDKs and the conformance vectors.
+2. **v1 falls short on them.** Their transfer share for re-uploads stays
+   **above ~30 %** (first query) and their median reuse ratio **below
+   0.7**: small scattered edits, the pattern where the corpora showed
+   v1 transferring 80–100 % and the small profile 38–81 % (`text-edits`,
+   `sqlite-pages`). A median reuse
+   above 0.9 means the edits are appends or local, and v1 is already
+   right.
+3. **Their objects fit the smaller chunks.** Their p95 object size is
+   **below ~2.5 GiB**, so a 256 KiB average stays within 10 000 chunks per
+   commit (otherwise the limit has to grow first).
+
+If `image`, `video`, `audio` or `archive` dominate, or re-uploads already
+reuse ≥ 90 % in the families above, v1 stays. Before switching, replay a
+sample of the affected content types through
+`benchmarks/cdc/` (`cdc_profiles`) to confirm the gain on real files.

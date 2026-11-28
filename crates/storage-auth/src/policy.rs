@@ -42,11 +42,12 @@ pub enum S3Action {
     DeleteObjectTagging,
     AbortMultipartUpload,
     ListMultipartUploadParts,
+    RestoreObject,
 }
 
 impl S3Action {
     /// Every action, in vocabulary order.
-    pub const ALL: [S3Action; 26] = [
+    pub const ALL: [S3Action; 27] = [
         Self::ListAllMyBuckets,
         Self::CreateBucket,
         Self::DeleteBucket,
@@ -73,6 +74,7 @@ impl S3Action {
         Self::DeleteObjectTagging,
         Self::AbortMultipartUpload,
         Self::ListMultipartUploadParts,
+        Self::RestoreObject,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -103,6 +105,7 @@ impl S3Action {
             Self::DeleteObjectTagging => "s3:DeleteObjectTagging",
             Self::AbortMultipartUpload => "s3:AbortMultipartUpload",
             Self::ListMultipartUploadParts => "s3:ListMultipartUploadParts",
+            Self::RestoreObject => "s3:RestoreObject",
         }
     }
 
@@ -164,6 +167,7 @@ impl S3Action {
                 | Self::DeleteObjectTagging
                 | Self::AbortMultipartUpload
                 | Self::ListMultipartUploadParts
+                | Self::RestoreObject
         )
     }
 }
@@ -174,18 +178,48 @@ pub struct Principal {
     pub access_key_id: String,
     pub tenant_id: TenantId,
     pub user_id: UserId,
-    /// The key's own role (`access_keys.role`), always granted.
-    pub role: Role,
+    /// The key's own role (`access_keys.role`), always granted. `None` for
+    /// temporary credentials, which act with their assumed role only.
+    pub role: Option<Role>,
     pub bucket_scope: Option<Vec<String>>,
-    /// Further permissions from role bindings of the key (RBAC).
+    /// Further permissions: role bindings of the key (RBAC), or the
+    /// assumed role of temporary credentials.
     pub grants: Arc<Grants>,
+    /// Set for temporary credentials issued by the STS endpoint.
+    pub session: Option<Arc<AssumedRole>>,
+}
+
+/// Who temporary credentials act for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssumedRole {
+    /// The RBAC role.
+    pub role: String,
+    /// `arn:jafari:iam::<tenant>:role/<role>` (bucket policy principal and
+    /// `aws:PrincipalArn`).
+    pub role_arn: String,
+    /// `arn:jafari:sts::<tenant>:assumed-role/<role>/<session name>`.
+    pub arn: String,
+    /// `iss` and `sub` of the web identity token.
+    pub issuer: String,
+    pub subject: String,
+    pub session_name: String,
 }
 
 impl Principal {
     /// Whether the key's role or one of its bound roles grants `action` on
     /// `target` (bucket scope and bucket policies are checked separately).
     pub fn allows(&self, action: S3Action, target: S3Target<'_>) -> bool {
-        role_allows(self.role, action) || self.grants.allows_s3(action, target)
+        self.role.is_some_and(|role| role_allows(role, action))
+            || self.grants.allows_s3(action, target)
+    }
+
+    /// The role named in denials.
+    fn role_name(&self) -> &str {
+        match (&self.session, self.role) {
+            (Some(session), _) => &session.role,
+            (None, Some(role)) => role.as_str(),
+            (None, None) => "-",
+        }
     }
 }
 
@@ -221,7 +255,7 @@ pub fn authorize(
     ) {
         return Err(format!(
             "role '{}' does not grant {}",
-            principal.role.as_str(),
+            principal.role_name(),
             action.as_str()
         ));
     }
@@ -237,9 +271,10 @@ mod tests {
             access_key_id: "JS".into(),
             tenant_id: TenantId::from_raw("ten"),
             user_id: UserId::from_raw("usr"),
-            role,
+            role: Some(role),
             bucket_scope: scope.map(|s| s.into_iter().map(String::from).collect()),
             grants: Arc::default(),
+            session: None,
         }
     }
 
@@ -253,6 +288,10 @@ mod tests {
         assert!(authorize(&rw, S3Action::DeleteBucket, Some("b"), None).is_err());
         let owner = principal(Role::Owner, None);
         assert!(authorize(&owner, S3Action::DeleteBucket, Some("b"), None).is_ok());
+        // A restore changes state: writers may, readers may not.
+        assert!(authorize(&rw, S3Action::RestoreObject, Some("b"), Some("k")).is_ok());
+        assert!(authorize(&ro, S3Action::RestoreObject, Some("b"), Some("k")).is_err());
+        assert!(S3Action::RestoreObject.is_object_level());
     }
 
     #[test]

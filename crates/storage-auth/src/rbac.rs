@@ -53,10 +53,16 @@ pub enum AdminAction {
     ManageCluster,
     /// Lifecycle runs and reconciliation.
     RunMaintenance,
+    /// Revoke temporary credentials (STS sessions).
+    ManageStsSessions,
+    /// Create, change, disable and delete admin accounts and set their
+    /// passwords. Roles are still granted through bindings
+    /// (`ManageRoles`).
+    ManageUsers,
 }
 
 impl AdminAction {
-    pub const ALL: [AdminAction; 9] = [
+    pub const ALL: [AdminAction; 11] = [
         Self::Read,
         Self::ReadAudit,
         Self::ManageAccessKeys,
@@ -66,6 +72,8 @@ impl AdminAction {
         Self::ManageEncryption,
         Self::ManageCluster,
         Self::RunMaintenance,
+        Self::ManageStsSessions,
+        Self::ManageUsers,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -79,6 +87,8 @@ impl AdminAction {
             Self::ManageEncryption => "admin:ManageEncryption",
             Self::ManageCluster => "admin:ManageCluster",
             Self::RunMaintenance => "admin:RunMaintenance",
+            Self::ManageStsSessions => "admin:ManageStsSessions",
+            Self::ManageUsers => "admin:ManageUsers",
         }
     }
 }
@@ -294,8 +304,8 @@ mod tests {
         Grants::from_rows(perms.iter().map(|p| ("r".to_owned(), p.clone())).collect())
     }
 
-    /// The seeded built-in roles (migration 0013), checked against the
-    /// access-key roles they stand for.
+    /// The seeded built-in roles (migrations 0013 and 0018), checked
+    /// against the access-key roles they stand for.
     fn builtin(role: Role) -> Vec<Permission> {
         let names: &[&str] = match role {
             Role::Owner => &["s3:*"],
@@ -308,6 +318,7 @@ mod tests {
                 "s3:DeleteObjectVersion",
                 "s3:DeleteObjectTagging",
                 "s3:AbortMultipartUpload",
+                "s3:RestoreObject",
             ],
             Role::ReadOnly => &["s3:Get*", "s3:List*"],
         };

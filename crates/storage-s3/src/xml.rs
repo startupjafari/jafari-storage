@@ -175,6 +175,58 @@ pub struct TagXml {
     pub value: String,
 }
 
+/// `RestoreObject` body.
+#[derive(Debug, serde::Deserialize)]
+pub struct RestoreRequestXml {
+    #[serde(rename = "Days")]
+    pub days: Option<i64>,
+    #[serde(rename = "GlacierJobParameters")]
+    pub glacier_job_parameters: Option<GlacierJobParametersXml>,
+    /// Only `SELECT` exists (restore with an S3 Select query).
+    #[serde(rename = "Type")]
+    pub kind: Option<String>,
+    /// The tier of a `SELECT` request.
+    #[serde(rename = "Tier")]
+    pub tier: Option<String>,
+    #[serde(rename = "SelectParameters")]
+    pub select_parameters: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "OutputLocation")]
+    pub output_location: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct GlacierJobParametersXml {
+    #[serde(rename = "Tier")]
+    pub tier: Option<String>,
+}
+
+impl RestoreRequestXml {
+    /// Validate: `Days` 1..=36500, tier `Expedited` / `Standard` (default)
+    /// / `Bulk`. Select restores are not implemented.
+    pub fn into_request(self) -> Result<storage_core::restore::RestoreRequest, S3Error> {
+        match self.kind.as_deref() {
+            None => {}
+            Some("SELECT") => return Err(S3Error::not_implemented("RestoreObject of type SELECT")),
+            Some(_) => {
+                return Err(S3Error::malformed_xml(
+                    "The XML you provided was not well-formed or did not validate against our published schema.",
+                ));
+            }
+        }
+        if self.select_parameters.is_some() || self.output_location.is_some() {
+            return Err(S3Error::not_implemented("RestoreObject of type SELECT"));
+        }
+        let tier = self
+            .glacier_job_parameters
+            .and_then(|p| p.tier)
+            .or(self.tier);
+        Ok(storage_core::restore::RestoreRequest::new(
+            self.days,
+            tier.as_deref(),
+        )?)
+    }
+}
+
 /// `PutBucketCors` body. Repeated elements may interleave (S3 accepts any
 /// order), hence the `overlapped-lists` feature of quick-xml.
 #[derive(Debug, serde::Deserialize)]
@@ -323,6 +375,71 @@ mod tests {
         assert_eq!(doc.objects.len(), 2);
         assert_eq!(doc.quiet, Some(true));
         assert_eq!(doc.objects[1].version_id.as_deref(), Some("v1"));
+    }
+
+    fn restore(body: &str) -> Result<storage_core::restore::RestoreRequest, S3Error> {
+        parse::<RestoreRequestXml>(body.as_bytes())?.into_request()
+    }
+
+    #[test]
+    fn parses_and_validates_restore_requests() {
+        use storage_core::restore::RestoreTier;
+        let request = restore(
+            r#"<RestoreRequest xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Days>7</Days>
+               <GlacierJobParameters><Tier>Bulk</Tier></GlacierJobParameters></RestoreRequest>"#,
+        )
+        .unwrap();
+        assert_eq!((request.days, request.tier), (7, RestoreTier::Bulk));
+        let request = restore("<RestoreRequest><Days>1</Days></RestoreRequest>").unwrap();
+        assert_eq!(request.tier, RestoreTier::Standard);
+        // Unknown elements are ignored, like S3's optional ones.
+        let request = restore(
+            "<RestoreRequest><Days>36500</Days><Description>x</Description>\
+             <Tier>Expedited</Tier></RestoreRequest>",
+        )
+        .unwrap();
+        assert_eq!(
+            (request.days, request.tier),
+            (36_500, RestoreTier::Expedited)
+        );
+
+        let code = |body: &str| restore(body).unwrap_err().code;
+        for days in ["0", "-3", "36501"] {
+            assert_eq!(
+                code(&format!(
+                    "<RestoreRequest><Days>{days}</Days></RestoreRequest>"
+                )),
+                "InvalidArgument",
+                "{days}"
+            );
+        }
+        for malformed in [
+            "<RestoreRequest/>",
+            "<RestoreRequest><Days>seven</Days></RestoreRequest>",
+            "<RestoreRequest><Days>99999999999999999999999</Days></RestoreRequest>",
+            "<RestoreRequest><Days>1</Days><GlacierJobParameters><Tier>Fast</Tier>\
+             </GlacierJobParameters></RestoreRequest>",
+            "<RestoreRequest><Days>1</Days><Type>INVENTORY</Type></RestoreRequest>",
+            "",
+            "<RestoreRequest><Days>1</Days>",
+        ] {
+            assert_eq!(code(malformed), "MalformedXML", "{malformed}");
+        }
+        assert_eq!(
+            code(
+                "<RestoreRequest><Type>SELECT</Type><Tier>Standard</Tier>\
+                 <SelectParameters><Expression>SELECT 1</Expression></SelectParameters>\
+                 </RestoreRequest>"
+            ),
+            "NotImplemented"
+        );
+        assert_eq!(
+            code(
+                "<RestoreRequest><Days>1</Days><OutputLocation><S3><BucketName>b</BucketName>\
+                 </S3></OutputLocation></RestoreRequest>"
+            ),
+            "NotImplemented"
+        );
     }
 
     #[test]

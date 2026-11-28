@@ -48,6 +48,30 @@ pub fn generate_access_key_id() -> Result<String> {
     Ok(format!("JS{}", random_string(KEY_ID_ALPHABET, 18)?))
 }
 
+/// Prefix of the access key ids of temporary (STS) credentials; long-term
+/// keys start with `JS`.
+pub const SESSION_KEY_PREFIX: &str = "JT";
+
+/// Whether `id` has the shape of a temporary (STS) access key id.
+pub fn is_session_key_id(id: &str) -> bool {
+    id.len() == 20 && id.starts_with(SESSION_KEY_PREFIX)
+}
+
+/// A 20-character temporary access key id, `JT` + 18 random upper-case
+/// alphanumerics.
+pub fn generate_session_key_id() -> Result<String> {
+    Ok(format!(
+        "{SESSION_KEY_PREFIX}{}",
+        random_string(KEY_ID_ALPHABET, 18)?
+    ))
+}
+
+/// A 96-character random session token (≈571 bits of entropy). Only its
+/// SHA-256 hash is stored.
+pub fn generate_session_token() -> Result<String> {
+    random_string(SECRET_ALPHABET, 96)
+}
+
 /// A 40-character random secret (≈238 bits of entropy).
 pub fn generate_secret_key() -> Result<String> {
     random_string(SECRET_ALPHABET, 40)
@@ -166,5 +190,10 @@ mod tests {
         assert_eq!(secret.len(), 40);
         validate_secret_key(&secret).unwrap();
         assert_ne!(generate_secret_key().unwrap(), secret);
+        let session = generate_session_key_id().unwrap();
+        assert!(is_session_key_id(&session));
+        assert!(!is_session_key_id(&id));
+        validate_access_key_id(&session).unwrap();
+        assert_eq!(generate_session_token().unwrap().len(), 96);
     }
 }

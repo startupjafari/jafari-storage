@@ -53,6 +53,11 @@ metrics:
     interval: 15s
 networkPolicy:
   enabled: true
+  s3:
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress-nginx
   admin:
     from:
       - namespaceSelector:

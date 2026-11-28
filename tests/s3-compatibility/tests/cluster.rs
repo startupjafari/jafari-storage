@@ -165,6 +165,23 @@ async fn three_nodes_replicate_fail_over_and_collect() {
     .await;
     assert_eq!(cluster["enabled"], true);
     assert_eq!(cluster["nodes"].as_array().unwrap().len(), 3);
+    // Every class replicated: nothing to transcode.
+    let transcoding = json_of(
+        reqwest::Client::new()
+            .get(format!("{}/admin/v1/cluster/transcoding", c.admin))
+            .bearer_auth(ADMIN_TOKEN)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(transcoding["cluster"], true);
+    assert_eq!(transcoding["status"]["enabled"], true);
+    assert_eq!(transcoding["status"]["paused"], false);
+    assert_eq!(transcoding["policies"]["default"], "replicas");
+    if let Some(last) = transcoding["status"]["last"].as_object() {
+        assert_eq!(last["pending"], serde_json::json!([]));
+    }
     let info = json_of(
         reqwest::get(format!("{}/jtp/v1/capabilities", b.endpoint))
             .await
@@ -231,4 +248,45 @@ fn walk(dir: &std::path::Path) -> usize {
                 .sum()
         })
         .unwrap_or(0)
+}
+
+/// A GET for an object whose only copy is unreachable fails with 503 before
+/// any body is sent (it used to answer 200 and then cut the body off).
+#[tokio::test]
+async fn get_without_a_reachable_copy_is_unavailable() {
+    if postgres_admin_url().is_none() {
+        eprintln!("skipping: {POSTGRES_ENV} is not set");
+        return;
+    }
+    let a = start_node("a", "z1", None).await;
+    let shared = a.runtime().config.metadata.postgres_url.clone();
+    let b = start_node("b", "z2", shared).await;
+    tick(&[&a, &b]).await;
+    a.bucket("shared").await;
+    let body = payload(3_000_000, 3);
+    // Written with the default write quorum of 1: until a replication pass
+    // runs, the writer holds the only copy.
+    a.client
+        .put_object()
+        .bucket("shared")
+        .key("lonely.bin")
+        .body(ByteStream::from(body.clone()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(copies(&b, "lonely.bin").await, vec!["a".to_owned()]);
+    drop(a.stop().await);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    tick(&[&b]).await;
+
+    let error = b
+        .client
+        .get_object()
+        .bucket("shared")
+        .key("lonely.bin")
+        .send()
+        .await
+        .expect_err("no reachable copy");
+    let status = error.raw_response().map(|r| r.status().as_u16());
+    assert_eq!(status, Some(503), "{error:?}");
 }

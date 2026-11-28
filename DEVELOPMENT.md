@@ -65,14 +65,39 @@ no PostgreSQL. `crates/storage-cluster/tests/erasure.rs` does the same for
 erasure coding (`ec:4+2` over eight nodes in four zones: degraded and
 range reads, corrupt shards, repair, draining, write quorum) on SQLite,
 and again on PostgreSQL when `JAFARI_TEST_POSTGRES_URL` is set.
+`crates/storage-cluster/tests/transcode.rs` changes durability policies
+under existing blobs (replicas ⇄ `ec:4+2`, `ec:4+2` → `ec:6+3`, shared
+blobs, small blobs), with a shard target failing, a crash before the
+switch (`TranscodeOptions::stop_before_switch`), a restart and a node
+loss in between, on both backends the same way.
 
 ### Console
 
 ```bash
 cd console && npm ci
 JAFARI_ADMIN_URL=http://127.0.0.1:9001 npm run dev   # proxies /admin to a running node
-npm test && npm run build                            # dist/ is what the server serves
+npm run lint && npm test && npm run build           # dist/ is what the server serves
+npm run format                                       # prettier, StudentHub's settings
 ```
+
+To sign in with a username and password locally, let the node create the
+first admin account (bound to the built-in `admin` role) on start-up; it
+is created only while no admin account exists:
+
+```bash
+JAFARI_BOOTSTRAP__ADMIN_USERNAME=admin JAFARI_BOOTSTRAP__ADMIN_PASSWORD='dev password 123' \
+  cargo run -- --config config/development.toml serve
+# or, any time (password from stdin or a prompt):
+echo 'another password 1' | cargo run -- --config config/development.toml admin-user create ops --role viewer
+cargo run -- --config config/development.toml admin-user list
+```
+
+Argon2id is slow when unoptimized, so `argon2` and `blake2` are built with
+`opt-level = 3` in the dev profile.
+
+The console is built from StudentHub's design system and components; read
+[console/README.md](console/README.md) ("Design system" and "Layout")
+before adding a screen.
 
 ### SDKs
 
@@ -109,6 +134,26 @@ from `values.config`, whose keys mirror `config/default.toml`: when you add,
 rename or remove a config key, check the chart's `values.yaml`,
 `values.schema.json` and the managed/secret key lists in
 `templates/_helpers.tpl` (the server rejects unknown keys).
+
+`scripts/kind-smoke.sh` installs the chart into a real cluster: it builds
+the image from `deployments/docker/Dockerfile`, creates a
+[kind](https://kind.sigs.k8s.io) cluster (control plane + two workers),
+and runs a standalone release (restricted Pod Security Standard, `helm
+test`, AWS CLI smoke with multipart and presigned URLs through a
+port-forward, `/health/ready`, `/metrics`, an upgrade that must keep the
+generated secrets and the master key, uninstall + reinstall on the kept
+Secret and PVC) and a three-pod cluster release on an in-cluster
+PostgreSQL (NetworkPolicy with restricted egress, cross-pod reads, a
+deleted pod rejoining, reads and writes with one kind node paused). It
+needs docker, kind, kubectl, helm, curl and openssl, takes about 5 minutes
+plus the image build, and deletes the cluster at the end:
+
+```bash
+scripts/kind-smoke.sh                                         # build + test
+SKIP_BUILD=1 IMAGE=jafari-storage:dev KEEP=1 scripts/kind-smoke.sh  # reuse an image, keep the cluster
+```
+
+The `Kind` workflow runs it on demand (`workflow_dispatch`).
 
 ## Where things live
 
@@ -190,6 +235,7 @@ feed untrusted bytes through the same parsers a request takes:
 | `request_headers` | routing (`Target::from_request`: path and virtual-hosted style via `Host`, `Operation::identify`), ranges, copy-source ranges, conditional and metadata headers |
 | `bucket_policy` | bucket policy parsing and evaluation |
 | `post_policy` | browser POST policy decoding, conditions and signature fields |
+| `sts_request` | STS `AssumeRoleWithWebIdentity` form decoding, parameter validation and `RoleArn` parsing |
 
 ```bash
 rustup toolchain install nightly --profile minimal

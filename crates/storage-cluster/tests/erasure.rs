@@ -497,7 +497,8 @@ async fn scenario(meta: Arc<dyn MetadataStore>) {
     // Orphan sweeps understand shards: a stray shard of a deleted blob
     // goes, recorded shards stay.
     let ghost = BlobId::generate();
-    let ghost_path = writer.store.local().shards().path(&ghost, 0);
+    // On a live node: the writer may be one of the nodes killed above.
+    let ghost_path = live[0].store.local().shards().path(&ghost, 0);
     std::fs::create_dir_all(ghost_path.parent().unwrap()).unwrap();
     std::fs::write(&ghost_path, b"stray").unwrap();
     for n in &live {
