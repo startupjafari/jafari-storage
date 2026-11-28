@@ -17,9 +17,11 @@
 //! | `/jtp/v1/chunks/…`, `/jtp/v1/delta/…` | delta transfer with content-defined chunks |
 //! | `/jtp/v1/uploads[/{id}…]` | resumable uploads |
 //! | `/jtp/v1/prefetch` | prefetch budget for the current load |
-//! | `/jtp/v1/search` | full-text, semantic and hybrid search |
+//! | `/jtp/v1/search` | full-text, semantic and hybrid search (cursor-paginated) |
+//! | `/jtp/v1/health/{bucket}/{key}` | object health passport |
 
 mod error;
+mod health;
 mod media;
 mod relations;
 mod search;
@@ -91,6 +93,7 @@ pub fn router(state: Arc<S3State>) -> Router {
         )
         .route("/jtp/v1/prefetch", get(transfer::prefetch))
         .route("/jtp/v1/search", get(search::search))
+        .route("/jtp/v1/health/{bucket}/{*key}", get(health::passport))
         .route(
             "/jtp/v1/delete-plan/{bucket}/{*key}",
             get(relations::plan).post(relations::execute_plan),

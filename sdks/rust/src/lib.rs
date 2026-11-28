@@ -10,7 +10,9 @@
 //! * **resumable uploads** that survive restarts ([`Client::resumable`]);
 //! * **media**: intent registry, manifests (placeholders, renditions) and
 //!   presigned adaptive-delivery URLs ([`Client::delivery_url`]);
-//! * **prefetch budgets** ([`Client::prefetch_budget`]).
+//! * **prefetch budgets** ([`Client::prefetch_budget`]);
+//! * **search** with cursor pagination ([`Client::search_page`]) and
+//!   object **health passports** ([`Client::object_health`]).
 //!
 //! Requests are signed with AWS SigV4 (service `s3`), so ordinary access
 //! keys work.
@@ -152,9 +154,23 @@ pub struct DeliveryOptions {
 pub struct SearchOptions {
     pub bucket: Option<String>,
     pub prefix: Option<String>,
+    /// `text` (alias `keyword`), `semantic` or `hybrid`.
     pub mode: Option<String>,
+    /// Content-type prefix (`image/`).
     pub content_type: Option<String>,
+    pub intent: Option<String>,
+    /// Results per page, 1–100 (default 20).
     pub limit: Option<u32>,
+    /// Cursor from [`SearchPage::next`] to continue a query.
+    pub after: Option<String>,
+}
+
+/// One page of search results.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SearchPage {
+    pub results: Vec<SearchResult>,
+    /// Pass as [`SearchOptions::after`] for the next page; `None` on the last.
+    pub next: Option<String>,
 }
 
 /// One search result.
@@ -165,7 +181,11 @@ pub struct SearchResult {
     pub key: String,
     pub version_id: String,
     pub content_type: Option<String>,
+    #[serde(default)]
+    pub intent: Option<String>,
     pub size: u64,
+    #[serde(default)]
+    pub last_modified: Option<String>,
     pub score: f64,
     pub snippet: Option<String>,
 }
@@ -177,6 +197,16 @@ pub struct PrefetchBudget {
     pub bytes_per_minute: u64,
     pub concurrency: u32,
     pub ttl_seconds: u64,
+}
+
+/// Sorted, percent-encoded query string.
+fn query_string(mut params: Vec<(&str, String)>) -> String {
+    params.sort();
+    params
+        .iter()
+        .map(|(k, v)| format!("{k}={}", utf8_percent_encode(v, QUERY)))
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
 #[derive(Clone)]
@@ -410,34 +440,54 @@ impl Client {
 
     /// Full-text, semantic or hybrid search over the buckets the caller
     /// may list (`mode`: `text`, `semantic`, `hybrid`; default: the
-    /// server's best).
+    /// server's best): the results of one page.
     pub async fn search(&self, query: &str, options: &SearchOptions) -> Result<Vec<SearchResult>> {
+        Ok(self.search_page(query, options).await?.results)
+    }
+
+    /// One page of a search, with the cursor of the next page.
+    pub async fn search_page(&self, query: &str, options: &SearchOptions) -> Result<SearchPage> {
         let mut params = vec![("q", query.to_owned())];
-        if let Some(b) = &options.bucket {
-            params.push(("bucket", b.clone()));
-        }
-        if let Some(p) = &options.prefix {
-            params.push(("prefix", p.clone()));
-        }
-        if let Some(m) = &options.mode {
-            params.push(("mode", m.clone()));
-        }
-        if let Some(t) = &options.content_type {
-            params.push(("type", t.clone()));
+        for (name, value) in [
+            ("bucket", &options.bucket),
+            ("prefix", &options.prefix),
+            ("mode", &options.mode),
+            ("type", &options.content_type),
+            ("intent", &options.intent),
+            ("after", &options.after),
+        ] {
+            if let Some(v) = value {
+                params.push((name, v.clone()));
+            }
         }
         if let Some(l) = options.limit {
             params.push(("limit", l.to_string()));
         }
-        params.sort();
-        let qs: Vec<String> = params
-            .iter()
-            .map(|(k, v)| format!("{k}={}", utf8_percent_encode(v, QUERY)))
-            .collect();
         let value = self
-            .call("GET", &format!("/jtp/v1/search?{}", qs.join("&")), None)
+            .call(
+                "GET",
+                &format!("/jtp/v1/search?{}", query_string(params)),
+                None,
+            )
             .await?;
-        serde_json::from_value(value["results"].clone())
-            .map_err(|e| Error::Transport(e.to_string()))
+        serde_json::from_value(value).map_err(|e| Error::Transport(e.to_string()))
+    }
+
+    /// The health passport of an object (latest version, or `version_id`):
+    /// `status` (`healthy`, `unverified`, `degraded`, `damaged`),
+    /// `readable`, `quarantined`, `lastVerified`, `checksum`, `segments`
+    /// and `copies` (JTP-SPEC §13).
+    pub async fn object_health(
+        &self,
+        bucket: &str,
+        key: &str,
+        version_id: Option<&str>,
+    ) -> Result<Value> {
+        let mut path = Self::object_path("health", bucket, key);
+        if let Some(v) = version_id {
+            path = format!("{path}?{}", query_string(vec![("versionId", v.to_owned())]));
+        }
+        self.call("GET", &path, None).await
     }
 
     pub async fn prefetch_budget(&self) -> Result<PrefetchBudget> {
@@ -740,5 +790,82 @@ impl ResumableUpload {
             .call("DELETE", &format!("/jtp/v1/uploads/{}", self.id), None)
             .await
             .map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A one-shot HTTP server: answers every request with `body` and
+    /// reports the request lines it saw.
+    async fn serve(body: &'static str) -> (String, tokio::sync::mpsc::Receiver<String>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 16 * 1024];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let _ = tx.send(head.lines().next().unwrap_or("").to_owned()).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        (format!("http://{addr}"), rx)
+    }
+
+    #[tokio::test]
+    async fn search_pages_carry_the_cursor() {
+        let (endpoint, mut seen) = serve(
+            r#"{"query":"q","mode":"text","next":"20.abc","results":[{"bucket":"b","key":"k","versionId":"v","contentType":null,"intent":null,"size":3,"lastModified":"2026-11-27T10:00:00Z","score":1.5,"snippet":"[q]"}]}"#,
+        )
+        .await;
+        let client = Client::new(Config::new(&endpoint, "AK", "SK")).unwrap();
+        let page = client
+            .search_page(
+                "big budget",
+                &SearchOptions {
+                    bucket: Some("b".into()),
+                    mode: Some("keyword".into()),
+                    limit: Some(20),
+                    after: Some("0.abc".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            seen.recv().await.unwrap(),
+            "GET /jtp/v1/search?after=0.abc&bucket=b&limit=20&mode=keyword&q=big%20budget HTTP/1.1"
+        );
+        assert_eq!(page.next.as_deref(), Some("20.abc"));
+        assert_eq!(page.results[0].key, "k");
+        assert_eq!(
+            page.results[0].last_modified.as_deref(),
+            Some("2026-11-27T10:00:00Z")
+        );
+    }
+
+    #[tokio::test]
+    async fn object_health_addresses_the_object() {
+        let (endpoint, mut seen) =
+            serve(r#"{"status":"healthy","readable":true,"copies":{"minimum":1}}"#).await;
+        let client = Client::new(Config::new(&endpoint, "AK", "SK")).unwrap();
+        let passport = client
+            .object_health("b", "dir/a b.txt", Some("v 1"))
+            .await
+            .unwrap();
+        assert_eq!(
+            seen.recv().await.unwrap(),
+            "GET /jtp/v1/health/b/dir/a%20b.txt?versionId=v%201 HTTP/1.1"
+        );
+        assert_eq!(passport["status"], "healthy");
+        assert_eq!(passport["copies"]["minimum"], 1);
     }
 }

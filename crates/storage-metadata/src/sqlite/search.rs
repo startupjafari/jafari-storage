@@ -167,7 +167,7 @@ impl SearchStore for SqliteMetadataStore {
                     snippet(search_fts, 1, '[', ']', '…', 16) AS snip
              FROM search_fts JOIN search_documents d ON d.id = search_fts.rowid
              WHERE search_fts MATCH ?{}
-             ORDER BY rank LIMIT ?",
+             ORDER BY rank, d.id LIMIT ?",
             filter_sql(filter)
         );
         let match_expr = expr.join(" ");

@@ -75,7 +75,7 @@ async fn capabilities(State(state): State<DataState>) -> Json<serde_json::Value>
             "objectGraph": true,
             "mediaManifest": true,
             "semanticSearch": search.is_some(),
-            "objectHealth": false,
+            "objectHealth": true,
             "http3": false
         },
         "chunking": {
@@ -89,6 +89,8 @@ async fn capabilities(State(state): State<DataState>) -> Json<serde_json::Value>
         "search": search.map(|s| json!({
             "modes": if s.embedder.is_some() { json!(["text", "semantic", "hybrid"]) } else { json!(["text"]) },
             "embedder": s.embedder.as_ref().map(|e| e.model()),
+            "maxLimit": storage_core::search::SEARCH_MAX_LIMIT,
+            "maxResults": storage_core::search::SEARCH_MAX_RESULTS,
         })),
         "cache": { "etag": true, "immutableVariants": true, "immutableChunks": true },
         "limits": {

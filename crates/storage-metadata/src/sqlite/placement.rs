@@ -8,9 +8,9 @@ use sqlx::sqlite::SqliteRow;
 use sqlx::{AssertSqlSafe, Row};
 use storage_core::errors::{Result, StorageError};
 use storage_core::ports::{
-    BackendRecord, BlobLocation, LocatedBlob, Location, LocationState, LocationUsage,
-    MigrationMode, MigrationProgress, MigrationRecord, MigrationState, NodeInfo, NodeState,
-    PlacementStore, VersionBlobs,
+    BackendRecord, BlobLocation, LocatedBlob, Location, LocationHealth, LocationState,
+    LocationUsage, MAX_HEALTH_LOCATIONS, MigrationMode, MigrationProgress, MigrationRecord,
+    MigrationState, NodeInfo, NodeState, PlacementStore, VersionBlobs, VersionHealthFacts,
 };
 use storage_core::types::{BlobId, BlobRecord, BucketId, TenantId};
 
@@ -347,6 +347,70 @@ impl PlacementStore for SqliteMetadataStore {
                 })
             })
             .collect()
+    }
+
+    async fn version_health(&self, version_seq: i64) -> Result<VersionHealthFacts> {
+        // One read transaction: the three aggregates see one snapshot.
+        let mut tx = self.reader.begin().await.map_err(db)?;
+        let blobs = sqlx::query(
+            "SELECT COUNT(*) AS blobs,
+                    COALESCE(SUM(CASE WHEN verified_at IS NULL THEN 1 ELSE 0 END), 0) AS never,
+                    MIN(verified_at) AS oldest
+             FROM blobs
+             WHERE id IN (SELECT blob_id FROM version_segments WHERE version_seq = ?)",
+        )
+        .bind(version_seq)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        let copies = sqlx::query(
+            "SELECT COALESCE(MIN(ok), 0) AS min_ok, COALESCE(MAX(total), 0) AS max_total
+             FROM (SELECT d.blob_id,
+                          COALESCE(SUM(CASE WHEN l.state = 'ok' THEN 1 ELSE 0 END), 0) AS ok,
+                          COUNT(l.location) AS total
+                   FROM (SELECT DISTINCT blob_id FROM version_segments WHERE version_seq = ?) d
+                   LEFT JOIN blob_locations l ON l.blob_id = d.blob_id
+                   GROUP BY d.blob_id) per_blob",
+        )
+        .bind(version_seq)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        let locations = sqlx::query(
+            "SELECT location, COUNT(*) AS blobs,
+                    COALESCE(SUM(CASE WHEN state = 'damaged' THEN 1 ELSE 0 END), 0) AS damaged,
+                    COALESCE(SUM(CASE WHEN verified_at IS NULL THEN 1 ELSE 0 END), 0) AS never,
+                    MIN(verified_at) AS oldest
+             FROM blob_locations
+             WHERE blob_id IN (SELECT blob_id FROM version_segments WHERE version_seq = ?)
+             GROUP BY location ORDER BY location LIMIT ?",
+        )
+        .bind(version_seq)
+        .bind(i64::from(MAX_HEALTH_LOCATIONS))
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(VersionHealthFacts {
+            blobs: col::<i64>(&blobs, "blobs")? as u64,
+            never_verified: col::<i64>(&blobs, "never")? as u64,
+            oldest_verified: col::<Option<i64>>(&blobs, "oldest")?.map(ts),
+            min_ok_copies: col::<i64>(&copies, "min_ok")? as u64,
+            max_copies: col::<i64>(&copies, "max_total")? as u64,
+            locations: locations
+                .iter()
+                .map(|row| {
+                    Ok(LocationHealth {
+                        location: Location::parse(&col::<String>(row, "location")?)
+                            .ok_or_else(|| corrupt("location"))?,
+                        blobs: col::<i64>(row, "blobs")? as u64,
+                        damaged: col::<i64>(row, "damaged")? as u64,
+                        never_verified: col::<i64>(row, "never")? as u64,
+                        oldest_verified: col::<Option<i64>>(row, "oldest")?.map(ts),
+                    })
+                })
+                .collect::<Result<_>>()?,
+        })
     }
 
     async fn blob_buckets(&self, blob_id: &BlobId) -> Result<Vec<BucketId>> {
