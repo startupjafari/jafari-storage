@@ -6,6 +6,8 @@ name: Release
 #   * the container image ghcr.io/startupjafari/jafari-storage:X.Y.Z and
 #     :latest for linux/amd64 and linux/arm64, each built natively on its own
 #     architecture and joined into one multi-arch tag;
+#   * the same image mirrored to Docker Hub as startupjafari/jafari-storage
+#     (same digest, same tags; the Docker Hub page gets README.md);
 #   * the Helm chart as an OCI artifact:
 #       helm install jafari oci://ghcr.io/startupjafari/charts/jafari-storage --version X.Y.Z
 #   * server archives for Linux x86_64 and aarch64 (binary, web console,
@@ -25,6 +27,9 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   IMAGE: ghcr.io/startupjafari/jafari-storage
+  # Docker Hub mirror; the access token is the DOCKERHUB_TOKEN secret.
+  DOCKERHUB_USERNAME: startupjafari
+  DOCKERHUB_IMAGE: docker.io/startupjafari/jafari-storage
   CHARTS: oci://ghcr.io/startupjafari/charts
   PUBLISH: ${{ github.event_name == 'push' }}
 
@@ -115,6 +120,12 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/login-action@v3
+        if: env.PUBLISH == 'true'
+        with:
+          registry: docker.io
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - id: build
         uses: docker/build-push-action@v6
         with:
@@ -122,8 +133,9 @@ jobs:
           file: deployments/docker/Dockerfile
           platforms: ${{ matrix.platform }}
           build-args: VERSION=${{ needs.version.outputs.version }}
-          # Pushed by digest; the manifest job puts both architectures under one tag.
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=${{ env.PUBLISH }}
+          # Pushed by digest to both registries; the manifest job puts both
+          # architectures under one tag in each.
+          outputs: type=image,"name=${{ env.IMAGE }},${{ env.DOCKERHUB_IMAGE }}",push-by-digest=true,name-canonical=true,push=${{ env.PUBLISH }}
           cache-from: type=gha,scope=release-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=release-${{ matrix.arch }}
       - name: Keep the digest
@@ -160,15 +172,41 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/login-action@v3
+        with:
+          registry: docker.io
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Tag the multi-arch image
         working-directory: ${{ runner.temp }}/digests
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
-          refs=()
-          for d in *; do refs+=("$IMAGE@sha256:$d"); done
-          docker buildx imagetools create -t "$IMAGE:$VERSION" -t "$IMAGE:latest" "${refs[@]}"
-          docker buildx imagetools inspect "$IMAGE:$VERSION"
+          for image in "$IMAGE" "$DOCKERHUB_IMAGE"; do
+            refs=()
+            for d in *; do refs+=("$image@sha256:$d"); done
+            docker buildx imagetools create -t "$image:$VERSION" -t "$image:latest" "${refs[@]}"
+            docker buildx imagetools inspect "$image:$VERSION"
+          done
+
+  dockerhub-description:
+    name: Docker Hub description
+    if: github.event_name == 'push'
+    needs: image-tags
+    runs-on: ubuntu-latest
+    # Needs a token with the Read, Write, Delete scope; a failure here
+    # leaves the published image untouched.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: peter-evans/dockerhub-description@v4
+        with:
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: startupjafari/jafari-storage
+          short-description: Self-hosted, S3-compatible object storage engine
+          readme-filepath: README.md
+          enable-url-completion: true
 
   chart:
     name: Helm chart
@@ -236,6 +274,8 @@ jobs:
             echo "  $IMAGE:$VERSION"
             echo "helm install jafari $CHARTS/jafari-storage --version $VERSION"
             echo '```'
+            echo
+            echo "The image is also on Docker Hub: \`${DOCKERHUB_IMAGE#docker.io/}:$VERSION\`."
             echo
             echo "Server archives for Linux x86_64 and aarch64 are attached (checksums in SHA256SUMS)."
           } >> notes.md
