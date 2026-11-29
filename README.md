@@ -151,7 +151,10 @@ See each SDK's README in [sdks/](sdks/).
 ### Docker
 
 The image is published for linux/amd64 and linux/arm64 as
-`ghcr.io/startupjafari/jafari-storage` (tags `X.Y.Z` and `latest`):
+`ghcr.io/startupjafari/jafari-storage` (tags `X.Y.Z` and `latest`) and
+mirrored to Docker Hub as
+[`startupjafari/jafari-storage`](https://hub.docker.com/r/startupjafari/jafari-storage)
+(same digests and tags):
 
 ```bash
 docker run -d --name jafari-storage -p 9000:9000 -p 127.0.0.1:9001:9001 \

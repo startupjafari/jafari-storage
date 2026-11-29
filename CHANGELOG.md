@@ -6,6 +6,12 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Releases also publish the multi-arch container image to Docker Hub as
+  `startupjafari/jafari-storage` (same digests and tags as GHCR) and sync
+  README.md to its Docker Hub page.
+
 ## [0.2.0] - 2026-11-29
 
 ### Added (last roadmap items)
