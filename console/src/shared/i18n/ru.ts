@@ -276,7 +276,7 @@ export const ru: Messages = {
     brandTitle: 'Объектное хранилище, которое понимает ваши данные',
     brandSubtitle:
       'S3-совместимое хранилище с шифрованием, репликацией между узлами, поиском и адаптивной доставкой медиа. Всё управление — в одной консоли.',
-    copyright: '© {year} Jafari Technologies',
+    copyright: '© {year} Mehman Jafari',
     tokenLabel: 'Токен администратора',
     submit: 'Войти',
     expired: 'Сессия завершена: токен отклонён. Войдите снова.',
