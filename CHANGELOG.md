@@ -11,6 +11,26 @@ All notable changes are documented here. The format follows
 - Releases also publish the multi-arch container image to Docker Hub as
   `startupjafari/jafari-storage` (same digests and tags as GHCR) and sync
   README.md to its Docker Hub page.
+- `./deploy.sh`: one entry point for the local stand, demo data and server
+  deployment, following the shared Jafari deploy contract (`help`, `doctor`,
+  `up`/`down`/`restart`/`status`/`logs`/`reset` for the components `stand`
+  and `cluster`, `build`, `test`, `switch`, `config`, `seed`/`unseed`,
+  `server install|update|status|logs|down|backup` over ssh, `cli`). Ports,
+  state directory and container names are configurable through `DEPLOY_*`
+  variables and `deploy.env` (`deploy.env.example`); the cluster's PostgreSQL
+  runs in a container the script creates.
+- `seed.json`: all demo data in one file, fully fictional (invented provider
+  and customers, reserved e-mail domains and documentation IP ranges, `TEST-`
+  document numbers), with more realistic invoices (void, credit note) and
+  edge cases (empty object, Cyrillic and space-laden keys). `./deploy.sh
+  unseed` removes exactly what `seed` created, recorded in a ledger; the
+  cluster has its own demo data set.
+- `.nvmrc` (Node 22, as in CI).
+
+### Removed
+
+- `scripts/dev-stand.sh` and `scripts/dev-seed.sh`, replaced by
+  `./deploy.sh` and `seed.json`.
 
 ## [0.2.0] - 2026-11-29
 

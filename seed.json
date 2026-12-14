@@ -1,0 +1,2640 @@
+{
+  "$comment": [
+    "Demo data of Jafari Storage: the only source of `./deploy.sh seed` and `./deploy.sh unseed` (see DEVELOPMENT.md).",
+    "Everything is fictional: the provider Vellmora Cloud Ltd., its customers and people are invented; e-mail uses *.example/*.test,",
+    "phones fictional ranges (US 555-01xx, UK 07700 900xxx), IPs the documentation networks, tax and contract numbers are TEST-…",
+    "content: files generated under $DEPLOY_STATE_DIR/seed/<component>/content. Kinds: text, each, lines, json-records, invoices,",
+    "  pdf, empty, random (bytes, gzip), ffmpeg (lavfi inputs + args). ${expr} in paths and templates is a Python expression over",
+    "  v (item), n (line or record index), lists, and helpers randint, uniform, random, choice, wchoice, sample, fmt, plus_days, doc_ip.",
+    "  A value starting with '=' is an expression whose result keeps its type (count, record numbers).",
+    "steps: run in order. A step with an id runs once (recorded in $DEPLOY_STATE_DIR/seed/<component>/done/); others are re-applied.",
+    "  \"@key:NAME\" is replaced by the access key id of the seeded key NAME."
+  ],
+  "lists": {
+    "people": [
+      "Lev",
+      "Olga",
+      "Arthur",
+      "Vera",
+      "Maria",
+      "Dmitry",
+      "Sven",
+      "Aiko"
+    ],
+    "logMessages": [
+      "request served",
+      "cache miss for media/avatars",
+      "slow upload detected",
+      "token refreshed",
+      "job media:image completed",
+      "lifecycle pass finished",
+      "retrying backend write",
+      "user signed in"
+    ],
+    "userAgents": [
+      "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0",
+      "VellmoraMobile/4.2.1 (Android 14)",
+      "VellmoraMobile/4.2.0 (iOS 18.1)",
+      "curl/8.5.0"
+    ],
+    "docNetworks": [
+      "192.0.2.0/24",
+      "198.51.100.0/24",
+      "203.0.113.0/24"
+    ]
+  },
+  "stand": {
+    "users": {
+      "password": "jafari-demo-2026",
+      "comment": "Password of every seeded console user (local test value)."
+    },
+    "content": [
+      {
+        "kind": "invoices",
+        "comment": "Invoices (JSON) and a monthly CSV ledger per month. Older months are mostly paid; the last quarter carries unpaid and overdue ones; a few are void; one credit note corrects an earlier invoice.",
+        "dir": "invoices",
+        "from": "2024-01",
+        "to": "2025-11",
+        "perMonth": [
+          3,
+          6
+        ],
+        "recentFrom": "2025-09",
+        "statusWeights": {
+          "paid": 9,
+          "unpaid": 0.3,
+          "overdue": 0.5,
+          "void": 0.3
+        },
+        "recentStatusWeights": {
+          "paid": 3,
+          "unpaid": 4,
+          "overdue": 2,
+          "void": 0.3
+        },
+        "paymentDays": [
+          3,
+          40
+        ],
+        "dueDays": 30,
+        "seller": {
+          "name": "Vellmora Cloud Ltd.",
+          "vatId": "TEST-VAT-EU-0001",
+          "email": "billing@vellmora.example"
+        },
+        "customers": [
+          {
+            "name": "Harlowe & Finch Media Inc.",
+            "country": "US",
+            "vatId": "TEST-EIN-0101",
+            "currency": "USD",
+            "email": "ap@harlowe-finch.example",
+            "phone": "+1 202 555 0143"
+          },
+          {
+            "name": "Brennholt Logistik GmbH",
+            "country": "DE",
+            "vatId": "TEST-VAT-DE-0102",
+            "currency": "EUR",
+            "email": "rechnung@brennholt.example"
+          },
+          {
+            "name": "Pellwyn Tea Traders Ltd",
+            "country": "GB",
+            "vatId": "TEST-VAT-GB-0103",
+            "currency": "GBP",
+            "email": "accounts@pellwyn.example",
+            "phone": "+44 7700 900417"
+          },
+          {
+            "name": "Meerhaven Zorg B.V.",
+            "country": "NL",
+            "vatId": "TEST-VAT-NL-0104",
+            "currency": "EUR",
+            "email": "facturen@meerhaven.example"
+          },
+          {
+            "name": "ООО «Лисий Брод»",
+            "country": "RU",
+            "vatId": "TEST-INN-0105",
+            "currency": "RUB",
+            "email": "buh@lisiy-brod.test",
+            "lang": "ru"
+          },
+          {
+            "name": "АО «Тихая Заводь»",
+            "country": "RU",
+            "vatId": "TEST-INN-0106",
+            "currency": "RUB",
+            "email": "finance@tikhaya-zavod.test",
+            "lang": "ru"
+          },
+          {
+            "name": "Quorvelle Freight Inc.",
+            "country": "US",
+            "vatId": "TEST-EIN-0107",
+            "currency": "USD",
+            "email": "payables@quorvelle.example",
+            "phone": "+1 312 555 0178"
+          },
+          {
+            "name": "Tamberlyn Studio LLC",
+            "country": "US",
+            "vatId": "TEST-EIN-0108",
+            "currency": "USD",
+            "email": "studio@tamberlyn.example",
+            "phone": "+1 415 555 0112"
+          }
+        ],
+        "items": {
+          "en": [
+            {
+              "description": "Object storage, 10 TB tier, monthly",
+              "quantity": 1,
+              "unitPrice": 1450.0
+            },
+            {
+              "description": "Media processing minutes (renditions)",
+              "quantity": 1200,
+              "unitPrice": 0.04
+            },
+            {
+              "description": "Premium support, business hours",
+              "quantity": 1,
+              "unitPrice": 600.0
+            },
+            {
+              "description": "Data migration services, per day",
+              "quantity": 3,
+              "unitPrice": 950.0
+            },
+            {
+              "description": "Egress traffic, per TB",
+              "quantity": 4,
+              "unitPrice": 45.0
+            },
+            {
+              "description": "Smart Cache add-on",
+              "quantity": 1,
+              "unitPrice": 220.0
+            },
+            {
+              "description": "Archive tier (GLACIER), per TB",
+              "quantity": 20,
+              "unitPrice": 4.0
+            }
+          ],
+          "ru": [
+            {
+              "description": "Хранение объектов, тариф 10 ТБ, месяц",
+              "quantity": 1,
+              "unitPrice": 120000.0
+            },
+            {
+              "description": "Обработка медиа (рендеринг превью), минуты",
+              "quantity": 1500,
+              "unitPrice": 3.5
+            },
+            {
+              "description": "Техническая поддержка, рабочие часы",
+              "quantity": 1,
+              "unitPrice": 45000.0
+            },
+            {
+              "description": "Миграция данных, человеко-день",
+              "quantity": 2,
+              "unitPrice": 60000.0
+            },
+            {
+              "description": "Исходящий трафик, за ТБ",
+              "quantity": 5,
+              "unitPrice": 3500.0
+            }
+          ]
+        },
+        "notes": {
+          "en": "Payment due within 30 days. Thank you for your business.",
+          "ru": "Оплата по счёту в течение 30 дней. НДС не облагается."
+        },
+        "creditNotes": [
+          {
+            "month": "2025-04",
+            "day": 28,
+            "customer": 1,
+            "description": "Service credit: availability below 99.95 % in March",
+            "amount": -145.0
+          }
+        ]
+      },
+      {
+        "kind": "text",
+        "path": "contracts/2024/harlowe-finch-master-services-agreement.md",
+        "text": "# Master Services Agreement — Harlowe & Finch Media Inc.\n\n**Effective date:** 2024-02-01  **Term:** 36 months  **Governing law:** State of Delaware\n\n## 1. Services\nVellmora Cloud Ltd. provides S3-compatible object storage, media processing and\narchive tiering to Harlowe & Finch Media Inc. as described in Order Form TEST-OF-2024-17.\n\n## 2. Service levels\nMonthly availability of 99.95 %. Service credits of 10 % for each 0.1 % below target,\ncapped at 50 % of the monthly fee.\n\n## 3. Data protection\nCustomer data is encrypted at rest with AES-256-GCM. Data residency: United States.\nSub-processors are listed in Annex B. Breach notification within 48 hours.\n\n## 4. Fees and payment\nInvoices are issued monthly in USD and are payable within 30 days (net 30).\n\n## 5. Termination\nEither party may terminate for material breach not cured within 30 days of notice.\nUpon termination, the customer may export all data for 60 days.\n"
+      },
+      {
+        "kind": "text",
+        "path": "contracts/2024/brennholt-nda.md",
+        "text": "# Mutual Non-Disclosure Agreement — Brennholt Logistik GmbH\n\nDate: 2024-04-12\n\nThe parties intend to evaluate a partnership on edge caching and media delivery.\nConfidential information includes architecture documents, pricing, roadmaps and\ncustomer lists. Obligations survive for five (5) years after disclosure.\nReturn or destroy confidential information on request within 15 business days.\n"
+      },
+      {
+        "kind": "text",
+        "path": "contracts/2024/office-lease-berlin.md",
+        "text": "# Office Lease — Berlin office (fictional premises)\n\nLandlord: Weidenkamp Immobilien GmbH. Tenant: Vellmora Cloud Ltd..\nPremises: 420 m², 3rd floor, Beispielweg 7 (fictional address). Monthly rent: EUR 11,340 plus service charges.\nLease term: 2024-07-01 to 2029-06-30, with one renewal option of five years.\nDeposit: three months' rent. Indexation annually by the German CPI.\n"
+      },
+      {
+        "kind": "text",
+        "path": "contracts/2025/dogovor-postavki-lisiy-brod.md",
+        "text": "# Договор поставки услуг хранения № TEST-25/ХР-014\n\nг. Москва, 15 января 2025 г.\n\nООО «Лисий Брод» (Заказчик) и Vellmora Cloud Ltd. (Исполнитель) заключили настоящий договор.\n\n## 1. Предмет договора\nИсполнитель предоставляет услуги объектного хранения, совместимого с S3, а также\nархивного хранения и обработки медиафайлов.\n\n## 2. Стоимость и порядок расчётов\nСтоимость услуг определяется тарифом «Бизнес 10 ТБ» и составляет 120 000 рублей в месяц.\nОплата производится ежемесячно в течение 30 дней после выставления счёта.\n\n## 3. Конфиденциальность и персональные данные\nДанные Заказчика хранятся на территории Российской Федерации и шифруются (AES-256).\n\n## 4. Срок действия\nДоговор действует до 31 декабря 2026 года с автоматической пролонгацией.\n"
+      },
+      {
+        "kind": "text",
+        "path": "contracts/2025/dogovor-arendy-sklada.md",
+        "text": "# Договор аренды складского помещения\n\nАрендодатель: АО «Тихая Заводь». Арендатор: Vellmora Cloud Ltd..\nПлощадь: 1 200 м², г. Санкт-Петербург, ул. Примерная, 1 (вымышленный адрес).\nАрендная плата: 540 000 рублей в месяц, включая коммунальные платежи.\nСрок аренды: 11 месяцев с правом пролонгации. Залог: одна месячная плата.\n"
+      },
+      {
+        "kind": "text",
+        "path": "contracts/2025/quorvelle-freight-dpa.md",
+        "text": "# Data Processing Addendum — Quorvelle Freight Inc.\n\nThis DPA supplements the Master Services Agreement dated 2025-03-03.\nProcessing purpose: storage and delivery of shipment photos and proof-of-delivery scans.\nRetention: 24 months, then deletion through lifecycle expiration rules.\nSecurity measures: encryption at rest, role-based access control, audit logging,\nintegrity scrubbing with BLAKE3 checksums, quarterly access reviews.\n"
+      },
+      {
+        "kind": "each",
+        "comment": "Weekly meeting notes, June to November 2025.",
+        "path": "meeting-notes/${v['date'][:4]}/${v['date']}-weekly-sync.md",
+        "items": [
+          {
+            "date": "2025-06-02",
+            "template": "en",
+            "title": "Storage migration to the archive tier",
+            "summary": "Move 2023 backups to GLACIER; verify restores weekly."
+          },
+          {
+            "date": "2025-06-09",
+            "template": "en",
+            "title": "Q3 budget review",
+            "summary": "Cloud spend is 8 % under plan; egress costs grew 12 %."
+          },
+          {
+            "date": "2025-06-16",
+            "template": "ru",
+            "title": "Отпуска и дежурства",
+            "summary": "Согласовать график дежурств на новогодние праздники."
+          },
+          {
+            "date": "2025-06-23",
+            "template": "en",
+            "title": "Mobile app release 4.2",
+            "summary": "Avatar uploads switch to the avatar intent; BlurHash placeholders in the feed."
+          },
+          {
+            "date": "2025-06-30",
+            "template": "en",
+            "title": "Hiring plan",
+            "summary": "Two backend engineers and one SRE; interviews start next week."
+          },
+          {
+            "date": "2025-07-07",
+            "template": "ru",
+            "title": "Миграция архива в холодное хранилище",
+            "summary": "Перенести резервные копии 2023 года, проверить восстановление."
+          },
+          {
+            "date": "2025-07-14",
+            "template": "en",
+            "title": "Search relevance",
+            "summary": "Hybrid search beats keyword search on invoices; tune snippet length."
+          },
+          {
+            "date": "2025-07-21",
+            "template": "en",
+            "title": "Storage migration to the archive tier",
+            "summary": "Move 2023 backups to GLACIER; verify restores weekly."
+          },
+          {
+            "date": "2025-07-28",
+            "template": "ru",
+            "title": "Бюджет на четвёртый квартал",
+            "summary": "Расходы на хранение ниже плана на 5 %, трафик вырос."
+          },
+          {
+            "date": "2025-08-04",
+            "template": "en",
+            "title": "Security audit follow-up",
+            "summary": "Rotate the KEK, review access keys older than 90 days."
+          },
+          {
+            "date": "2025-08-11",
+            "template": "en",
+            "title": "Mobile app release 4.2",
+            "summary": "Avatar uploads switch to the avatar intent; BlurHash placeholders in the feed."
+          },
+          {
+            "date": "2025-08-18",
+            "template": "ru",
+            "title": "Аудит безопасности",
+            "summary": "Отключить старые ключи доступа, включить аудит для всех бакетов."
+          },
+          {
+            "date": "2025-08-25",
+            "template": "en",
+            "title": "Incident review: slow uploads",
+            "summary": "Governor entered protection mode; raise upload slots after the disk upgrade."
+          },
+          {
+            "date": "2025-09-01",
+            "template": "en",
+            "title": "Search relevance",
+            "summary": "Hybrid search beats keyword search on invoices; tune snippet length."
+          },
+          {
+            "date": "2025-09-08",
+            "template": "ru",
+            "title": "Отпуска и дежурства",
+            "summary": "Согласовать график дежурств на новогодние праздники."
+          },
+          {
+            "date": "2025-09-15",
+            "template": "en",
+            "title": "Q3 budget review",
+            "summary": "Cloud spend is 8 % under plan; egress costs grew 12 %."
+          },
+          {
+            "date": "2025-09-22",
+            "template": "en",
+            "title": "Security audit follow-up",
+            "summary": "Rotate the KEK, review access keys older than 90 days."
+          },
+          {
+            "date": "2025-09-29",
+            "template": "ru",
+            "title": "Миграция архива в холодное хранилище",
+            "summary": "Перенести резервные копии 2023 года, проверить восстановление."
+          },
+          {
+            "date": "2025-10-06",
+            "template": "en",
+            "title": "Hiring plan",
+            "summary": "Two backend engineers and one SRE; interviews start next week."
+          },
+          {
+            "date": "2025-10-13",
+            "template": "en",
+            "title": "Incident review: slow uploads",
+            "summary": "Governor entered protection mode; raise upload slots after the disk upgrade."
+          },
+          {
+            "date": "2025-10-20",
+            "template": "ru",
+            "title": "Бюджет на четвёртый квартал",
+            "summary": "Расходы на хранение ниже плана на 5 %, трафик вырос."
+          },
+          {
+            "date": "2025-10-27",
+            "template": "en",
+            "title": "Storage migration to the archive tier",
+            "summary": "Move 2023 backups to GLACIER; verify restores weekly."
+          },
+          {
+            "date": "2025-11-03",
+            "template": "en",
+            "title": "Q3 budget review",
+            "summary": "Cloud spend is 8 % under plan; egress costs grew 12 %."
+          },
+          {
+            "date": "2025-11-10",
+            "template": "ru",
+            "title": "Аудит безопасности",
+            "summary": "Отключить старые ключи доступа, включить аудит для всех бакетов."
+          },
+          {
+            "date": "2025-11-17",
+            "template": "en",
+            "title": "Mobile app release 4.2",
+            "summary": "Avatar uploads switch to the avatar intent; BlurHash placeholders in the feed."
+          },
+          {
+            "date": "2025-11-24",
+            "template": "en",
+            "title": "Hiring plan",
+            "summary": "Two backend engineers and one SRE; interviews start next week."
+          }
+        ],
+        "templates": {
+          "en": "# Meeting notes: ${v['title']}\n\nDate: ${v['date']}\nAttendees: ${', '.join(sample(lists['people'], 4))}\n\n## Agenda\n1. ${v['title']}\n2. Action items from last week\n3. Risks and blockers\n\n## Discussion\n${v['summary']}\n\n## Decisions\n- Owner: ${choice(lists['people'])}\n- Due: ${plus_days(v['date'], 14)}\n\n## Action items\n- [ ] Share the summary with stakeholders\n- [ ] Update the runbook\n",
+          "ru": "# Протокол встречи: ${v['title']}\n\nДата: ${v['date']}\nУчастники: ${', '.join(sample(lists['people'], 4))}\n\n## Повестка\n1. ${v['title']}\n2. Статус задач с прошлой недели\n3. Риски и блокеры\n\n## Обсуждение\n${v['summary']} Команда согласилась с предложенным планом.\n\n## Решения\n- Ответственный за задачу: ${choice(lists['people'])}\n- Срок: ${plus_days(v['date'], 14)}\n\n## Задачи\n- [ ] Подготовить отчёт для руководства\n- [ ] Обновить документацию\n"
+        }
+      },
+      {
+        "kind": "each",
+        "comment": "Quarterly reports of the fictional provider Vellmora Cloud (invented figures).",
+        "path": "reports/2025/q${v['q']}-financial-report.md",
+        "items": [
+          {
+            "q": 1,
+            "revenue": 1.82,
+            "costs": 1.21,
+            "yoy": 14,
+            "margin": 33.5,
+            "storedTb": 155,
+            "archiveTb": 42,
+            "customers": 335
+          },
+          {
+            "q": 2,
+            "revenue": 2.05,
+            "costs": 1.3,
+            "yoy": 28,
+            "margin": 36.6,
+            "storedTb": 190,
+            "archiveTb": 54,
+            "customers": 360
+          },
+          {
+            "q": 3,
+            "revenue": 2.31,
+            "costs": 1.38,
+            "yoy": 44,
+            "margin": 40.3,
+            "storedTb": 225,
+            "archiveTb": 66,
+            "customers": 385
+          },
+          {
+            "q": 4,
+            "revenue": 2.64,
+            "costs": 1.47,
+            "yoy": 65,
+            "margin": 44.3,
+            "storedTb": 260,
+            "archiveTb": 78,
+            "customers": 410
+          }
+        ],
+        "template": "# Vellmora Cloud — quarterly report Q${v['q']} 2025 (fictional demo company)\n\n## Highlights\n- Revenue: USD ${fmt(v['revenue'], '.2f')} M (${v['yoy']} % year over year)\n- Operating costs: USD ${fmt(v['costs'], '.2f')} M\n- Gross margin: ${v['margin']} %\n- Stored data: ${v['storedTb']} TB, of which ${v['archiveTb']} TB in the archive tier\n\n## Commentary\nGrowth came from media customers adopting intent-based processing (thumbnails,\nrenditions) and from the archive tier. Churn stayed below 1 % per month.\n\n## Outlook\nWe expect continued growth from the EU region after the Berlin office opening.\n"
+      },
+      {
+        "kind": "lines",
+        "comment": "Monthly KPIs behind each quarterly report.",
+        "path": "reports/data/kpi-2025-q${v['q']}.csv",
+        "items": [
+          {
+            "q": 1,
+            "revenue": 1.82,
+            "costs": 1.21,
+            "yoy": 14,
+            "margin": 33.5,
+            "storedTb": 155,
+            "archiveTb": 42,
+            "customers": 335
+          },
+          {
+            "q": 2,
+            "revenue": 2.05,
+            "costs": 1.3,
+            "yoy": 28,
+            "margin": 36.6,
+            "storedTb": 190,
+            "archiveTb": 54,
+            "customers": 360
+          },
+          {
+            "q": 3,
+            "revenue": 2.31,
+            "costs": 1.38,
+            "yoy": 44,
+            "margin": 40.3,
+            "storedTb": 225,
+            "archiveTb": 66,
+            "customers": 385
+          },
+          {
+            "q": 4,
+            "revenue": 2.64,
+            "costs": 1.47,
+            "yoy": 65,
+            "margin": 44.3,
+            "storedTb": 260,
+            "archiveTb": 78,
+            "customers": 410
+          }
+        ],
+        "header": "month,revenue_usd,costs_usd,stored_tb,egress_tb,customers",
+        "count": 3,
+        "line": "2025-${fmt((v['q'] - 1) * 3 + n + 1, '02d')},${round(v['revenue'] * 1e6 / 3 * uniform(0.9, 1.1))},${round(v['costs'] * 1e6 / 3 * uniform(0.9, 1.1))},${v['storedTb'] + n * 10},${round(uniform(40, 90), 1)},${v['customers'] + n * 7}"
+      },
+      {
+        "kind": "text",
+        "path": "reports/2025/annual-plan-ru.md",
+        "text": "# Годовой план на 2026 год\n\n## Цели\n1. Увеличить выручку на 35 % за счёт архивного хранения и обработки медиа.\n2. Открыть второй регион хранения в Европе.\n3. Сократить время восстановления из архива до 4 часов.\n\n## Ключевые показатели\n- Доступность сервиса: 99,95 %\n- Время ответа на инциденты первого уровня: 15 минут\n"
+      },
+      {
+        "kind": "text",
+        "path": "hr/policies/remote-work-policy.md",
+        "text": "# Remote work policy\n\nEmployees may work remotely up to four days a week. Core hours are 11:00–15:00 CET.\nCompany laptops must use full-disk encryption. Customer data never leaves managed storage.\n"
+      },
+      {
+        "kind": "text",
+        "path": "hr/policies/vacation-policy.md",
+        "text": "# Vacation policy\n\nFull-time employees receive 28 working days of paid vacation per year. Requests are\napproved by the team lead at least two weeks in advance.\n"
+      },
+      {
+        "kind": "text",
+        "path": "hr/policies/politika-otpuskov-ru.md",
+        "text": "# Положение об отпусках\n\nСотрудникам предоставляется ежегодный оплачиваемый отпуск продолжительностью 28 календарных дней.\nЗаявление на отпуск подаётся не позднее чем за две недели.\n"
+      },
+      {
+        "kind": "text",
+        "path": "specs/smart-cache-design.md",
+        "text": "# Design: Smart Cache for remote tiers\n\nL1 keeps small hot blobs in memory; L2 keeps copies of blobs stored on remote\nbackends (archive tier) on local disk. Admission prefers objects read twice.\nMetrics: hits, misses, admissions and evictions per tier.\n"
+      },
+      {
+        "kind": "text",
+        "path": "specs/media-intents-v2.md",
+        "text": "# Spec: media intents v2\n\nUploads declare an intent (avatar, social-feed, product-photo). The intent policy\ndecides which renditions, posters and placeholders (BlurHash, ThumbHash) are made.\nDelivery picks the best rendition for the client's width, DPR and formats.\n"
+      },
+      {
+        "kind": "json-records",
+        "comment": "Exported usage events (telemetry pipeline).",
+        "path": "datasets/usage-events-${fmt(v, '02d')}.json",
+        "range": [
+          0,
+          7
+        ],
+        "wrap": "events",
+        "count": 40,
+        "record": {
+          "id": "evt-${v}-${n}",
+          "type": "${choice(['upload', 'download', 'delete', 'restore'])}",
+          "bucket": "${choice(['media', 'documents', 'backups'])}",
+          "bytes": "=randint(1000, 50000000)",
+          "latencyMs": "=randint(5, 900)",
+          "clientIp": "${doc_ip()}"
+        }
+      },
+      {
+        "kind": "each",
+        "comment": "Monthly summaries of 2023, kept as STANDARD_IA for compliance.",
+        "path": "archive/2023/monthly-summary-2023-${fmt(v, '02d')}.md",
+        "range": [
+          1,
+          8
+        ],
+        "template": "# Monthly summary ${fmt(v, '02d')}/2023\n\nTickets closed: ${randint(80, 200)}. Uptime: ${fmt(uniform(99.9, 100), '.3f')} %. Notes kept for compliance (STANDARD_IA).\n"
+      },
+      {
+        "kind": "each",
+        "comment": "Three revisions of one order form (uploaded as versions of one key).",
+        "path": "versions/harlowe-finch-order-form.v${v['rev']}.md",
+        "items": [
+          {
+            "rev": 1,
+            "change": "initial draft"
+          },
+          {
+            "rev": 2,
+            "change": "pricing updated after negotiation"
+          },
+          {
+            "rev": 3,
+            "change": "signed version, liability cap 12 months of fees"
+          }
+        ],
+        "template": "# Order form TEST-OF-2024-17 (Harlowe & Finch Media Inc.)\n\nRevision ${v['rev']}: ${v['change']}.\n\n- Storage: 10 TB\n- Media processing: 50,000 minutes\n- Price: USD ${1400 + v['rev'] * 25}.00 per month\n"
+      },
+      {
+        "kind": "text",
+        "path": "versions/old-proposal.v1.md",
+        "text": "# Proposal (draft)\n\nFirst draft of the 2024 proposal.\n"
+      },
+      {
+        "kind": "text",
+        "path": "versions/old-proposal.v2.md",
+        "text": "# Proposal (draft)\n\nSecond draft, superseded by the MSA.\n"
+      },
+      {
+        "kind": "empty",
+        "path": "inbox/.keep",
+        "comment": "A zero-byte object."
+      },
+      {
+        "kind": "pdf",
+        "path": "inbox/Акт сверки — Лисий Брод (копия).pdf",
+        "comment": "Cyrillic, spaces and an em dash in the key; a small valid PDF.",
+        "lines": [
+          "Reconciliation statement (fictional data)",
+          "OOO Lisiy Brod / Vellmora Cloud Ltd.",
+          "Period: 2025-01-01 to 2025-06-30",
+          "Balance: 0.00 RUB"
+        ]
+      },
+      {
+        "kind": "pdf",
+        "path": "inbox/scans/2025/11/28/scan 0001 (1).pdf",
+        "comment": "A deep key with spaces and parentheses, as scanners name files.",
+        "lines": [
+          "Scanned delivery note (fictional)",
+          "Quorvelle Freight Inc. — shipment TEST-SHP-88412",
+          "Received by: Vera Novak"
+        ]
+      },
+      {
+        "kind": "lines",
+        "comment": "Application logs for November 2025.",
+        "path": "logs/app/2025/11/${fmt(v, '02d')}/api.log",
+        "range": [
+          1,
+          28
+        ],
+        "count": [
+          40,
+          120
+        ],
+        "line": "2025-11-${fmt(v, '02d')}T${fmt(n % 24, '02d')}:${fmt(n % 60, '02d')}:${fmt((n * 7) % 60, '02d')}Z ${wchoice('INFO', 20, 'WARN', 3, 'ERROR', 1)} api-${n % 3} ${choice(lists['logMessages'])}"
+      },
+      {
+        "kind": "lines",
+        "comment": "Access logs every second day; client addresses from the documentation networks.",
+        "path": "logs/nginx/access-2025-11-${fmt(v, '02d')}.log",
+        "range": [
+          2,
+          28
+        ],
+        "step": 2,
+        "count": 80,
+        "line": "${doc_ip()} - - [${fmt(v, '02d')}/Nov/2025:${fmt(n % 24, '02d')}:00:00 +0000] \"GET /media/${n}.jpg HTTP/1.1\" ${wchoice(200, 30, 304, 4, 404, 1, 503, 0.2)} ${randint(2000, 90000)} \"-\" \"${choice(lists['userAgents'])}\""
+      },
+      {
+        "kind": "lines",
+        "comment": "Temporary debug dumps, purged by the logs lifecycle rule.",
+        "path": "logs/tmp/debug-dump-${v}.txt",
+        "range": [
+          0,
+          4
+        ],
+        "count": 50,
+        "line": "temporary debug dump ${v}"
+      },
+      {
+        "kind": "lines",
+        "path": "public-assets/public/css/site.css",
+        "count": 20,
+        "line": "body{font-family:Inter,sans-serif;margin:0}\n.hero{padding:4rem 2rem}"
+      },
+      {
+        "kind": "lines",
+        "path": "public-assets/public/js/app.js",
+        "count": 30,
+        "line": "export function init(){document.body.dataset.ready='1'}"
+      },
+      {
+        "kind": "text",
+        "path": "public-assets/public/index.html",
+        "text": "<!doctype html><title>Vellmora Cloud (demo)</title><h1>Public assets</h1>\n"
+      },
+      {
+        "kind": "text",
+        "path": "public-assets/public/robots.txt",
+        "text": "User-agent: *\nAllow: /\n"
+      },
+      {
+        "kind": "each",
+        "path": "public-assets/brand/${v['name']}.svg",
+        "items": [
+          {
+            "name": "logo",
+            "color": "#2563eb"
+          },
+          {
+            "name": "logo-dark",
+            "color": "#0f172a"
+          },
+          {
+            "name": "icon",
+            "color": "#16a34a"
+          },
+          {
+            "name": "badge",
+            "color": "#f59e0b"
+          }
+        ],
+        "template": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"128\" height=\"128\"><rect width=\"128\" height=\"128\" rx=\"24\" fill=\"${v['color']}\"/><text x=\"64\" y=\"80\" font-size=\"56\" text-anchor=\"middle\" fill=\"#fff\" font-family=\"sans-serif\">V</text></svg>\n"
+      },
+      {
+        "kind": "each",
+        "path": "public-assets/public/docs/guide-${v}.html",
+        "range": [
+          1,
+          6
+        ],
+        "template": "<!doctype html><title>Guide ${v}</title><p>Getting started, part ${v}.</p>\n"
+      },
+      {
+        "kind": "lines",
+        "comment": "Nightly SQL dumps of the fictional orders database.",
+        "path": "backups/db/postgres-2025-11-${v}.sql",
+        "range": [
+          21,
+          27
+        ],
+        "count": "=2000 + v * 50",
+        "line": "INSERT INTO events VALUES (${n}, 'event-${n}', now());"
+      },
+      {
+        "kind": "lines",
+        "path": "archive-2024/glacier/${v}.csv",
+        "items": [
+          "ledger-2024-h1",
+          "ledger-2024-h2",
+          "audit-trail-2024",
+          "customer-exports-2024",
+          "web-analytics-2024"
+        ],
+        "header": "date,metric,value",
+        "count": 3000,
+        "line": "2024-${fmt(n % 12 + 1, '02d')}-${fmt(n % 28 + 1, '02d')},${v},${randint(1, 99999)}"
+      },
+      {
+        "kind": "lines",
+        "comment": "Larger than the L1 cache's item limit: read twice, it shows L2 misses and hits.",
+        "path": "archive-2024/glacier/web-analytics-2024-full.csv",
+        "header": "date,page,visits,bounce_rate",
+        "count": 60000,
+        "line": "2024-${fmt(n % 12 + 1, '02d')}-${fmt(n % 28 + 1, '02d')},/page/${randint(1, 5000)},${randint(1, 99999)},${fmt(random(), '.4f')}"
+      },
+      {
+        "kind": "text",
+        "path": "archive-2024/glacier/README.md",
+        "text": "# Archive 2024\n\nCold data kept in GLACIER (instant retrieval, stored on the archive node).\n"
+      },
+      {
+        "kind": "random",
+        "path": "archive-2024/deep-archive/ledger-2023.tar.gz",
+        "bytes": 3145728,
+        "gzip": true,
+        "comment": "Random bytes, gzip -1: a compressed archive that does not compress further."
+      },
+      {
+        "kind": "random",
+        "path": "archive-2024/deep-archive/mailboxes-2023.tar.gz",
+        "bytes": 3145728,
+        "gzip": true,
+        "comment": "Random bytes, gzip -1: a compressed archive that does not compress further."
+      },
+      {
+        "kind": "random",
+        "path": "archive-2024/deep-archive/cctv-2023.tar.gz",
+        "bytes": 3145728,
+        "gzip": true,
+        "comment": "Random bytes, gzip -1: a compressed archive that does not compress further."
+      },
+      {
+        "kind": "random",
+        "path": "big/full-2025-11-27.tar",
+        "bytes": 67108864,
+        "comment": "Incompressible 64 MiB full backup: multipart upload and UploadPartCopy source."
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/photos/landscape/photo-01.jpg",
+        "inputs": [
+          "mandelbrot=size=1920x1080"
+        ],
+        "args": [
+          "-frames:v",
+          "1",
+          "-q:v",
+          "3"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/photos/landscape/photo-02.jpg",
+        "inputs": [
+          "testsrc2=size=1600x900"
+        ],
+        "args": [
+          "-frames:v",
+          "1",
+          "-q:v",
+          "3"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/photos/landscape/photo-03.jpg",
+        "inputs": [
+          "smptehdbars=size=1920x1080"
+        ],
+        "args": [
+          "-frames:v",
+          "1",
+          "-q:v",
+          "3"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/photos/landscape/photo-04.jpg",
+        "inputs": [
+          "gradients=size=2400x1600:c0=0x1d4ed8:c1=0xf472b6:c2=0xfde047:seed=7"
+        ],
+        "args": [
+          "-frames:v",
+          "1",
+          "-q:v",
+          "3"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/photos/landscape/photo-05.jpg",
+        "inputs": [
+          "cellauto=size=1280x960:rule=110"
+        ],
+        "args": [
+          "-frames:v",
+          "1",
+          "-q:v",
+          "3"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/photos/landscape/photo-06.jpg",
+        "inputs": [
+          "life=size=1200x800:mold=10:ratio=0.4:death_color=0x0f172a:life_color=0x22c55e"
+        ],
+        "args": [
+          "-frames:v",
+          "1",
+          "-q:v",
+          "3"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/photos/landscape/photo-07.jpg",
+        "inputs": [
+          "zoneplate=size=1600x1200"
+        ],
+        "args": [
+          "-frames:v",
+          "1",
+          "-q:v",
+          "3"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/photos/landscape/photo-08.jpg",
+        "inputs": [
+          "colorspectrum=size=2000x1000"
+        ],
+        "args": [
+          "-frames:v",
+          "1",
+          "-q:v",
+          "3"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/photos/landscape/photo-01-thumb.jpg",
+        "inputs": [
+          "mandelbrot=size=480x270"
+        ],
+        "args": [
+          "-frames:v",
+          "1",
+          "-q:v",
+          "5"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/avatars/users/u-1001.png",
+        "inputs": [
+          "testsrc2=size=1024x1024"
+        ],
+        "args": [
+          "-frames:v",
+          "1"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/avatars/users/u-1002.png",
+        "inputs": [
+          "mandelbrot=size=1024x1024:start_scale=0.5"
+        ],
+        "args": [
+          "-frames:v",
+          "1"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/avatars/users/u-1003.png",
+        "inputs": [
+          "gradients=size=1024x1024:seed=3"
+        ],
+        "args": [
+          "-frames:v",
+          "1"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/avatars/users/u-1004.png",
+        "inputs": [
+          "gradients=size=1024x1024:seed=11:type=radial"
+        ],
+        "args": [
+          "-frames:v",
+          "1"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/avatars/users/u-1005.png",
+        "inputs": [
+          "rgbtestsrc=size=800x800"
+        ],
+        "args": [
+          "-frames:v",
+          "1"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/avatars/users/u-1006.png",
+        "inputs": [
+          "colorchart=preset=reference:patch_size=128x128"
+        ],
+        "args": [
+          "-frames:v",
+          "1"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/avatars/users/u-1007.png",
+        "inputs": [
+          "sierpinski=size=1024x1024"
+        ],
+        "args": [
+          "-frames:v",
+          "1"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/avatars/users/u-1008.png",
+        "inputs": [
+          "cellauto=size=1024x1024:rule=30"
+        ],
+        "args": [
+          "-frames:v",
+          "1"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/products/sku-4201.jpg",
+        "inputs": [
+          "smptehdbars=size=1200x1200"
+        ],
+        "args": [
+          "-frames:v",
+          "1",
+          "-q:v",
+          "4"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/products/sku-4202.jpg",
+        "inputs": [
+          "testsrc2=size=1500x1000"
+        ],
+        "args": [
+          "-frames:v",
+          "1",
+          "-q:v",
+          "4"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/products/sku-4203.jpg",
+        "inputs": [
+          "gradients=size=1200x1200:seed=21"
+        ],
+        "args": [
+          "-frames:v",
+          "1",
+          "-q:v",
+          "4"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/products/sku-4204.jpg",
+        "inputs": [
+          "zoneplate=size=1000x1000"
+        ],
+        "args": [
+          "-frames:v",
+          "1",
+          "-q:v",
+          "4"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/products/sku-4205.jpg",
+        "inputs": [
+          "colorspectrum=size=1600x1200:type=all"
+        ],
+        "args": [
+          "-frames:v",
+          "1",
+          "-q:v",
+          "4"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/uploads/campaign-banner-1.jpg",
+        "inputs": [
+          "gradients=size=1280x720:seed=5"
+        ],
+        "args": [
+          "-frames:v",
+          "1",
+          "-q:v",
+          "4"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/uploads/campaign-banner-2.jpg",
+        "inputs": [
+          "gradients=size=1280x720:seed=10"
+        ],
+        "args": [
+          "-frames:v",
+          "1",
+          "-q:v",
+          "4"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/uploads/campaign-banner-3.jpg",
+        "inputs": [
+          "gradients=size=1280x720:seed=15"
+        ],
+        "args": [
+          "-frames:v",
+          "1",
+          "-q:v",
+          "4"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/stories/story-2025-11-28.jpg",
+        "inputs": [
+          "testsrc2=size=720x1280"
+        ],
+        "args": [
+          "-frames:v",
+          "1",
+          "-q:v",
+          "4"
+        ]
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "media/videos/product-teaser.mp4",
+        "comment": "A 6-second clip (H.264 + AAC) for posters and renditions.",
+        "inputs": [
+          "testsrc2=size=1280x720:rate=30:duration=6",
+          "sine=frequency=440:duration=6"
+        ],
+        "args": [
+          "-c:v",
+          "libx264",
+          "-preset",
+          "veryfast",
+          "-pix_fmt",
+          "yuv420p",
+          "-c:a",
+          "aac",
+          "-shortest",
+          "-movflags",
+          "+faststart"
+        ]
+      },
+      {
+        "kind": "random",
+        "path": "media/broken/corrupt-avatar.jpg",
+        "bytes": 40000,
+        "comment": "Deliberately corrupt: random bytes named .jpg, uploaded with the avatar intent so its media job fails."
+      }
+    ],
+    "steps": [
+      {
+        "type": "bucket",
+        "node": "archive",
+        "name": "primary-tier",
+        "comment": "Holds the primary's GLACIER and DEEP_ARCHIVE data."
+      },
+      {
+        "type": "bucket",
+        "node": "archive",
+        "name": "cold-exports"
+      },
+      {
+        "type": "put",
+        "node": "archive",
+        "bucket": "cold-exports",
+        "key": "README.md",
+        "contentType": "text/markdown",
+        "text": "# Cold exports\n\nThis node stores the primary's GLACIER and DEEP_ARCHIVE data in bucket primary-tier.\n"
+      },
+      {
+        "type": "backend",
+        "name": "archive",
+        "kind": "jafari",
+        "node": "archive",
+        "bucket": "primary-tier",
+        "prefix": "primary/",
+        "region": "us-east-1",
+        "jurisdiction": "eu-archive"
+      },
+      {
+        "type": "bucket",
+        "name": "documents"
+      },
+      {
+        "type": "bucket",
+        "name": "invoices"
+      },
+      {
+        "type": "bucket",
+        "name": "media"
+      },
+      {
+        "type": "bucket",
+        "name": "public-assets"
+      },
+      {
+        "type": "bucket",
+        "name": "backups"
+      },
+      {
+        "type": "bucket",
+        "name": "logs"
+      },
+      {
+        "type": "bucket",
+        "name": "archive-2024"
+      },
+      {
+        "type": "access-key",
+        "name": "owner",
+        "role": "owner",
+        "description": "Ops automation (Terraform, owner)"
+      },
+      {
+        "type": "access-key",
+        "name": "read-write",
+        "role": "read-write",
+        "description": "Web application backend"
+      },
+      {
+        "type": "access-key",
+        "name": "read-only",
+        "role": "read-only",
+        "description": "Analytics reader (BI dashboards)"
+      },
+      {
+        "type": "access-key",
+        "name": "media-uploader",
+        "role": "read-write",
+        "description": "Mobile app media uploader (media, public-assets only)",
+        "bucketScope": [
+          "media",
+          "public-assets"
+        ]
+      },
+      {
+        "type": "access-key",
+        "name": "legacy",
+        "role": "read-write",
+        "description": "Legacy integration (disabled)",
+        "disabled": true
+      },
+      {
+        "type": "role",
+        "name": "media-editor",
+        "description": "Edits media: reads the media bucket, writes and deletes under uploads/; can view the console",
+        "permissions": [
+          {
+            "action": "s3:ListBucket",
+            "bucket": "media"
+          },
+          {
+            "action": "s3:GetObject",
+            "bucket": "media"
+          },
+          {
+            "action": "s3:PutObject",
+            "bucket": "media",
+            "prefix": "uploads/"
+          },
+          {
+            "action": "s3:DeleteObject",
+            "bucket": "media",
+            "prefix": "uploads/"
+          },
+          {
+            "action": "admin:Read"
+          }
+        ]
+      },
+      {
+        "type": "role",
+        "name": "backup-operator",
+        "description": "Runs maintenance and reads backups",
+        "permissions": [
+          {
+            "action": "admin:Read"
+          },
+          {
+            "action": "admin:RunMaintenance"
+          },
+          {
+            "action": "s3:Get*",
+            "bucket": "backups"
+          },
+          {
+            "action": "s3:List*",
+            "bucket": "backups"
+          }
+        ]
+      },
+      {
+        "type": "user",
+        "username": "operator",
+        "displayName": "Olga Petrova (operations)",
+        "roles": [
+          "operator"
+        ]
+      },
+      {
+        "type": "user",
+        "username": "auditor",
+        "displayName": "Arthur Brooks (compliance)",
+        "roles": [
+          "auditor"
+        ]
+      },
+      {
+        "type": "user",
+        "username": "viewer",
+        "displayName": "Vera Novak (support)",
+        "roles": [
+          "viewer"
+        ]
+      },
+      {
+        "type": "user",
+        "username": "maria",
+        "displayName": "Maria Garcia (media team)",
+        "roles": [
+          "viewer"
+        ]
+      },
+      {
+        "type": "user",
+        "username": "backup-bot",
+        "displayName": "Nightly backup verifier",
+        "roles": [
+          "backup-operator"
+        ]
+      },
+      {
+        "type": "user",
+        "username": "contractor",
+        "displayName": "Former contractor (disabled)",
+        "roles": [
+          "viewer"
+        ],
+        "disabled": true
+      },
+      {
+        "type": "binding",
+        "role": "media-editor",
+        "principalKind": "admin-user",
+        "principalId": "maria"
+      },
+      {
+        "type": "binding",
+        "role": "media-editor",
+        "principalKind": "access-key",
+        "principalId": "@key:media-uploader"
+      },
+      {
+        "type": "binding",
+        "role": "media-editor",
+        "principalKind": "oidc-group",
+        "principalId": "jafari-media"
+      },
+      {
+        "type": "binding",
+        "role": "operator",
+        "principalKind": "oidc-user",
+        "principalId": "alice"
+      },
+      {
+        "type": "binding",
+        "role": "auditor",
+        "principalKind": "oidc-group",
+        "principalId": "jafari-compliance"
+      },
+      {
+        "type": "bucket-config",
+        "bucket": "documents",
+        "versioning": "Enabled",
+        "lifecycle": {
+          "Rules": [
+            {
+              "ID": "noncurrent-to-glacier-then-cleanup",
+              "Status": "Enabled",
+              "Filter": {
+                "Prefix": ""
+              },
+              "NoncurrentVersionTransitions": [
+                {
+                  "NoncurrentDays": 30,
+                  "StorageClass": "GLACIER"
+                }
+              ],
+              "NoncurrentVersionExpiration": {
+                "NoncurrentDays": 365,
+                "NewerNoncurrentVersions": 3
+              }
+            },
+            {
+              "ID": "clean-expired-delete-markers",
+              "Status": "Enabled",
+              "Filter": {
+                "Prefix": "drafts/"
+              },
+              "Expiration": {
+                "ExpiredObjectDeleteMarker": true
+              }
+            },
+            {
+              "ID": "datasets-to-infrequent-access",
+              "Status": "Enabled",
+              "Filter": {
+                "Prefix": "datasets/"
+              },
+              "Transitions": [
+                {
+                  "Days": 30,
+                  "StorageClass": "STANDARD_IA"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "type": "bucket-config",
+        "bucket": "media",
+        "versioning": "Enabled",
+        "lifecycle": {
+          "Rules": [
+            {
+              "ID": "stories-expire-after-a-day",
+              "Status": "Enabled",
+              "Filter": {
+                "Prefix": "stories/"
+              },
+              "Expiration": {
+                "Days": 1
+              }
+            },
+            {
+              "ID": "temporary-tagged-objects",
+              "Status": "Enabled",
+              "Filter": {
+                "Tag": {
+                  "Key": "retention",
+                  "Value": "temporary"
+                }
+              },
+              "Expiration": {
+                "Days": 7
+              }
+            },
+            {
+              "ID": "old-renders-cleanup",
+              "Status": "Enabled",
+              "Filter": {
+                "Prefix": ""
+              },
+              "NoncurrentVersionExpiration": {
+                "NoncurrentDays": 30
+              }
+            }
+          ]
+        },
+        "cors": {
+          "CORSRules": [
+            {
+              "ID": "browser-uploads",
+              "AllowedOrigins": [
+                "http://localhost:5173",
+                "http://127.0.0.1:5173"
+              ],
+              "AllowedMethods": [
+                "GET",
+                "PUT",
+                "POST",
+                "HEAD"
+              ],
+              "AllowedHeaders": [
+                "*"
+              ],
+              "ExposeHeaders": [
+                "ETag"
+              ],
+              "MaxAgeSeconds": 3000
+            }
+          ]
+        }
+      },
+      {
+        "type": "bucket-config",
+        "bucket": "public-assets",
+        "cors": {
+          "CORSRules": [
+            {
+              "ID": "web-app",
+              "AllowedOrigins": [
+                "http://localhost:5173",
+                "https://www.vellmora.example"
+              ],
+              "AllowedMethods": [
+                "GET",
+                "HEAD"
+              ],
+              "AllowedHeaders": [
+                "*"
+              ],
+              "ExposeHeaders": [
+                "ETag",
+                "x-amz-version-id"
+              ],
+              "MaxAgeSeconds": 3600
+            },
+            {
+              "ID": "anyone-read",
+              "AllowedOrigins": [
+                "*"
+              ],
+              "AllowedMethods": [
+                "GET"
+              ],
+              "MaxAgeSeconds": 600
+            }
+          ]
+        },
+        "policy": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "PublicReadOfPublicPrefix",
+              "Effect": "Allow",
+              "Principal": "*",
+              "Action": [
+                "s3:GetObject"
+              ],
+              "Resource": [
+                "arn:aws:s3:::public-assets/public/*"
+              ]
+            },
+            {
+              "Sid": "BrandAssetsCannotBeDeleted",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": [
+                "s3:DeleteObject"
+              ],
+              "Resource": [
+                "arn:aws:s3:::public-assets/brand/*"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "type": "bucket-config",
+        "bucket": "invoices",
+        "policy": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "AnalyticsReaderMayNotReadInvoices",
+              "Effect": "Deny",
+              "Principal": {
+                "AWS": [
+                  "@key:read-only"
+                ]
+              },
+              "Action": [
+                "s3:GetObject"
+              ],
+              "Resource": [
+                "arn:aws:s3:::invoices/*"
+              ]
+            },
+            {
+              "Sid": "NoDeletesOverPlainHttpFromOutside",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": [
+                "s3:DeleteObject"
+              ],
+              "Resource": [
+                "arn:aws:s3:::invoices/*"
+              ],
+              "Condition": {
+                "NotIpAddress": {
+                  "aws:SourceIp": [
+                    "127.0.0.0/8",
+                    "::1/128"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "bucket-config",
+        "bucket": "logs",
+        "lifecycle": {
+          "Rules": [
+            {
+              "ID": "expire-app-logs-after-30-days",
+              "Status": "Enabled",
+              "Filter": {
+                "Prefix": "app/"
+              },
+              "Expiration": {
+                "Days": 30
+              }
+            },
+            {
+              "ID": "expire-nginx-logs-after-90-days",
+              "Status": "Enabled",
+              "Filter": {
+                "Prefix": "nginx/"
+              },
+              "Expiration": {
+                "Days": 90
+              }
+            },
+            {
+              "ID": "purge-tmp-now",
+              "Status": "Enabled",
+              "Filter": {
+                "Prefix": "tmp/"
+              },
+              "Expiration": {
+                "Date": "2025-01-01T00:00:00Z"
+              }
+            },
+            {
+              "ID": "abort-stale-uploads",
+              "Status": "Enabled",
+              "Filter": {
+                "Prefix": ""
+              },
+              "AbortIncompleteMultipartUpload": {
+                "DaysAfterInitiation": 7
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "bucket-config",
+        "bucket": "backups",
+        "lifecycle": {
+          "Rules": [
+            {
+              "ID": "tier-down-database-dumps",
+              "Status": "Enabled",
+              "Filter": {
+                "Prefix": "db/"
+              },
+              "Transitions": [
+                {
+                  "Days": 30,
+                  "StorageClass": "STANDARD_IA"
+                },
+                {
+                  "Days": 90,
+                  "StorageClass": "GLACIER"
+                }
+              ],
+              "Expiration": {
+                "Days": 365
+              }
+            },
+            {
+              "ID": "legacy-dumps-to-glacier-now",
+              "Status": "Enabled",
+              "Filter": {
+                "Prefix": "legacy/"
+              },
+              "Transitions": [
+                {
+                  "Date": "2025-01-01T00:00:00Z",
+                  "StorageClass": "GLACIER"
+                }
+              ]
+            },
+            {
+              "ID": "abort-incomplete-multipart",
+              "Status": "Enabled",
+              "Filter": {
+                "Prefix": ""
+              },
+              "AbortIncompleteMultipartUpload": {
+                "DaysAfterInitiation": 3
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "bucket-config",
+        "id": "backups-versioning-on",
+        "bucket": "backups",
+        "versioning": "Enabled",
+        "comment": "Once: versioned while the dumps are uploaded, suspended afterwards."
+      },
+      {
+        "type": "intent",
+        "id": "intent-product-photo",
+        "name": "product-photo",
+        "policy": {
+          "description": "Shop product photos: card and zoom renditions, placeholders",
+          "accept": {
+            "contentTypes": [
+              "image/*"
+            ],
+            "maxBytes": 20971520
+          },
+          "image": {
+            "variants": [
+              {
+                "name": "card",
+                "width": 300,
+                "height": 200,
+                "fit": "cover",
+                "format": "webp",
+                "quality": 80
+              },
+              {
+                "name": "zoom",
+                "width": 1400,
+                "fit": "inside",
+                "format": "webp"
+              },
+              {
+                "name": "zoom-avif",
+                "width": 1400,
+                "fit": "inside",
+                "format": "avif"
+              }
+            ],
+            "placeholders": true
+          },
+          "cacheControl": "public, max-age=31536000, immutable"
+        }
+      },
+      {
+        "type": "intent",
+        "id": "intent-avatar",
+        "name": "avatar",
+        "policy": {
+          "description": "Profile pictures v1: adds a 32 px icon and a JPEG fallback",
+          "accept": {
+            "contentTypes": [
+              "image/*"
+            ],
+            "maxBytes": 20971520
+          },
+          "image": {
+            "variants": [
+              {
+                "name": "s32",
+                "width": 32,
+                "height": 32,
+                "fit": "cover",
+                "format": "webp"
+              },
+              {
+                "name": "s64",
+                "width": 64,
+                "height": 64,
+                "fit": "cover",
+                "format": "webp"
+              },
+              {
+                "name": "s128",
+                "width": 128,
+                "height": 128,
+                "fit": "cover",
+                "format": "webp"
+              },
+              {
+                "name": "s256",
+                "width": 256,
+                "height": 256,
+                "fit": "cover",
+                "format": "webp"
+              },
+              {
+                "name": "s256-avif",
+                "width": 256,
+                "height": 256,
+                "fit": "cover",
+                "format": "avif"
+              },
+              {
+                "name": "s256-jpeg",
+                "width": 256,
+                "height": 256,
+                "fit": "cover",
+                "format": "jpeg"
+              },
+              {
+                "name": "s512",
+                "width": 512,
+                "height": 512,
+                "fit": "cover",
+                "format": "webp"
+              }
+            ],
+            "placeholders": true
+          },
+          "cacheControl": "public, max-age=31536000, immutable"
+        }
+      },
+      {
+        "type": "intent",
+        "id": "intent-invoice-pdf",
+        "name": "invoice-pdf",
+        "policy": {
+          "description": "Invoices: stored as is, never derived, kept out of shared caches",
+          "accept": {
+            "contentTypes": [
+              "application/json",
+              "application/pdf",
+              "text/csv"
+            ],
+            "maxBytes": 10485760
+          },
+          "cacheControl": "private, no-store",
+          "noDerivatives": true
+        }
+      },
+      {
+        "type": "upload",
+        "id": "documents-contracts",
+        "bucket": "documents",
+        "source": "contracts/",
+        "prefix": "contracts/",
+        "metadata": {
+          "department": "legal",
+          "classification": "confidential"
+        }
+      },
+      {
+        "type": "upload",
+        "id": "documents-notes",
+        "bucket": "documents",
+        "source": "meeting-notes/",
+        "prefix": "meeting-notes/",
+        "metadata": {
+          "department": "engineering"
+        }
+      },
+      {
+        "type": "upload",
+        "id": "documents-reports",
+        "bucket": "documents",
+        "source": "reports/",
+        "prefix": "reports/",
+        "metadata": {
+          "department": "finance"
+        }
+      },
+      {
+        "type": "upload",
+        "id": "documents-hr",
+        "bucket": "documents",
+        "source": "hr/",
+        "prefix": "hr/",
+        "metadata": {
+          "department": "hr"
+        }
+      },
+      {
+        "type": "upload",
+        "id": "documents-specs",
+        "bucket": "documents",
+        "source": "specs/",
+        "prefix": "specs/"
+      },
+      {
+        "type": "upload",
+        "id": "documents-datasets",
+        "bucket": "documents",
+        "source": "datasets/",
+        "prefix": "datasets/",
+        "tags": {
+          "source": "telemetry",
+          "pii": "false"
+        },
+        "metadata": {
+          "pipeline": "nightly-export"
+        }
+      },
+      {
+        "type": "upload",
+        "id": "documents-msa",
+        "bucket": "documents",
+        "source": "contracts/2024/harlowe-finch-master-services-agreement.md",
+        "key": "contracts/2024/harlowe-finch-master-services-agreement.md",
+        "tags": {
+          "customer": "harlowe-finch",
+          "confidentiality": "internal",
+          "signed": "true"
+        },
+        "metadata": {
+          "author": "legal@vellmora.example",
+          "reviewed-by": "Arthur Brooks"
+        }
+      },
+      {
+        "type": "upload",
+        "id": "documents-archive-ia",
+        "bucket": "documents",
+        "source": "archive/2023/",
+        "prefix": "archive/2023/",
+        "storageClass": "STANDARD_IA",
+        "tags": {
+          "retention": "7y"
+        }
+      },
+      {
+        "type": "upload",
+        "id": "documents-order-form-v1",
+        "bucket": "documents",
+        "source": "versions/harlowe-finch-order-form.v1.md",
+        "key": "contracts/2024/harlowe-finch-order-form.md",
+        "metadata": {
+          "revision": "1"
+        }
+      },
+      {
+        "type": "upload",
+        "id": "documents-order-form-v2",
+        "bucket": "documents",
+        "source": "versions/harlowe-finch-order-form.v2.md",
+        "key": "contracts/2024/harlowe-finch-order-form.md",
+        "metadata": {
+          "revision": "2"
+        }
+      },
+      {
+        "type": "upload",
+        "id": "documents-order-form-v3",
+        "bucket": "documents",
+        "source": "versions/harlowe-finch-order-form.v3.md",
+        "key": "contracts/2024/harlowe-finch-order-form.md",
+        "metadata": {
+          "revision": "3"
+        }
+      },
+      {
+        "type": "upload",
+        "id": "documents-draft-v1",
+        "bucket": "documents",
+        "source": "versions/old-proposal.v1.md",
+        "key": "drafts/old-proposal.md"
+      },
+      {
+        "type": "upload",
+        "id": "documents-draft-v2",
+        "bucket": "documents",
+        "source": "versions/old-proposal.v2.md",
+        "key": "drafts/old-proposal.md"
+      },
+      {
+        "type": "delete",
+        "id": "documents-draft-deleted",
+        "bucket": "documents",
+        "key": "drafts/old-proposal.md",
+        "comment": "Leaves a delete marker over two versions."
+      },
+      {
+        "type": "upload",
+        "id": "documents-inbox",
+        "bucket": "documents",
+        "source": "inbox/",
+        "prefix": "inbox/",
+        "comment": "Edge cases: an empty object and unusual key names."
+      },
+      {
+        "type": "upload",
+        "id": "invoices-json",
+        "bucket": "invoices",
+        "source": "invoices/",
+        "prefix": "",
+        "match": "*.json",
+        "intent": "invoice-pdf",
+        "tagsJq": "{status: .status, year: ($path | split(\"/\")[0])}",
+        "metadataJq": "{customer: (.customer.country + \"-\" + (.customer.vatId | gsub(\"[^A-Za-z0-9]\"; \"\"))), total: \"\\(.total) \\(.currency)\"}"
+      },
+      {
+        "type": "upload",
+        "id": "invoices-ledgers",
+        "bucket": "invoices",
+        "source": "invoices/",
+        "prefix": "",
+        "match": "*.csv",
+        "tags": {
+          "kind": "ledger"
+        }
+      },
+      {
+        "type": "upload",
+        "id": "media-photos",
+        "bucket": "media",
+        "source": "media/photos/landscape/",
+        "prefix": "photos/landscape/",
+        "match": "photo-0?.jpg",
+        "intent": "social-feed",
+        "metadata": {
+          "photographer": "Studio Lindqvist (fictional)"
+        },
+        "tags": {
+          "campaign": "autumn-2025"
+        }
+      },
+      {
+        "type": "upload",
+        "id": "media-thumb",
+        "bucket": "media",
+        "source": "media/photos/landscape/photo-01-thumb.jpg",
+        "key": "photos/landscape/photo-01-thumb.jpg"
+      },
+      {
+        "type": "upload",
+        "id": "media-avatars",
+        "bucket": "media",
+        "source": "media/avatars/users/",
+        "prefix": "avatars/users/",
+        "intent": "avatar"
+      },
+      {
+        "type": "upload",
+        "id": "media-products",
+        "bucket": "media",
+        "source": "media/products/",
+        "prefix": "products/",
+        "intent": "product-photo",
+        "metadataJq": "{sku: ($path | rtrimstr(\".jpg\"))}"
+      },
+      {
+        "type": "upload",
+        "id": "media-uploads",
+        "bucket": "media",
+        "source": "media/uploads/",
+        "prefix": "uploads/",
+        "tags": {
+          "retention": "temporary"
+        }
+      },
+      {
+        "type": "upload",
+        "id": "media-story",
+        "bucket": "media",
+        "source": "media/stories/story-2025-11-28.jpg",
+        "key": "stories/story-2025-11-28.jpg",
+        "intent": "story"
+      },
+      {
+        "type": "upload",
+        "id": "media-video",
+        "bucket": "media",
+        "source": "media/videos/product-teaser.mp4",
+        "key": "videos/product-teaser.mp4",
+        "intent": "social-feed",
+        "metadata": {
+          "duration": "6s"
+        }
+      },
+      {
+        "type": "upload",
+        "id": "media-corrupt",
+        "bucket": "media",
+        "source": "media/broken/corrupt-avatar.jpg",
+        "key": "avatars/users/u-9999-corrupt.jpg",
+        "intent": "avatar",
+        "comment": "Garbage bytes declared as JPEG: the media job fails (kept on purpose)."
+      },
+      {
+        "type": "upload",
+        "id": "media-avatar-v2",
+        "bucket": "media",
+        "source": "media/avatars/users/u-1003.png",
+        "key": "avatars/users/u-1001.png",
+        "intent": "avatar",
+        "metadata": {
+          "note": "replaced by the user"
+        }
+      },
+      {
+        "type": "kek-rotate",
+        "id": "rotate-kek",
+        "comment": "Half-way through the uploads; the admin API re-wraps existing data keys."
+      },
+      {
+        "type": "upload",
+        "id": "public-assets",
+        "bucket": "public-assets",
+        "source": "public-assets/",
+        "prefix": "",
+        "cacheControl": "public, max-age=86400"
+      },
+      {
+        "type": "upload",
+        "id": "logs",
+        "bucket": "logs",
+        "source": "logs/",
+        "prefix": ""
+      },
+      {
+        "type": "upload",
+        "id": "backups-dumps",
+        "bucket": "backups",
+        "source": "backups/db/",
+        "prefix": "db/",
+        "metadata": {
+          "database": "orders"
+        },
+        "tags": {
+          "env": "production"
+        }
+      },
+      {
+        "type": "upload",
+        "id": "backups-dump-rerun",
+        "bucket": "backups",
+        "source": "backups/db/postgres-2025-11-26.sql",
+        "key": "db/postgres-2025-11-27.sql",
+        "metadata": {
+          "database": "orders",
+          "note": "re-run after a failed checksum"
+        }
+      },
+      {
+        "type": "upload",
+        "id": "backups-legacy-2023",
+        "bucket": "backups",
+        "source": "backups/db/postgres-2025-11-21.sql",
+        "key": "legacy/postgres-2023-final.sql",
+        "metadata": {
+          "database": "legacy-crm"
+        }
+      },
+      {
+        "type": "upload",
+        "id": "backups-legacy-2022",
+        "bucket": "backups",
+        "source": "backups/db/postgres-2025-11-22.sql",
+        "key": "legacy/postgres-2022-final.sql",
+        "metadata": {
+          "database": "legacy-crm"
+        }
+      },
+      {
+        "type": "multipart",
+        "id": "backups-multipart",
+        "bucket": "backups",
+        "source": "big/full-2025-11-27.tar",
+        "key": "db/full-2025-11-27.tar",
+        "metadata": {
+          "database": "orders",
+          "kind": "full"
+        },
+        "copyTo": "db/full-2025-11-27-copy.tar",
+        "abandon": {
+          "key": "db/interrupted-2025-11-28.tar",
+          "bytes": 5242880
+        },
+        "comment": "64 MiB multipart upload, a copy assembled with UploadPartCopy from two ranges, and an upload that is never completed."
+      },
+      {
+        "type": "bucket-config",
+        "id": "backups-versioning-suspend",
+        "bucket": "backups",
+        "versioning": "Suspended"
+      },
+      {
+        "type": "upload",
+        "id": "archive-glacier",
+        "bucket": "archive-2024",
+        "source": "archive-2024/glacier/",
+        "prefix": "glacier/",
+        "storageClass": "GLACIER",
+        "tags": {
+          "year": "2024"
+        }
+      },
+      {
+        "type": "upload",
+        "id": "archive-deep",
+        "bucket": "archive-2024",
+        "source": "archive-2024/deep-archive/",
+        "prefix": "deep-archive/",
+        "storageClass": "DEEP_ARCHIVE",
+        "metadata": {
+          "retention": "10y"
+        }
+      },
+      {
+        "type": "upload",
+        "id": "archive-readme",
+        "bucket": "archive-2024",
+        "source": "archive-2024/glacier/README.md",
+        "key": "README.md"
+      },
+      {
+        "type": "relations",
+        "id": "relations",
+        "items": [
+          [
+            "media",
+            "photos/landscape/photo-01-thumb.jpg",
+            "thumbnail_of",
+            "media",
+            "photos/landscape/photo-01.jpg"
+          ],
+          [
+            "documents",
+            "contracts/2024/harlowe-finch-order-form.md",
+            "part_of",
+            "documents",
+            "contracts/2024/harlowe-finch-master-services-agreement.md"
+          ],
+          [
+            "documents",
+            "contracts/2025/quorvelle-freight-dpa.md",
+            "references",
+            "documents",
+            "contracts/2024/harlowe-finch-master-services-agreement.md"
+          ],
+          [
+            "invoices",
+            "2024/03/ledger-2024-03.csv",
+            "references",
+            "documents",
+            "reports/2025/q1-financial-report.md"
+          ],
+          [
+            "documents",
+            "reports/data/kpi-2025-q1.csv",
+            "attachment_of",
+            "documents",
+            "reports/2025/q1-financial-report.md"
+          ],
+          [
+            "documents",
+            "reports/data/kpi-2025-q2.csv",
+            "attachment_of",
+            "documents",
+            "reports/2025/q2-financial-report.md"
+          ],
+          [
+            "documents",
+            "reports/2025/q2-financial-report.md",
+            "related_to",
+            "documents",
+            "reports/2025/q1-financial-report.md"
+          ],
+          [
+            "media",
+            "products/sku-4201.jpg",
+            "related_to",
+            "media",
+            "products/sku-4202.jpg"
+          ],
+          [
+            "backups",
+            "db/full-2025-11-27-copy.tar",
+            "derived_from",
+            "backups",
+            "db/full-2025-11-27.tar"
+          ]
+        ]
+      },
+      {
+        "type": "jtp",
+        "id": "delta-and-resumable",
+        "comment": "Delta uploads of a ~6 MB sensor CSV (v2 inserts one row), a dedup copy, a delta download; a resumable upload resumed after a reconnect; one resumable session left open.",
+        "delta": {
+          "bucket": "documents",
+          "key": "datasets/sensor-telemetry-2025-11.csv",
+          "rows": 120000,
+          "copyBucket": "backups",
+          "insertAt": 60000,
+          "insertRow": "2025-11-15T12:00:00Z,dev-calibration,21.00,45.0,100",
+          "metadata": {
+            "source": "iot-gateway"
+          }
+        },
+        "resumable": {
+          "bucket": "media",
+          "key": "videos/raw/interview-take-3.mov",
+          "bytes": 20971520,
+          "contentType": "video/quicktime"
+        },
+        "abandoned": {
+          "bucket": "backups",
+          "key": "db/abandoned-session.bin",
+          "bytes": 1048576
+        }
+      },
+      {
+        "type": "quota",
+        "id": "quotas",
+        "bucket": "public-assets",
+        "headroom": {
+          "objects": 2,
+          "bytesPercent": 6
+        },
+        "comment": "Close to full: two more objects or ~6 % more bytes."
+      },
+      {
+        "type": "quota",
+        "id": "quota-media",
+        "bucket": "media",
+        "maxBytes": 2147483648
+      },
+      {
+        "type": "tenant-quota",
+        "id": "tenant-quota",
+        "maxBytes": 10737418240,
+        "maxObjects": 50000
+      },
+      {
+        "type": "residency",
+        "id": "residency-invoices",
+        "bucket": "invoices",
+        "allowed": [
+          "local"
+        ]
+      },
+      {
+        "type": "restore",
+        "id": "restore",
+        "bucket": "archive-2024",
+        "key": "deep-archive/ledger-2023.tar.gz",
+        "days": 7,
+        "tier": "Expedited",
+        "waitTiered": [
+          "glacier/ledger-2024-h1.csv",
+          "glacier/web-analytics-2024-full.csv",
+          "deep-archive/cctv-2023.tar.gz"
+        ],
+        "timeout": 180
+      },
+      {
+        "type": "migration",
+        "id": "migration",
+        "bucket": "logs",
+        "prefix": "",
+        "backend": "archive",
+        "mode": "copy",
+        "timeout": 180
+      },
+      {
+        "type": "migration",
+        "id": "migration-denied",
+        "bucket": "invoices",
+        "prefix": "2024/",
+        "backend": "archive",
+        "mode": "move",
+        "expectRejected": true,
+        "comment": "Residency in action: invoices may not leave jurisdiction local."
+      },
+      {
+        "type": "wait-jobs",
+        "timeout": 240
+      },
+      {
+        "type": "maintenance",
+        "id": "maintenance",
+        "dryRunBuckets": [
+          "logs",
+          "documents",
+          "backups",
+          "media"
+        ],
+        "dryRunAtDays": 400,
+        "runBuckets": [
+          "logs",
+          "backups"
+        ],
+        "reindex": true,
+        "reconcile": true,
+        "verify": true
+      },
+      {
+        "type": "cache-reads",
+        "rounds": 3,
+        "objects": [
+          "archive-2024/glacier/ledger-2024-h1.csv",
+          "archive-2024/glacier/audit-trail-2024.csv",
+          "archive-2024/glacier/web-analytics-2024-full.csv",
+          "archive-2024/deep-archive/ledger-2023.tar.gz",
+          "media/photos/landscape/photo-01.jpg",
+          "media/avatars/users/u-1002.png",
+          "public-assets/public/css/site.css"
+        ]
+      },
+      {
+        "type": "requests",
+        "comment": "Denied and failed requests, so the audit log has every outcome.",
+        "items": [
+          {
+            "label": "wrong secret",
+            "as": "wrong-secret",
+            "method": "GET",
+            "path": "/documents"
+          },
+          {
+            "label": "unknown access key",
+            "as": "unknown-key",
+            "method": "GET",
+            "path": "/"
+          },
+          {
+            "label": "read-only key writes",
+            "as": "key:read-only",
+            "method": "PUT",
+            "path": "/documents/should-not-exist.txt",
+            "bytes": 15
+          },
+          {
+            "label": "read-only key reads invoices (bucket policy Deny)",
+            "as": "key:read-only",
+            "method": "GET",
+            "path": "/invoices/2024/01/ledger-2024-01.csv"
+          },
+          {
+            "label": "bucket-scoped key lists invoices",
+            "as": "key:media-uploader",
+            "method": "GET",
+            "path": "/invoices?list-type=2"
+          },
+          {
+            "label": "disabled key",
+            "as": "key:legacy",
+            "method": "GET",
+            "path": "/"
+          },
+          {
+            "label": "GET of a DEEP_ARCHIVE object that is not restored",
+            "as": "root",
+            "method": "GET",
+            "path": "/archive-2024/deep-archive/cctv-2023.tar.gz"
+          },
+          {
+            "label": "delete a brand asset (bucket policy Deny)",
+            "as": "root",
+            "method": "DELETE",
+            "path": "/public-assets/brand/logo.svg"
+          },
+          {
+            "label": "upload over the public-assets quota",
+            "as": "root",
+            "method": "PUT",
+            "path": "/public-assets/public/video/too-big.bin",
+            "bytes": 300000
+          },
+          {
+            "label": "anonymous read of public-assets/public/index.html",
+            "as": "anonymous",
+            "method": "GET",
+            "path": "/public-assets/public/index.html"
+          },
+          {
+            "label": "anonymous read of public-assets/brand/logo.svg",
+            "as": "anonymous",
+            "method": "GET",
+            "path": "/public-assets/brand/logo.svg"
+          }
+        ],
+        "logins": [
+          {
+            "username": "operator",
+            "password": "definitely-wrong-password"
+          },
+          {
+            "username": "operator"
+          },
+          {
+            "username": "auditor"
+          },
+          {
+            "username": "viewer"
+          },
+          {
+            "username": "maria"
+          }
+        ],
+        "adminWrongToken": true
+      },
+      {
+        "type": "sts",
+        "role": "media-editor",
+        "sessionName": "seed-ci-run",
+        "durationSeconds": 43200,
+        "allowedPath": "/media?list-type=2&prefix=uploads/",
+        "deniedPath": "/documents?list-type=2"
+      }
+    ]
+  },
+  "cluster": {
+    "content": [
+      {
+        "kind": "lines",
+        "comment": "Daily fleet telemetry exports (fictional vehicles), October–November 2025.",
+        "path": "fleet/${v[:7]}/telemetry-${v}.csv",
+        "items": [
+          "2025-10-01",
+          "2025-10-02",
+          "2025-10-03",
+          "2025-10-04",
+          "2025-10-05",
+          "2025-10-06",
+          "2025-10-07",
+          "2025-10-08",
+          "2025-10-09",
+          "2025-10-10",
+          "2025-10-11",
+          "2025-10-12",
+          "2025-10-13",
+          "2025-10-14",
+          "2025-10-15",
+          "2025-10-16",
+          "2025-10-17",
+          "2025-10-18",
+          "2025-10-19",
+          "2025-10-20",
+          "2025-10-21",
+          "2025-10-22",
+          "2025-10-23",
+          "2025-10-24",
+          "2025-10-25",
+          "2025-10-26",
+          "2025-10-27",
+          "2025-10-28",
+          "2025-10-29",
+          "2025-10-30",
+          "2025-10-31",
+          "2025-11-01",
+          "2025-11-02",
+          "2025-11-03",
+          "2025-11-04",
+          "2025-11-05",
+          "2025-11-06",
+          "2025-11-07",
+          "2025-11-08",
+          "2025-11-09",
+          "2025-11-10",
+          "2025-11-11",
+          "2025-11-12",
+          "2025-11-13",
+          "2025-11-14"
+        ],
+        "header": "timestamp,vehicle,lat,lon,speed_kmh,fuel_pct,gateway_ip",
+        "count": [
+          300,
+          900
+        ],
+        "line": "${v}T${fmt(n % 24, '02d')}:${fmt(n % 60, '02d')}:00Z,TRK-${fmt(randint(1, 64), '03d')},${fmt(uniform(47.0, 55.0), '.5f')},${fmt(uniform(5.0, 15.0), '.5f')},${randint(0, 110)},${randint(5, 100)},${doc_ip()}"
+      },
+      {
+        "kind": "random",
+        "path": "records/2025-${fmt(v, '02d')}-scans.tar.gz",
+        "range": [
+          1,
+          10
+        ],
+        "bytes": 2097152,
+        "gzip": true,
+        "comment": "Monthly scan archives kept as STANDARD_IA (erasure coded ec:2+1)."
+      },
+      {
+        "kind": "ffmpeg",
+        "path": "photos/depot-${v}.jpg",
+        "range": [
+          1,
+          6
+        ],
+        "inputs": [
+          "gradients=size=1600x1066:seed=${v * 7}"
+        ],
+        "args": [
+          "-frames:v",
+          "1",
+          "-q:v",
+          "4"
+        ]
+      }
+    ],
+    "steps": [
+      {
+        "type": "bucket",
+        "name": "fleet-telemetry"
+      },
+      {
+        "type": "bucket",
+        "name": "scan-records"
+      },
+      {
+        "type": "bucket",
+        "name": "depot-photos"
+      },
+      {
+        "type": "bucket-config",
+        "bucket": "depot-photos",
+        "versioning": "Enabled"
+      },
+      {
+        "type": "upload",
+        "id": "cluster-telemetry",
+        "bucket": "fleet-telemetry",
+        "source": "fleet/",
+        "prefix": "",
+        "metadata": {
+          "pipeline": "fleet-export"
+        }
+      },
+      {
+        "type": "upload",
+        "id": "cluster-records",
+        "bucket": "scan-records",
+        "source": "records/",
+        "prefix": "",
+        "storageClass": "STANDARD_IA",
+        "tags": {
+          "retention": "5y"
+        }
+      },
+      {
+        "type": "upload",
+        "id": "cluster-photos",
+        "bucket": "depot-photos",
+        "source": "photos/",
+        "prefix": "",
+        "intent": "social-feed"
+      },
+      {
+        "type": "cross-read",
+        "objects": [
+          "fleet-telemetry/2025-10/telemetry-2025-10-01.csv",
+          "scan-records/2025-03-scans.tar.gz",
+          "depot-photos/depot-2.jpg"
+        ],
+        "comment": "Read every object family through the other nodes."
+      }
+    ]
+  }
+}
