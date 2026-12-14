@@ -27,6 +27,12 @@ All notable changes are documented here. The format follows
   cluster has its own demo data set.
 - `.nvmrc` (Node 22, as in CI).
 
+### Changed
+
+- Copyright holder is Mehman Jafari everywhere: the console sign-in footer
+  (`© <year> Mehman Jafari`), the README and SECURITY.md no longer name
+  "Jafari Technologies".
+
 ### Removed
 
 - `scripts/dev-stand.sh` and `scripts/dev-seed.sh`, replaced by
