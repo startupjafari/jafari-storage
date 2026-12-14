@@ -176,7 +176,7 @@ export const en = {
     brandTitle: 'Object storage that understands your data',
     brandSubtitle:
       'S3-compatible storage with encryption at rest, replication across nodes, search and adaptive media delivery, all managed from one console.',
-    copyright: '© {year} Jafari Technologies',
+    copyright: '© {year} Mehman Jafari',
     tokenLabel: 'Admin token',
     submit: 'Sign in',
     expired: 'Your session ended: the token was rejected. Sign in again.',

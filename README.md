@@ -3,7 +3,7 @@
 **Beyond Object Storage.** *Store smarter. Deliver faster.*
 
 Jafari Storage is a self-hosted, S3-compatible object storage engine written
-in Rust by Jafari Technologies. The long-term goal is an intelligent file
+in Rust by Mehman Jafari. The long-term goal is an intelligent file
 infrastructure: storage that understands why an object exists (intents), how
 objects relate (object graph) and how they should be delivered (adaptive
 delivery, delta transfer), within the limits of the hardware it runs on

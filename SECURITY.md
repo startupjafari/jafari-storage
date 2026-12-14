@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Please report suspected vulnerabilities privately to the maintainer
-(Mehman Jafari, Jafari Technologies) rather than in public issues. Include
+(Mehman Jafari) rather than in public issues. Include
 the affected version, the configuration involved, reproduction steps and the
 impact you observed. We aim to acknowledge reports within 3 working days.
 

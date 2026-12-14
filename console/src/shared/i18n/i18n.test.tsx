@@ -21,7 +21,7 @@ const ALLOWED_LATIN = [
   'Jafari',
   'ops-alice',
   'IP',
-  'Technologies',
+  'Mehman',
   'Storage',
   'Smart',
   'Cache',
