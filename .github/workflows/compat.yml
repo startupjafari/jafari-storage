@@ -4,7 +4,7 @@ name: Compatibility
 # CI, so it runs on main, weekly, and on demand.
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   schedule:
     - cron: "0 3 * * 1"
   workflow_dispatch:
