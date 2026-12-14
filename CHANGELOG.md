@@ -29,6 +29,10 @@ All notable changes are documented here. The format follows
 
 ### Changed
 
+- Product logo (`assets/brand/logo.svg`): three stacked layers, the top one
+  blue, on the dark tile shared with Jafari Terminal. The console shows it
+  in the sidebar, on the sign-in and status screens and as the favicon,
+  instead of the generic database icon.
 - Copyright holder is Mehman Jafari everywhere: the console sign-in footer
   (`© <year> Mehman Jafari`), the README and SECURITY.md no longer name
   "Jafari Technologies".

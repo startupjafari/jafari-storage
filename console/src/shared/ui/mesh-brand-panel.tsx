@@ -1,5 +1,5 @@
 import { useRef, type PointerEvent } from 'react'
-import { BRAND_NAME, BrandIcon } from 'shared/config/brand'
+import { BRAND_NAME, BrandMark } from 'shared/config/brand'
 
 export interface MeshBrandPanelProps {
   title: string
@@ -45,7 +45,7 @@ export function MeshBrandPanel({ title, subtitle, copyright }: MeshBrandPanelPro
       />
 
       <div className="relative flex items-center gap-2">
-        <BrandIcon className="size-7" aria-hidden />
+        <BrandMark className="size-9" />
         <span className="text-xl font-bold">{BRAND_NAME}</span>
       </div>
 

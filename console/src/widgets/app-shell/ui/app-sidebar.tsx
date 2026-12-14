@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useRouterState } from '@tanstack/react-router'
 import { ChevronDown } from 'lucide-react'
-import { BRAND_NAME, BrandIcon } from 'shared/config/brand'
+import { BRAND_NAME, BrandMark } from 'shared/config/brand'
 import { useI18n } from 'shared/i18n'
 import { cn } from 'shared/lib/utils'
 import { isNavHrefActive, isNavItemActive, toSections, type NavItem } from '../model/nav'
@@ -89,7 +89,7 @@ export function AppSidebar({ nav }: { nav: NavItem[] }) {
           to="/"
           className="-ml-1.5 flex shrink-0 items-center gap-2 rounded-lg px-1.5 py-1 whitespace-nowrap outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/30"
         >
-          <BrandIcon className="size-6 shrink-0 text-primary" aria-hidden />
+          <BrandMark className="size-8" />
           <span className="flex flex-col leading-none">
             <span className="text-lg font-bold">{BRAND_NAME}</span>
             <span className="mt-0.5 text-[0.6875rem] font-semibold tracking-wide text-primary uppercase">
