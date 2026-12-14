@@ -199,7 +199,7 @@ export const kk: Messages = {
     brandTitle: 'Деректеріңізді түсінетін нысан қоймасы',
     brandSubtitle:
       'Шифрлау, түйіндер арасында көшірмелеу, іздеу және медианы бейімдеп жеткізу мүмкіндіктері бар S3-үйлесімді қойма. Бәрі бір консольден басқарылады.',
-    copyright: '© {year} Jafari Technologies',
+    copyright: '© {year} Mehman Jafari',
     tokenLabel: 'Әкімші токені',
     submit: 'Кіру',
     expired: 'Сессия аяқталды: токен қабылданбады. Қайта кіріңіз.',

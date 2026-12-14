@@ -6,6 +6,12 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Copyright holder is Mehman Jafari everywhere: the console sign-in footer
+  (`© <year> Mehman Jafari`), the README and SECURITY.md no longer name
+  "Jafari Technologies".
+
 ## [0.2.0] - 2026-11-29
 
 ### Added (last roadmap items)
