@@ -94,10 +94,11 @@ Data plane: `http://127.0.0.1:9000` (S3 and JTP). Control plane:
 `http://127.0.0.1:9001` (`/health/ready`, `/metrics`, `/admin/v1/*`).
 
 To try every feature with data already in place, start the local demo stand
-instead: `scripts/dev-stand.sh start && scripts/dev-seed.sh` (a primary
-node, an archive node as tiering backend, SSO and STS through a mock OIDC
-provider, and a few hundred seeded objects; see
-[DEVELOPMENT.md](DEVELOPMENT.md#local-demo-stand)).
+instead: `./deploy.sh up` (a primary node, an archive node as tiering backend,
+SSO and STS through a mock OIDC provider, and a few hundred objects of
+fictional demo data from [seed.json](seed.json)); `./deploy.sh help` lists
+every command, [DEVELOPMENT.md](DEVELOPMENT.md#running-locally-deploysh)
+explains them.
 
 ### Use it from S3 clients
 
@@ -168,11 +169,13 @@ docker run -d --name jafari-storage -p 9000:9000 -p 127.0.0.1:9001:9001 \
 # S3 on http://localhost:9000, the console on http://127.0.0.1:9001/console/
 ```
 
-Or with Compose:
+Or with Compose, on a server over ssh (copies the compose file and your
+`.env`, pulls the image, starts; `update`, `status`, `logs`, `backup`, `down`
+work the same way):
 
 ```bash
 cp .env.example .env    # set real secrets
-docker compose -f deployments/compose/docker-compose.yml --env-file .env up -d
+./deploy.sh server install --host deploy@storage.example
 ```
 
 ### Kubernetes

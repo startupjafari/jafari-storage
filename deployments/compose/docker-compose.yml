@@ -1,7 +1,10 @@
 # Jafari Storage — single-node development / evaluation stack.
 #
 #   cp .env.example .env   # then set real secrets
-#   docker compose -f deployments/compose/docker-compose.yml --env-file .env up -d
+#   ./deploy.sh server install --host user@host   # see DEVELOPMENT.md ("Server")
+#
+# deploy.sh copies this file to the server with the image pinned to the
+# release version and without the build section.
 #
 # The admin/metrics port is published on the host's loopback interface only.
 

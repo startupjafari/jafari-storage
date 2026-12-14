@@ -11,4 +11,8 @@ node_modules/
 /console/dist
 /.build
 /.swiftpm
+# ./deploy.sh: local state and settings
+/.deploy/
+deploy.env
+# data of the former scripts/dev-stand.sh (delete it when no longer needed)
 /.dev-stand/

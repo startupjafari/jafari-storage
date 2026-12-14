@@ -155,46 +155,70 @@ SKIP_BUILD=1 IMAGE=jafari-storage:dev KEEP=1 scripts/kind-smoke.sh  # reuse an i
 
 The `Kind` workflow runs it on demand (`workflow_dispatch`).
 
-## Local demo stand
+## Running locally: deploy.sh
 
-Two scripts bring up a stand where every console screen has data to look
-at and every feature can be tried by hand. Everything listens on
-127.0.0.1 with fixed, public development credentials; data, logs and pids
-live in `.dev-stand/` (git-ignored).
+`./deploy.sh` at the repository root is the single entry point for the local
+stand, the demo data and the server deployment (`./deploy.sh help`). It
+follows the contract shared by the Jafari projects: the same commands,
+`DEPLOY_*` settings, output and exit codes (0 success, 1 failure or something
+not running, 2 wrong call or not applicable).
 
 ```bash
-scripts/dev-stand.sh start     # build (SKIP_BUILD=1 to skip), start, wait for /health/ready
-scripts/dev-seed.sh            # seed through S3, JTP and the admin API (safe to re-run)
-scripts/dev-stand.sh status    # URLs, pids and every credential
-scripts/dev-stand.sh stop      # or: restart, reset (stop and delete .dev-stand/), logs [node]
+./deploy.sh doctor             # tools, versions, free ports
+./deploy.sh up                 # build, start the stand, seed it on the first start
+./deploy.sh status             # what runs, URLs, every credential (exit 1 if something is down)
+./deploy.sh logs               # follow primary, archive and OIDC logs (logs primary|c1|seed ...)
+./deploy.sh down               # stop everything this script started; data stays
+./deploy.sh reset --yes        # down + delete all local data
 ```
 
-| What | Where | Notes |
+| Command | What it does |
+|---|---|
+| `help`, `doctor`, `config` | commands and components; tools and ports; effective settings (secrets hidden) |
+| `up [stand\|cluster]` | build (unless `DEPLOY_SKIP_BUILD=1`) and start; default `stand` |
+| `down [component]` | stop what the script started (pid files, labelled containers); default everything |
+| `restart [component]` | down + up; default `stand` |
+| `status` | lines `name state address`, credentials; exit 1 if something is not running |
+| `logs [name] [--no-follow]` | `stand` (default), `cluster`, `primary`, `archive`, `oidc`, `c1`..`c3`, `seed` |
+| `reset [component] [--yes]` | down + delete local data (asks without `--yes`) |
+| `build`, `test` | release binary + console; what CI runs (fmt, clippy, tests, console, `scripts/helm-check.sh` when helm and kubeconform are installed) |
+| `switch <ref>` / `switch -` | refuses with local changes; down, `git switch`, build, start again what ran; `-` goes back (refs in `.deploy/state`) |
+| `seed [component] [--force]` | load the demo data of `seed.json` (safe to repeat; `--force` repeats one-off steps) |
+| `unseed [component] [--yes]` | remove exactly what `seed` created |
+| `server <action> [--host H]` | the Compose deployment on a server over ssh (below) |
+| `cli <node> <args>` | a CLI command with a node's settings, e.g. `cli primary verify`, `cli primary config`, `cli c1 usage` |
+
+Settings: the defaults are at the top of `deploy.sh`; `deploy.env`
+(git-ignored, template `deploy.env.example`) overrides them, `DEPLOY_*`
+environment variables override both. All local state lives in
+`DEPLOY_STATE_DIR` (default `.deploy/`): `pids/`, `logs/`, `data/` (node
+data), `seed/`, `state`. Docker containers and volumes are named
+`jafari-storage-<DEPLOY_NAME>-…` and labelled, so a second stand with another
+`DEPLOY_NAME`, state directory and ports runs next to the first:
+
+```bash
+DEPLOY_NAME=b DEPLOY_STATE_DIR=/tmp/stand-b DEPLOY_PORT_S3=9600 DEPLOY_PORT_CONSOLE=9601 \
+  DEPLOY_PORT_ARCHIVE_S3=9700 DEPLOY_PORT_ARCHIVE_CONSOLE=9701 DEPLOY_PORT_OIDC=8190 ./deploy.sh up
+```
+
+### Components
+
+Everything listens on 127.0.0.1 with fixed, public development credentials.
+
+| Component | What | Ports (settings) |
 |---|---|---|
-| primary | S3/JTP `:9000`, console `http://127.0.0.1:9001/console/` | encryption (local KEKs), `GLACIER` and `DEEP_ARCHIVE` on the archive node, `DEEP_ARCHIVE` restore-required, SSO and STS, short maintenance intervals |
-| archive | S3 `:9300`, console `:9301` | second node, registered by the seed as Portable Objects backend `archive` (jurisdiction `eu-archive`) |
-| OIDC mock | `http://127.0.0.1:8090/jafari` | `ghcr.io/navikt/mock-oauth2-server` in Docker; `DEV_STAND_OIDC=0` skips it |
+| `stand` (default) | **primary**: encryption (local KEKs), `GLACIER` and `DEEP_ARCHIVE` on the archive node, `DEEP_ARCHIVE` restore-required, SSO and STS, short maintenance intervals | S3/JTP `9000`, console `http://127.0.0.1:9001/console/` (`DEPLOY_PORT_S3`, `DEPLOY_PORT_CONSOLE`) |
+| | **archive**: a second node, registered by the seed as Portable Objects backend `archive` (jurisdiction `eu-archive`) | `9300`, `9301` (`DEPLOY_PORT_ARCHIVE_*`) |
+| | **oidc**: mock OpenID Connect provider (`ghcr.io/navikt/mock-oauth2-server` in Docker); `DEPLOY_OIDC=0` skips it | `http://127.0.0.1:8090/jafari` (`DEPLOY_PORT_OIDC`) |
+| `cluster` | three nodes on PostgreSQL (container `jafari-storage-<name>-pg`, created by the script): zones a/b/c, replicas 2, write quorum 2, `STANDARD_IA` as `ec:2+1` | S3 `9400/9410/9420`, consoles `9401/9411/9421`, internal `9402/9412/9422` (`DEPLOY_PORT_CLUSTER`); PostgreSQL `15433` (`DEPLOY_PORT_PG`) |
+
+Port 9400 is also the SDK end-to-end server's (`sdks/e2e-server.sh`); run
+one at a time or move the cluster with `DEPLOY_PORT_CLUSTER`.
 
 Console sign-in: `admin` / `jafari-admin-2026` or the admin token
-`dev-admin-token-change-me`; the seed adds `operator`, `auditor`, `viewer`,
-`maria` (custom role `media-editor`), `backup-bot` and a disabled
-`contractor`, all with password `jafari-demo-2026`. "Mock SSO (dev)" accepts
-any username; the login form's claims field picks the groups, e.g.
-`{"groups":["jafari-auditors"]}` (without claims: `jafari-admins` → admin).
-
-The seed creates seven buckets (versioning on/suspended/off, CORS, bucket
-policies with Allow and Deny, lifecycle rules with expirations and
-transitions, quotas, a residency rule), about 300 objects (documents in
-English and Russian for search, invoices with tags and metadata, images and a
-video with intents, versions and a delete marker, a 64 MiB multipart object,
-UploadPartCopy, `STANDARD_IA`, `GLACIER` and `DEEP_ARCHIVE` objects with one
-restore), access keys of every role (one scoped, one disabled), roles and
-bindings, intent policy versions, object relations, delta and resumable
-uploads, a KEK rotation, a copy migration to the archive node, lifecycle,
-reindex, reconciliation and scrub runs, cache traffic, denied requests and an
-STS session. Its summary (and `.dev-stand/seed-credentials.txt`) lists the
-generated keys. One-off steps are recorded in `.dev-stand/seed-state/`;
-`scripts/dev-seed.sh --force` repeats them.
+`dev-admin-token-change-me`. "Mock SSO (dev)" accepts any username; the login
+form's claims field picks the groups, e.g. `{"groups":["jafari-auditors"]}`
+(without claims: `jafari-admins` → admin).
 
 STS with a token from the mock (client credentials carry `aud` `jafari-sts`
 and group `jafari-ci`, which may assume `read-only` and `media-editor`):
@@ -205,17 +229,72 @@ TOKEN=$(curl -s http://127.0.0.1:8090/jafari/token -d grant_type=client_credenti
 curl "http://127.0.0.1:9000/?Action=AssumeRoleWithWebIdentity&Version=2011-06-15&RoleArn=media-editor&RoleSessionName=me&WebIdentityToken=$TOKEN"
 ```
 
-`scripts/dev-stand.sh cluster-start` adds a three-node cluster on PostgreSQL
-(container `jafari-pg`, database `jafari_devstand`): zones a/b/c, replicas
-2, write quorum 2, `STANDARD_IA` as `ec:2+1`; S3 on 9400/9410/9420, consoles
-on 9401/9411/9421 (port 9400 is also the SDK end-to-end server's; run one at
-a time). `cluster-stop` stops it. `scripts/dev-stand.sh config <node>` prints
-a node's effective configuration and `scripts/dev-stand.sh cli <node> <command>`
-runs a CLI command with its settings (e.g. `cli primary verify`).
+### Demo data: seed.json
 
-To keep the stand's data in another checkout (e.g. when the scripts run from
-a worktree), set `JAFARI_STAND_ROOT=<checkout>`: `.dev-stand/`,
-`console/dist` and `target/` are then taken from there.
+All demo data is described in one file, [seed.json](seed.json), and nothing
+else: `content` lists the files to generate (documents, invoices, reports,
+logs, SQL dumps, archives, images and a video through ffmpeg, a deliberately
+corrupt avatar) and `steps` what to create through the public APIs (S3 and
+JTP, the admin API). Binary content is generated from parameters on every
+fresh seed and never committed. The data belongs to an invented provider,
+Vellmora Cloud Ltd., and its invented customers: names are made up, e-mail
+uses `*.example`/`*.test`, phones come from fictional ranges, IP addresses
+from the documentation networks, tax and contract numbers are `TEST-…`.
+
+`./deploy.sh up` seeds the stand on its first start (`DEPLOY_SEED=0` skips
+it); `./deploy.sh seed` does it at any time and is safe to repeat: settings
+are re-applied, one-off steps (uploads, the KEK rotation, the migration) run
+once. It needs docker (`amazon/aws-cli`), curl, jq, python3, ffmpeg and node.
+The stand gets seven buckets (versioning on/suspended/off, CORS, bucket
+policies with Allow and Deny, lifecycle rules, quotas, a residency rule),
+about 320 objects over two years of dates (invoices with paid, unpaid,
+overdue and void states and a credit note, contracts, meeting notes and
+reports in English and Russian for search, images and a video with intents,
+versions and a delete marker, an empty object, Cyrillic and space-laden keys,
+a 64 MiB multipart object, UploadPartCopy, an unfinished upload, a resumable
+session left open, `STANDARD_IA`, `GLACIER` and `DEEP_ARCHIVE` objects with
+one restore), access keys of every role (one scoped, one disabled), console
+users, custom roles and bindings, intent policies, object relations, delta
+and resumable uploads, a KEK rotation, a copy migration to the archive node
+and one refused by residency, lifecycle, reindex, reconciliation and scrub
+runs, cache traffic, denied requests and an STS session. `./deploy.sh seed
+cluster` puts fleet telemetry, erasure-coded scan archives and photos on the
+cluster and reads them through every node.
+
+Everything seed creates is recorded in `.deploy/seed/<component>/` (the
+ledger of buckets, keys, users, roles, bindings, the backend, STS sessions,
+the tenant quota, and the list of every object it wrote).
+`./deploy.sh unseed [component]` removes exactly that: the seeded objects
+with all their versions, then the bucket, keys, users, roles, bindings, the
+backend registration, the STS sessions; the tenant quota and intent policies
+go back to what was in force before. Data created by hand stays: a seeded
+bucket that also holds objects someone put there by hand loses only the
+seeded objects and settings and is kept. What the server keeps by design:
+the audit log, job and migration history, the KEK rotation and intent policy
+versions. `reset` still deletes everything. The seeded credentials are in
+`./deploy.sh status` and `.deploy/seed/<component>/credentials.txt`.
+
+### Server
+
+`./deploy.sh server` drives the Compose deployment
+(`deployments/compose/docker-compose.yml`, image
+`ghcr.io/startupjafari/jafari-storage:<version>`, data in the volume
+`jafari-data`) on a host over ssh. The host comes from `--host` or
+`DEPLOY_HOST`; no server command runs without one. The server needs docker
+with the compose plugin, the ssh user in the docker group.
+
+```bash
+cp .env.example .env                                 # real secrets; copied once as ~/jafari-storage/.env
+./deploy.sh server install --host deploy@storage.example
+./deploy.sh server status  --host deploy@storage.example
+./deploy.sh server update 0.2.0 --host deploy@storage.example   # backup first, then pull and recreate
+./deploy.sh server backup  --host deploy@storage.example        # jafari-storage backup, copied to .deploy/backups/
+./deploy.sh server logs | down ...                              # down keeps the volume
+./deploy.sh server install --host deploy@storage.example --dry-run   # print the remote commands only
+```
+
+`update` takes a metadata backup (`jafari-storage backup`, consistent while
+running) before it pulls; the previous compose file stays next to the new one.
 
 ## Where things live
 
