@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useRouter } from '@tanstack/react-router'
-import { BRAND_NAME, BrandIcon } from 'shared/config/brand'
+import { BRAND_NAME, BrandMark } from 'shared/config/brand'
 import { useI18n } from 'shared/i18n'
 import { ArrowLeft, Home, RotateCcw, type LucideIcon } from 'lucide-react'
 import { Button, buttonVariants } from './button'
@@ -69,12 +69,12 @@ export function StatusScreen({
           them off (reduced-transparency / contrast: more), rather than a condition in React. */}
       <div className="status-backdrop pointer-events-none absolute inset-0" aria-hidden />
 
-      {/* The same logo as in the sidebar header (ProductSwitcher): an `size-6` icon and
+      {/* The same logo as in the sidebar header (ProductSwitcher): a `size-8` logo and
           `text-lg font-bold`. The status screen is shown outside the shell, with nothing next to it
           to compare against — a reduced label read as another site, not as the same
           system. There is no expandable product switcher here: nothing to choose. */}
       <div className="status-brand relative flex items-center gap-2 px-6 pt-6">
-        <BrandIcon className="size-6 shrink-0 text-primary" aria-hidden />
+        <BrandMark className="size-8" />
         <span className="text-lg font-bold">{BRAND_NAME}</span>
       </div>
 
